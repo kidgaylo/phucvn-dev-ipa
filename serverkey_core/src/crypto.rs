@@ -48,6 +48,7 @@ pub fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
 /// Official 3105 bundled preset filenames mapped deterministically to V4 bundle IDs.
 pub const BUNDLED_PRESET_FILENAMES: &[&str] = &[
     "AIM BODY FFVN (1).3105",
+    "Aim_Head_Antena_PhucVN_FFVN (2).3105",
     "Aim_Head_PhucVN_FFVN (1).3105",
     "Aim_Neck_PhucVN_FFVN.3105",
     "Can_Check_R8_PhucVN_FFVN.3105",
@@ -56,7 +57,9 @@ pub const BUNDLED_PRESET_FILENAMES: &[&str] = &[
     "AimDrag_85_PhucVN_FFVN.3105",
     "AimNeck_Antena_PhucVN_FFVN.3105",
     "Antena_PhucVN_FFVN.3105",
-    "DinhVi_Chams_PhucVN_FFVN.3105",
+    "BauTroi_Bang_ESP_PhucVN_FFVN.3105",
+    "DinhVi_Chams_PhucVN_FFVN (4).3105",
+    "DinhVi_QuanAo_PhucVN_FFVN.3105",
     "DinhVi_Sung_PhucVN_FFVN.3105",
     "MODSKIN FFVN PHUCVN (1).3105",
     "MODSKIN FFVN PHUCVN (2).3105",
@@ -75,6 +78,61 @@ pub const BUNDLED_PRESET_FILENAMES: &[&str] = &[
     "ModSkin_Alok_FFVN_PhucVN (17).3105",
     "ModSkin_Alok_FFVN_PhucVN (18).3105",
     "ModSkin_Alok_FFVN_PhucVN (19).3105",
+    "Aim_Head_Antena_PhucVN_FF_Thuong.3105",
+    "Aim_Head_PhucVN_FF_Thuong.3105",
+    "Aim_Neck_PhucVN_FF_Thuong.3105",
+    "Can_Check_R8_PhucVN_FF_Thuong.3105",
+    "Can_Check_R8_Antena_PhucVN_FF_Thuong.3105",
+    "AimDrag_85_Antena_PhucVN_FF_Thuong.3105",
+    "AimDrag_85_PhucVN_FF_Thuong.3105",
+    "AimNeck_Antena_PhucVN_FF_Thuong.3105",
+    "Antena_PhucVN_FF_Thuong.3105",
+    "DinhVi_Chams_PhucVN_FF_Thuong.3105",
+    "DinhVi_QuanAo_PhucVN_FF_Thuong.3105",
+    "DinhVi_Sung_PhucVN_FF_Thuong.3105",
+    "MODSKIN FFTH PHUCVN (1).3105",
+    "MODSKIN FFTH PHUCVN (2).3105",
+    "MODSKIN FFTH PHUCVN (3).3105",
+    "MODSKIN FFTH PHUCVN (4).3105",
+    "MODSKIN FFTH PHUCVN (5).3105",
+    "ModSkin_Alok_FFTH_PhucVN (8).3105",
+    "ModSkin_Alok_FFTH_PhucVN (9).3105",
+    "ModSkin_Alok_FFTH_PhucVN (10).3105",
+    "ModSkin_Alok_FFTH_PhucVN (11).3105",
+    "ModSkin_Alok_FFTH_PhucVN (12).3105",
+    "ModSkin_Alok_FFTH_PhucVN (13).3105",
+    "ModSkin_Alok_FFTH_PhucVN (14).3105",
+    "ModSkin_Alok_FFTH_PhucVN (15).3105",
+    "ModSkin_Alok_FFTH_PhucVN (16).3105",
+    "ModSkin_Alok_FFTH_PhucVN (17).3105",
+    "ModSkin_Alok_FFTH_PhucVN (18).3105",
+    "ModSkin_Alok_FFTH_PhucVN (19).3105",
+    "Aim_Head_Antena_PhucVN_FF_MAX.3105",
+    "Aim_Head_PhucVN_FF_MAX.3105",
+    "Aim_Neck_PhucVN_FF_MAX.3105",
+    "Can_Check_R8_PhucVN_FF_MAX.3105",
+    "Can_Check_R8_Antena_PhucVN_FF_MAX.3105",
+    "AimDrag_85_Antena_PhucVN_FF_MAX.3105",
+    "AimDrag_85_PhucVN_FF_MAX.3105",
+    "AimNeck_Antena_PhucVN_FF_MAX.3105",
+    "Antena_PhucVN_FF_MAX.3105",
+    "DinhVi_Chams_PhucVN_FF_MAX.3105",
+    "DinhVi_QuanAo_PhucVN_FF_MAX.3105",
+    "DinhVi_Sung_PhucVN_FF_MAX.3105",
+    "ModSkin_Alok_FF_MAX_PhucVN.3105",
+    "ModSkin_Alok_FF_MAX_PhucVN (1).3105",
+    "ModSkin_Alok_FF_MAX_PhucVN (2).3105",
+    "ModSkin_Alok_FF_MAX_PhucVN (3).3105",
+    "ModSkin_Alok_FF_MAX_PhucVN (4).3105",
+    "ModSkin_Alok_FF_MAX_PhucVN (5).3105",
+    "ModSkin_Alok_FF_MAX_PhucVN (6).3105",
+    "ModSkin_Alok_FF_MAX_PhucVN (7).3105",
+    "ModSkin_Alok_FF_MAX_PhucVN (8).3105",
+    "ModSkin_Alok_FF_MAX_PhucVN (9).3105",
+    "ModSkin_Alok_FF_MAX_PhucVN (10).3105",
+    "ModSkin_Alok_FF_MAX_PhucVN (11).3105",
+    "ModSkin_Alok_FF_MAX_PhucVN (12).3105",
+    "ModSkin_Alok_FF_MAX_PhucVN (13).3105",
 ];
 
 /// Cryptographic keys held in memory by the server engine.
@@ -312,7 +370,7 @@ pub fn derive_allowed_bundle_keys(
         let bid = derive_bundle_id_hex(fname);
         if preset_statuses
             .get(&bid)
-            .map(|p| p.status == "maintenance")
+            .map(|p| p.status == "maintenance" || p.status == "deleted")
             .unwrap_or(false)
         {
             continue;
@@ -330,65 +388,256 @@ pub struct PresetStatusPayload {
     pub label: String,
     pub status: String,
     pub message: String,
+    pub source: String,
+    pub deleted: bool,
+    pub game_category: String,
+    pub feature_category: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_path: Option<String>,
 }
 
 fn preset_label(fname: &str) -> &'static str {
     match fname {
-        "AIM BODY FFVN (1).3105" => "AIM BODY",
-        "Aim_Head_PhucVN_FFVN (1).3105" => "AIM HEAD",
-        "Aim_Neck_PhucVN_FFVN.3105" => "AIM NECK",
-        "Can_Check_R8_PhucVN_FFVN.3105" => "CÂN CHECK R8",
-        "Can_Check_R8_Antena_PhucVN_FFVN.3105" => "CÂN CHECK R8 ANTENA",
-        "AimDrag_85_Antena_PhucVN_FFVN.3105" => "AIM DRAG ANTENA",
-        "AimDrag_85_PhucVN_FFVN.3105" => "DRAG 85%",
-        "AimNeck_Antena_PhucVN_FFVN.3105" => "AIM NECK ANTENA",
-        "Antena_PhucVN_FFVN.3105" => "ANTENA",
-        "DinhVi_Chams_PhucVN_FFVN.3105" => "CHAMS",
-        "DinhVi_Sung_PhucVN_FFVN.3105" => "DINHVI SUNG KEO",
-        "MODSKIN FFVN PHUCVN (1).3105" => "MODSKIN 1",
-        "MODSKIN FFVN PHUCVN (2).3105" => "MODSKIN 2",
-        "MODSKIN FFVN PHUCVN (3).3105" => "MODSKIN 3",
-        "MODSKIN FFVN PHUCVN (4).3105" => "MODSKIN 4",
-        "MODSKIN FFVN PHUCVN (5).3105" => "MODSKIN 5",
-        "ModSkin_Alok_FFVN_PhucVN (8).3105" => "MODSKIN 6",
-        "ModSkin_Alok_FFVN_PhucVN (9).3105" => "MODSKIN 7",
-        "ModSkin_Alok_FFVN_PhucVN (10).3105" => "MODSKIN 8",
-        "ModSkin_Alok_FFVN_PhucVN (11).3105" => "MODSKIN 9",
-        "ModSkin_Alok_FFVN_PhucVN (12).3105" => "MODSKIN 10",
-        "ModSkin_Alok_FFVN_PhucVN (13).3105" => "MODSKIN 11",
-        "ModSkin_Alok_FFVN_PhucVN (14).3105" => "MODSKIN 12",
-        "ModSkin_Alok_FFVN_PhucVN (15).3105" => "MODSKIN 13",
-        "ModSkin_Alok_FFVN_PhucVN (16).3105" => "MODSKIN 14",
-        "ModSkin_Alok_FFVN_PhucVN (17).3105" => "MODSKIN 15",
-        "ModSkin_Alok_FFVN_PhucVN (18).3105" => "MODSKIN 16",
-        "ModSkin_Alok_FFVN_PhucVN (19).3105" => "MODSKIN 17",
+        "AIM BODY FFVN (1).3105" => "FFVN • AIM BODY",
+        "Aim_Head_Antena_PhucVN_FFVN (2).3105" => "FFVN • AIM HEAD ANTENA",
+        "Aim_Head_PhucVN_FFVN (1).3105" => "FFVN • AIM HEAD",
+        "Aim_Neck_PhucVN_FFVN.3105" => "FFVN • AIM NECK",
+        "Can_Check_R8_PhucVN_FFVN.3105" => "FFVN • CÂN CHECK R8",
+        "Can_Check_R8_Antena_PhucVN_FFVN.3105" => "FFVN • CÂN CHECK R8 ANTENA",
+        "AimDrag_85_Antena_PhucVN_FFVN.3105" => "FFVN • AIM DRAG ANTENA",
+        "AimDrag_85_PhucVN_FFVN.3105" => "FFVN • DRAG 85%",
+        "AimNeck_Antena_PhucVN_FFVN.3105" => "FFVN • AIM NECK ANTENA",
+        "Antena_PhucVN_FFVN.3105" => "FFVN • ANTENA",
+        "BauTroi_Bang_ESP_PhucVN_FFVN.3105" => "FFVN • BẦU TRỜI & BẢNG",
+        "DinhVi_Chams_PhucVN_FFVN (4).3105" => "FFVN • CHAMS",
+        "DinhVi_QuanAo_PhucVN_FFVN.3105" => "FFVN • ĐỊNH VỊ QUẦN ÁO",
+        "DinhVi_Sung_PhucVN_FFVN.3105" => "FFVN • DINHVI SUNG KEO",
+        "MODSKIN FFVN PHUCVN (1).3105" => "FFVN • MODSKIN 1",
+        "MODSKIN FFVN PHUCVN (2).3105" => "FFVN • MODSKIN 2",
+        "MODSKIN FFVN PHUCVN (3).3105" => "FFVN • MODSKIN 3",
+        "MODSKIN FFVN PHUCVN (4).3105" => "FFVN • MODSKIN 4",
+        "MODSKIN FFVN PHUCVN (5).3105" => "FFVN • MODSKIN 5",
+        "ModSkin_Alok_FFVN_PhucVN (8).3105" => "FFVN • MODSKIN 6",
+        "ModSkin_Alok_FFVN_PhucVN (9).3105" => "FFVN • MODSKIN 7",
+        "ModSkin_Alok_FFVN_PhucVN (10).3105" => "FFVN • MODSKIN 8",
+        "ModSkin_Alok_FFVN_PhucVN (11).3105" => "FFVN • MODSKIN 9",
+        "ModSkin_Alok_FFVN_PhucVN (12).3105" => "FFVN • MODSKIN 10",
+        "ModSkin_Alok_FFVN_PhucVN (13).3105" => "FFVN • MODSKIN 11",
+        "ModSkin_Alok_FFVN_PhucVN (14).3105" => "FFVN • MODSKIN 12",
+        "ModSkin_Alok_FFVN_PhucVN (15).3105" => "FFVN • MODSKIN 13",
+        "ModSkin_Alok_FFVN_PhucVN (16).3105" => "FFVN • MODSKIN 14",
+        "ModSkin_Alok_FFVN_PhucVN (17).3105" => "FFVN • MODSKIN 15",
+        "ModSkin_Alok_FFVN_PhucVN (18).3105" => "FFVN • MODSKIN 16",
+        "ModSkin_Alok_FFVN_PhucVN (19).3105" => "FFVN • MODSKIN 17",
+        "Aim_Head_Antena_PhucVN_FF_Thuong.3105" => "FFTH • AIM HEAD ANTENA",
+        "Aim_Head_PhucVN_FF_Thuong.3105" => "FFTH • AIM HEAD",
+        "Aim_Neck_PhucVN_FF_Thuong.3105" => "FFTH • AIM NECK",
+        "Can_Check_R8_PhucVN_FF_Thuong.3105" => "FFTH • CÂN CHECK R8",
+        "Can_Check_R8_Antena_PhucVN_FF_Thuong.3105" => "FFTH • CÂN CHECK R8 ANTENA",
+        "AimDrag_85_Antena_PhucVN_FF_Thuong.3105" => "FFTH • AIM DRAG ANTENA",
+        "AimDrag_85_PhucVN_FF_Thuong.3105" => "FFTH • DRAG 85%",
+        "AimNeck_Antena_PhucVN_FF_Thuong.3105" => "FFTH • AIM NECK ANTENA",
+        "Antena_PhucVN_FF_Thuong.3105" => "FFTH • ANTENA",
+        "DinhVi_Chams_PhucVN_FF_Thuong.3105" => "FFTH • CHAMS",
+        "DinhVi_QuanAo_PhucVN_FF_Thuong.3105" => "FFTH • ĐỊNH VỊ QUẦN ÁO",
+        "DinhVi_Sung_PhucVN_FF_Thuong.3105" => "FFTH • DINHVI SUNG KEO",
+        "MODSKIN FFTH PHUCVN (1).3105" => "FFTH • MODSKIN 1",
+        "MODSKIN FFTH PHUCVN (2).3105" => "FFTH • MODSKIN 2",
+        "MODSKIN FFTH PHUCVN (3).3105" => "FFTH • MODSKIN 3",
+        "MODSKIN FFTH PHUCVN (4).3105" => "FFTH • MODSKIN 4",
+        "MODSKIN FFTH PHUCVN (5).3105" => "FFTH • MODSKIN 5",
+        "ModSkin_Alok_FFTH_PhucVN (8).3105" => "FFTH • MODSKIN ALOK (8)",
+        "ModSkin_Alok_FFTH_PhucVN (9).3105" => "FFTH • MODSKIN ALOK (9)",
+        "ModSkin_Alok_FFTH_PhucVN (10).3105" => "FFTH • MODSKIN ALOK (10)",
+        "ModSkin_Alok_FFTH_PhucVN (11).3105" => "FFTH • MODSKIN ALOK (11)",
+        "ModSkin_Alok_FFTH_PhucVN (12).3105" => "FFTH • MODSKIN ALOK (12)",
+        "ModSkin_Alok_FFTH_PhucVN (13).3105" => "FFTH • MODSKIN ALOK (13)",
+        "ModSkin_Alok_FFTH_PhucVN (14).3105" => "FFTH • MODSKIN ALOK (14)",
+        "ModSkin_Alok_FFTH_PhucVN (15).3105" => "FFTH • MODSKIN ALOK (15)",
+        "ModSkin_Alok_FFTH_PhucVN (16).3105" => "FFTH • MODSKIN ALOK (16)",
+        "ModSkin_Alok_FFTH_PhucVN (17).3105" => "FFTH • MODSKIN ALOK (17)",
+        "ModSkin_Alok_FFTH_PhucVN (18).3105" => "FFTH • MODSKIN ALOK (18)",
+        "ModSkin_Alok_FFTH_PhucVN (19).3105" => "FFTH • MODSKIN ALOK (19)",
+        "Aim_Head_Antena_PhucVN_FF_MAX.3105" => "FFMAX • AIM HEAD ANTENA",
+        "Aim_Head_PhucVN_FF_MAX.3105" => "FFMAX • AIM HEAD",
+        "Aim_Neck_PhucVN_FF_MAX.3105" => "FFMAX • AIM NECK",
+        "Can_Check_R8_PhucVN_FF_MAX.3105" => "FFMAX • CÂN CHECK R8",
+        "Can_Check_R8_Antena_PhucVN_FF_MAX.3105" => "FFMAX • CÂN CHECK R8 ANTENA",
+        "AimDrag_85_Antena_PhucVN_FF_MAX.3105" => "FFMAX • AIM DRAG ANTENA",
+        "AimDrag_85_PhucVN_FF_MAX.3105" => "FFMAX • DRAG 85%",
+        "AimNeck_Antena_PhucVN_FF_MAX.3105" => "FFMAX • AIM NECK ANTENA",
+        "Antena_PhucVN_FF_MAX.3105" => "FFMAX • ANTENA",
+        "DinhVi_Chams_PhucVN_FF_MAX.3105" => "FFMAX • CHAMS",
+        "DinhVi_QuanAo_PhucVN_FF_MAX.3105" => "FFMAX • ĐỊNH VỊ QUẦN ÁO",
+        "DinhVi_Sung_PhucVN_FF_MAX.3105" => "FFMAX • DINHVI SUNG KEO",
+        "ModSkin_Alok_FF_MAX_PhucVN.3105" => "FFMAX • MODSKIN ALOK",
+        "ModSkin_Alok_FF_MAX_PhucVN (1).3105" => "FFMAX • MODSKIN ALOK (1)",
+        "ModSkin_Alok_FF_MAX_PhucVN (2).3105" => "FFMAX • MODSKIN ALOK (2)",
+        "ModSkin_Alok_FF_MAX_PhucVN (3).3105" => "FFMAX • MODSKIN ALOK (3)",
+        "ModSkin_Alok_FF_MAX_PhucVN (4).3105" => "FFMAX • MODSKIN ALOK (4)",
+        "ModSkin_Alok_FF_MAX_PhucVN (5).3105" => "FFMAX • MODSKIN ALOK (5)",
+        "ModSkin_Alok_FF_MAX_PhucVN (6).3105" => "FFMAX • MODSKIN ALOK (6)",
+        "ModSkin_Alok_FF_MAX_PhucVN (7).3105" => "FFMAX • MODSKIN ALOK (7)",
+        "ModSkin_Alok_FF_MAX_PhucVN (8).3105" => "FFMAX • MODSKIN ALOK (8)",
+        "ModSkin_Alok_FF_MAX_PhucVN (9).3105" => "FFMAX • MODSKIN ALOK (9)",
+        "ModSkin_Alok_FF_MAX_PhucVN (10).3105" => "FFMAX • MODSKIN ALOK (10)",
+        "ModSkin_Alok_FF_MAX_PhucVN (11).3105" => "FFMAX • MODSKIN ALOK (11)",
+        "ModSkin_Alok_FF_MAX_PhucVN (12).3105" => "FFMAX • MODSKIN ALOK (12)",
+        "ModSkin_Alok_FF_MAX_PhucVN (13).3105" => "FFMAX • MODSKIN ALOK (13)",
         _ => "MOD PRESET",
     }
 }
 
+fn infer_preset_categories(fname: &str) -> (&'static str, &'static str) {
+    let lower = fname.to_ascii_lowercase();
+    let game = if lower.contains("ff_thuong") || lower.contains("ffth") {
+        "ffth"
+    } else if lower.contains("ff_max") || lower.contains("ffmax") {
+        "ffmax"
+    } else {
+        "ffvn"
+    };
+    let feat = if lower.contains("modskin") {
+        "modskin"
+    } else if lower.contains("dinhvi")
+        || lower.contains("chams")
+        || lower.contains("antena")
+        || lower.contains("esp")
+        || lower.contains("bautroi")
+    {
+        if lower.contains("aim") || lower.contains("can_check") {
+            "aim"
+        } else {
+            "esp"
+        }
+    } else {
+        "aim"
+    };
+    (game, feat)
+}
+
+fn sign_preset_download_path(master_key: &[u8; 32], id_hex: &str, sha256_hex_str: &str, exp: i64) -> String {
+    let mut key_in = Vec::with_capacity(15 + 32);
+    key_in.extend_from_slice(b"3105-PRESET-DL|");
+    key_in.extend_from_slice(master_key);
+    let dl_key = Sha256::digest(&key_in);
+    let msg = format!("PDL|{id_hex}|{sha256_hex_str}|{exp}");
+    let sig = hmac_sha256(dl_key.as_slice(), &[msg.as_bytes()]);
+    format!("/preset_dl.php?id={id_hex}&exp={exp}&sig={}", hex::encode(sig))
+}
+
 pub fn resolve_preset_statuses(
-    policies: &std::collections::BTreeMap<String, crate::storage::PresetPolicy>,
+    settings: &crate::storage::ServerSettings,
+    keys: Option<&ServerKeyMaterial>,
+    now_unix_secs: i64,
 ) -> std::collections::BTreeMap<String, PresetStatusPayload> {
     let mut out = std::collections::BTreeMap::new();
     for &fname in BUNDLED_PRESET_FILENAMES {
         let bid = derive_bundle_id_hex(fname);
-        let cfg = policies.get(fname);
-        let is_maint = cfg
-            .map(|c| c.status.trim().eq_ignore_ascii_case("maintenance"))
-            .unwrap_or(false);
-        let status = if is_maint { "maintenance" } else { "stable" }.to_string();
+        let cfg = settings.preset_policies.get(fname);
+        let deleted = cfg.map(|c| c.deleted).unwrap_or(false);
+        let is_maint = !deleted
+            && cfg
+                .map(|c| c.status.trim().eq_ignore_ascii_case("maintenance"))
+                .unwrap_or(false);
+        let status = if deleted {
+            "deleted"
+        } else if is_maint {
+            "maintenance"
+        } else {
+            "stable"
+        }
+        .to_string();
         let mut msg = cfg.map(|c| c.message.trim().to_string()).unwrap_or_default();
         if is_maint && msg.is_empty() {
             msg = "File mod này đang được bảo trì để cập nhật. Vui lòng dùng tính năng khác hoặc quay lại sau.".to_string();
         }
+        let (inf_game, inf_feat) = infer_preset_categories(fname);
+        let game_cat = cfg
+            .and_then(|c| c.game_category.as_deref())
+            .filter(|g| matches!(*g, "ffvn" | "ffth" | "ffmax"))
+            .unwrap_or(inf_game)
+            .to_string();
+        let feat_cat = cfg
+            .and_then(|c| c.feature_category.as_deref())
+            .filter(|f| matches!(*f, "aim" | "esp" | "modskin"))
+            .unwrap_or(inf_feat)
+            .to_string();
+        let label = cfg
+            .and_then(|c| c.label.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| preset_label(fname))
+            .to_string();
+
         out.insert(
             bid.clone(),
             PresetStatusPayload {
                 bundle_id: bid,
                 file_name: fname.to_string(),
-                label: preset_label(fname).to_string(),
+                label,
                 status,
                 message: msg,
+                source: "bundled".to_string(),
+                deleted,
+                game_category: game_cat,
+                feature_category: feat_cat,
+                sha256: None,
+                size_bytes: None,
+                download_path: None,
+            },
+        );
+    }
+
+    let exp = now_unix_secs + 7200;
+    for (cid, cp) in &settings.custom_presets {
+        let cid_hex = if cp.id.trim().is_empty() {
+            cid.to_ascii_lowercase()
+        } else {
+            cp.id.trim().to_ascii_lowercase()
+        };
+        let sha_hex = cp.sha256.trim().to_ascii_lowercase();
+        if cid_hex.len() != 32 || sha_hex.len() != 64 || cp.file_name.trim().is_empty() {
+            continue;
+        }
+        let is_maint = cp.status.trim().eq_ignore_ascii_case("maintenance");
+        let mut msg = cp.message.trim().to_string();
+        if is_maint && msg.is_empty() {
+            msg = "File mod này đang được bảo trì để cập nhật. Vui lòng dùng tính năng khác hoặc quay lại sau.".to_string();
+        }
+        let dl_path = keys.map(|k| sign_preset_download_path(&k.bundle_master_key, &cid_hex, &sha_hex, exp));
+        let game_cat = match cp.game_category.as_str() {
+            "ffvn" | "ffth" | "ffmax" => cp.game_category.clone(),
+            _ => "ffvn".to_string(),
+        };
+        let feat_cat = match cp.feature_category.as_str() {
+            "aim" | "esp" | "modskin" => cp.feature_category.clone(),
+            _ => "aim".to_string(),
+        };
+        let label = if cp.label.trim().is_empty() {
+            cp.file_name.trim_end_matches(".3105").to_string()
+        } else {
+            cp.label.trim().to_string()
+        };
+        out.insert(
+            cid_hex.clone(),
+            PresetStatusPayload {
+                bundle_id: cid_hex,
+                file_name: cp.file_name.clone(),
+                label,
+                status: if is_maint { "maintenance" } else { "stable" }.to_string(),
+                message: msg,
+                source: "remote".to_string(),
+                deleted: false,
+                game_category: game_cat,
+                feature_category: feat_cat,
+                sha256: Some(sha_hex),
+                size_bytes: Some(cp.size_bytes),
+                download_path: dl_path,
             },
         );
     }

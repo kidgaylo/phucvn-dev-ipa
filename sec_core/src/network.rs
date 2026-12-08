@@ -460,3 +460,92 @@ fn post_encrypted_json_once(
     }
     Ok(body_text)
 }
+
+/// Sends an HTTP/1.1 GET request over SPKI-pinned TLS to `https://<domain><path>` and returns raw bytes.
+pub fn get_pinned_bytes(
+    domain: &str,
+    path: &str,
+    primary_pin: [u8; 32],
+    backup_pin: [u8; 32],
+    require_pin: bool,
+) -> Result<Vec<u8>, String> {
+    if require_pin && primary_pin == [0u8; 32] && backup_pin == [0u8; 32] {
+        return Err(obfstr!("SPKI pin missing in pinned release build").to_string());
+    }
+    let clean_path = path.trim();
+    if !clean_path.starts_with('/') || clean_path.contains("..") || clean_path.contains('\r') || clean_path.contains('\n') {
+        return Err(obfstr!("Invalid download path").to_string());
+    }
+
+    let overall_deadline = Instant::now() + Duration::from_secs(120);
+    let tcp_stream = connect_tcp_any(domain, 443, overall_deadline)?;
+    tcp_stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .map_err(|e| e.to_string())?;
+    tcp_stream
+        .set_write_timeout(Some(Duration::from_secs(10)))
+        .map_err(|e| e.to_string())?;
+
+    let verifier = Arc::new(SpkiPinningVerifier {
+        primary_spki_pin: primary_pin,
+        backup_spki_pin: backup_pin,
+        expected_domain: domain.to_string(),
+    });
+
+    let client_config = ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|e| e.to_string())?
+    .dangerous()
+    .with_custom_certificate_verifier(verifier)
+    .with_no_client_auth();
+
+    let server_name = ServerName::try_from(domain.to_string())
+        .map_err(|_| obfstr!("Invalid TLS server name").to_string())?;
+    let mut conn = ClientConnection::new(Arc::new(client_config), server_name)
+        .map_err(|_| obfstr!("TLS handshake setup error").to_string())?;
+
+    let mut stream_owner = tcp_stream;
+    let mut sock = Stream::new(&mut conn, &mut stream_owner);
+
+    let req = format!(
+        "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: 3105SecCore/3.0\r\nAccept: application/octet-stream\r\nConnection: close\r\n\r\n",
+        clean_path,
+        domain
+    );
+    sock.write_all(req.as_bytes())
+        .map_err(|e| format!("TLS write failed: {e}"))?;
+    sock.flush()
+        .map_err(|e| format!("TLS flush failed: {e}"))?;
+
+    let response_bytes = read_http_response(&mut sock, overall_deadline)?;
+    let Some(hdr_end) = response_bytes.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return Err(obfstr!("Malformed HTTP response").to_string());
+    };
+    let hdr_str = String::from_utf8_lossy(&response_bytes[..hdr_end]);
+    let body_slice = &response_bytes[hdr_end + 4..];
+    let lower_hdr = hdr_str.to_ascii_lowercase();
+
+    let status_code = hdr_str
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
+    if status_code >= 400 || status_code == 0 {
+        return Err(format!("HTTP {status_code}"));
+    }
+
+    let decoded_body = if lower_hdr.contains(obfstr!("transfer-encoding: chunked")) {
+        decode_chunked_parts(body_slice)?.0
+    } else if let Some(clen) = parse_content_length(&lower_hdr) {
+        if body_slice.len() < clen {
+            return Err(obfstr!("Truncated preset download").to_string());
+        }
+        body_slice[..clen].to_vec()
+    } else {
+        body_slice.to_vec()
+    };
+    Ok(decoded_body)
+}

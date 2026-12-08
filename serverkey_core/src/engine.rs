@@ -396,7 +396,7 @@ pub fn handle_v3_request(
         .load_settings()
         .map_err(|_| (500, json!({"error": "Settings unavailable"})))?;
     let policy = settings.resolve_policy(&req.pkg);
-    let preset_statuses = resolve_preset_statuses(&settings.preset_policies);
+    let preset_statuses = resolve_preset_statuses(&settings, None, now);
 
     // 1. KILL-SWITCH CHECK FIRST (never issue keys when server is closed)
     if !policy.server_open {
@@ -797,7 +797,8 @@ pub fn handle_v3_request(
         }
         KeyCheckOutcome::Ok(summary) => {
             let eph_key = random_hex_32();
-            let bundle_keys = derive_allowed_bundle_keys(&keys.bundle_master_key, &preset_statuses)
+            let preset_statuses_signed = resolve_preset_statuses(&settings, Some(keys), now);
+            let bundle_keys = derive_allowed_bundle_keys(&keys.bundle_master_key, &preset_statuses_signed)
                 .map_err(|_| (500, json!({"error": "Bundle key derivation failed"})))?;
             let session_token = sha256_hex(
                 format!("{eph_key}|{}|{}|{}", req.fp, req.pkg, now).as_bytes(),
@@ -821,7 +822,7 @@ pub fn handle_v3_request(
                 Some(eph_key),
                 Some(session_token),
                 bundle_keys,
-                preset_statuses,
+                preset_statuses_signed,
                 summary,
             )
         }

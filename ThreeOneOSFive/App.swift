@@ -59,6 +59,7 @@ struct ThreeOneOSFiveApp: App {
                         if !showOnboarding {
                             appState.detectSupport()
                         }
+                        syncServerPresetCatalog(force: true)
                     }
                     .onOpenURL { url in
                         patchDraftCoordinator.presentImport(url)
@@ -71,6 +72,10 @@ struct ThreeOneOSFiveApp: App {
             }
             .onAppear {
                 keyAuthManager.startIfNeeded()
+                syncServerPresetCatalog(force: false)
+            }
+            .onChange(of: keyAuthManager.presetStatuses) { _ in
+                syncServerPresetCatalog(force: false)
             }
             .onChange(of: scenePhase) { phase in
                 if phase == .active {
@@ -81,6 +86,32 @@ struct ThreeOneOSFiveApp: App {
                 }
             }
             .preferredColorScheme(.dark)
+        }
+    }
+
+    private func syncServerPresetCatalog(force: Bool) {
+        let rawStatuses = keyAuthManager.presetStatuses
+        guard !rawStatuses.isEmpty else { return }
+        var converted: [String: ServerPresetCatalogEntry] = [:]
+        converted.reserveCapacity(rawStatuses.count)
+        for (k, v) in rawStatuses {
+            converted[k] = ServerPresetCatalogEntry(
+                bundleID: v.bundleID,
+                fileName: v.fileName,
+                label: v.label,
+                status: v.status,
+                message: v.message,
+                source: v.source,
+                deleted: v.deleted,
+                gameCategory: v.gameCategory,
+                featureCategory: v.featureCategory,
+                sha256: v.sha256,
+                sizeBytes: v.sizeBytes,
+                downloadPath: v.downloadPath
+            )
+        }
+        patchStore.syncServerPresets(converted, force: force) { dlPath, expectedSHA in
+            SecCoreBridge.shared.downloadRemotePreset(path: dlPath, expectedSHA256: expectedSHA)
         }
     }
 }

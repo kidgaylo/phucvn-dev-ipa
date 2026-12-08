@@ -114,6 +114,10 @@ final class KeyAuthManager: ObservableObject {
         bootstrap()
     }
 
+    func refreshCatalogNow() async {
+        await performHeartbeat()
+    }
+
     func handleForegroundReturn() {
         guard started else {
             startIfNeeded()

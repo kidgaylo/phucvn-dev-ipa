@@ -1,4 +1,20 @@
+import CryptoKit
 import Foundation
+
+struct ServerPresetCatalogEntry: Equatable {
+    let bundleID: String
+    let fileName: String
+    let label: String
+    let status: String
+    let message: String
+    let source: String
+    let deleted: Bool
+    let gameCategory: String?
+    let featureCategory: String?
+    let sha256: String?
+    let sizeBytes: Int64?
+    let downloadPath: String?
+}
 
 enum PatchGameCategory: String, CaseIterable, Identifiable, Hashable {
     case ffvn
@@ -230,6 +246,11 @@ enum BundledPatchCatalog {
     }
 
     static func gameCategory(for item: PatchLibraryItem) -> PatchGameCategory {
+        if let override = PatchProjectLibrary.serverOverride(for: item),
+           let raw = override.gameCategory,
+           let gc = PatchGameCategory(rawValue: raw) {
+            return gc
+        }
         if let entry = entriesByID[item.id] {
             return entry.gameCategory
         }
@@ -256,6 +277,11 @@ enum BundledPatchCatalog {
     }
 
     static func category(for item: PatchLibraryItem) -> PatchLibraryCategory? {
+        if let override = PatchProjectLibrary.serverOverride(for: item),
+           let raw = override.featureCategory,
+           let fc = PatchLibraryCategory(rawValue: raw) {
+            return fc
+        }
         if let entry = entriesByID[item.id] {
             return entry.category
         }
@@ -294,10 +320,14 @@ struct PatchLibraryItem: Identifiable {
         BundledPatchCatalog.category(for: self)
     }
     func displayName(fallback: String) -> String {
-        BundledPatchCatalog.entry(for: id)?.displayName ?? project?.name ?? fallback
+        if let override = PatchProjectLibrary.serverOverride(for: self),
+           !override.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return override.label
+        }
+        return BundledPatchCatalog.entry(for: id)?.displayName ?? project?.name ?? fallback
     }
     var displayAuthor: String? {
-        if BundledPatchCatalog.entry(for: id) != nil {
+        if PatchProjectLibrary.serverOverride(for: self) != nil || BundledPatchCatalog.entry(for: id) != nil {
             return "PHUCVN"
         }
         guard let author = project?.author, !author.isEmpty else { return nil }
@@ -331,7 +361,32 @@ enum PatchProjectLibrary {
     private static let authorCopiesDirectoryName = ".AuthorCopies"
     private static let originsDirectoryName = ".Origins"
     private static let bundledSeededDirectoryName = ".BundledSeeded"
+    private static let serverSyncDirectoryName = ".ServerSync"
     private static let bundledPatchesSubdirectory = "BundledPatches"
+
+    struct ServerOverrideInfo: Codable, Equatable {
+        var serverBundleID: String
+        var label: String
+        var gameCategory: String?
+        var featureCategory: String?
+    }
+
+    private struct RemotePresetRecord: Codable, Equatable {
+        var serverBundleID: String
+        var packageIDString: String
+        var sha256: String
+        var localFilename: String
+        var fileName: String
+        var label: String
+        var gameCategory: String
+        var featureCategory: String
+    }
+
+    private struct ServerSyncState: Codable {
+        var deletedBundleIDs: [String] = []
+        var remoteRecords: [String: RemotePresetRecord] = [:]
+        var bundledOverrides: [String: ServerOverrideInfo] = [:]
+    }
 
     private struct CachedPackageEntry {
         let fileSize: Int?
@@ -343,6 +398,7 @@ enum PatchProjectLibrary {
     private static let cacheLock = NSLock()
     private static var cachedPackagesByPath: [String: CachedPackageEntry] = [:]
     private static var seededGameCategoriesInSession = Set<PatchGameCategory>()
+    private static var cachedSyncState: ServerSyncState?
 
     static func packageRootURL(fileManager: FileManager = .default) throws -> URL {
         let base = try fileManager.url(
@@ -726,6 +782,10 @@ enum PatchProjectLibrary {
         for bundledURL in bundledURLs {
             let filename = bundledURL.lastPathComponent
             guard seenFilenames.insert(filename).inserted else { continue }
+            let bidHex = bundledServerBundleID(forFileName: filename)
+            if currentSyncState(fileManager: fileManager).deletedBundleIDs.contains(bidHex) {
+                continue
+            }
             let markerURL = seededRoot.appendingPathComponent(filename)
             let markerExists = fileManager.fileExists(atPath: markerURL.path)
             guard let data = try? readPackage(at: bundledURL),
@@ -758,6 +818,17 @@ enum PatchProjectLibrary {
             options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
         ) {
             for url in existingURLs where url.pathExtension.lowercased() == "3105" {
+                let fname = url.lastPathComponent
+                let bidHex = bundledServerBundleID(forFileName: fname)
+                if currentSyncState(fileManager: fileManager).deletedBundleIDs.contains(bidHex) {
+                    if let data = try? readPackage(at: url),
+                       let summary = try? PatchPackageCodec.inspect(data) {
+                        restoreActivePresetIfNeeded(packageID: summary.packageID, fileManager: fileManager)
+                    }
+                    try? fileManager.removeItem(at: url)
+                    invalidateCache(forPath: url.path)
+                    continue
+                }
                 if let data = try? readPackage(at: url),
                    let summary = try? PatchPackageCodec.inspect(data) {
                     if BundledPatchCatalog.retiredBundledIDs.contains(summary.packageID) {
@@ -938,5 +1009,264 @@ enum PatchProjectLibrary {
             to: url,
             options: [.atomic, .completeFileProtection]
         )
+    }
+
+    // MARK: - ServerKey Preset Sync (Upload / Categories / Remote Delete)
+
+    static func bundledServerBundleID(forFileName fileName: String) -> String {
+        let digest = SHA256.hash(data: Data(("BUNDLE|" + fileName).utf8))
+        return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func serverBundleID(for item: PatchLibraryItem, fileManager: FileManager = .default) -> String? {
+        let st = currentSyncState(fileManager: fileManager)
+        let pidStr = item.id.uuidString
+        if let rec = st.remoteRecords.values.first(where: { $0.packageIDString == pidStr || $0.localFilename == item.packageURL.lastPathComponent }) {
+            return rec.serverBundleID
+        }
+        return bundledServerBundleID(forFileName: item.packageURL.lastPathComponent)
+    }
+
+    static func serverOverride(for item: PatchLibraryItem, fileManager: FileManager = .default) -> ServerOverrideInfo? {
+        let st = currentSyncState(fileManager: fileManager)
+        let pidStr = item.id.uuidString
+        if let rec = st.remoteRecords.values.first(where: { $0.packageIDString == pidStr || $0.localFilename == item.packageURL.lastPathComponent }) {
+            return ServerOverrideInfo(
+                serverBundleID: rec.serverBundleID,
+                label: rec.label,
+                gameCategory: rec.gameCategory,
+                featureCategory: rec.featureCategory
+            )
+        }
+        let bid = bundledServerBundleID(forFileName: item.packageURL.lastPathComponent)
+        return st.bundledOverrides[bid]
+    }
+
+    private static func syncStateFileURL(fileManager: FileManager) throws -> URL {
+        let dir = try packageRootURL(fileManager: fileManager)
+            .appendingPathComponent(serverSyncDirectoryName, isDirectory: true)
+        try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("State.plist")
+    }
+
+    private static func currentSyncState(fileManager: FileManager) -> ServerSyncState {
+        cacheLock.lock()
+        if let cached = cachedSyncState {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
+        let loaded: ServerSyncState
+        if let url = try? syncStateFileURL(fileManager: fileManager),
+           let data = try? Data(contentsOf: url),
+           let decoded = try? PropertyListDecoder().decode(ServerSyncState.self, from: data) {
+            loaded = decoded
+        } else {
+            loaded = ServerSyncState()
+        }
+        cacheLock.lock()
+        if cachedSyncState == nil {
+            cachedSyncState = loaded
+        }
+        let result = cachedSyncState ?? loaded
+        cacheLock.unlock()
+        return result
+    }
+
+    private static func persistSyncState(_ state: ServerSyncState, fileManager: FileManager) {
+        cacheLock.lock()
+        cachedSyncState = state
+        cacheLock.unlock()
+        guard let url = try? syncStateFileURL(fileManager: fileManager) else { return }
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        if let data = try? encoder.encode(state) {
+            try? data.write(to: url, options: [.atomic, .completeFileProtection])
+        }
+    }
+
+    private static func restoreActivePresetIfNeeded(packageID: UUID, fileManager: FileManager) {
+        guard let receipt = DevicePatchService.latestReceipt(projectID: packageID) else { return }
+        do {
+            try DevicePatchService.restore(receipt: receipt, allowChangedTargets: true)
+            log("server-sync: restored active preset \(packageID.uuidString) before deletion")
+        } catch {
+            log("server-sync: failed to restore active preset \(packageID.uuidString): \(error.localizedDescription)")
+        }
+    }
+
+    /// Synchronizes local `.3105` library with ServerKey preset catalog (deletions, category/label overrides, and remote uploads).
+    /// Returns `true` if any local packages or metadata changed.
+    static func syncWithServerCatalog(
+        _ entries: [String: ServerPresetCatalogEntry],
+        downloader: (String, String) -> Data?,
+        fileManager: FileManager = .default
+    ) -> Bool {
+        guard !entries.isEmpty,
+              let root = try? packageRootURL(fileManager: fileManager),
+              let seededRoot = try? bundledSeededRootURL(fileManager: fileManager) else {
+            return false
+        }
+
+        var state = currentSyncState(fileManager: fileManager)
+        var changed = false
+
+        // 1. Track deleted bundled presets + restorable bundled presets
+        var newDeletedSet = Set<String>()
+        var restoredFromDeleted = false
+        var newBundledOverrides: [String: ServerOverrideInfo] = [:]
+
+        for entry in entries.values where entry.source != "remote" {
+            let bid = entry.bundleID.lowercased()
+            if entry.deleted || entry.status == "deleted" {
+                newDeletedSet.insert(bid)
+                let markerURL = seededRoot.appendingPathComponent(entry.fileName)
+                if fileManager.fileExists(atPath: markerURL.path) {
+                    try? fileManager.removeItem(at: markerURL)
+                }
+            } else {
+                if state.deletedBundleIDs.contains(bid) {
+                    restoredFromDeleted = true
+                    let markerURL = seededRoot.appendingPathComponent(entry.fileName)
+                    try? fileManager.removeItem(at: markerURL)
+                }
+                newBundledOverrides[bid] = ServerOverrideInfo(
+                    serverBundleID: bid,
+                    label: entry.label,
+                    gameCategory: entry.gameCategory,
+                    featureCategory: entry.featureCategory
+                )
+            }
+        }
+
+        if Set(state.deletedBundleIDs) != newDeletedSet {
+            state.deletedBundleIDs = Array(newDeletedSet).sorted()
+            changed = true
+        }
+        if state.bundledOverrides != newBundledOverrides {
+            state.bundledOverrides = newBundledOverrides
+            changed = true
+        }
+        if restoredFromDeleted {
+            cacheLock.lock()
+            seededGameCategoriesInSession.removeAll()
+            cacheLock.unlock()
+            changed = true
+        }
+
+        // Remove any deleted bundled `.3105` files still present locally
+        if !newDeletedSet.isEmpty,
+           let urls = try? fileManager.contentsOfDirectory(
+                at: root,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
+           ) {
+            for url in urls where url.pathExtension.lowercased() == "3105" {
+                let bid = bundledServerBundleID(forFileName: url.lastPathComponent)
+                if newDeletedSet.contains(bid) {
+                    if let data = try? readPackage(at: url),
+                       let summary = try? PatchPackageCodec.inspect(data) {
+                        restoreActivePresetIfNeeded(packageID: summary.packageID, fileManager: fileManager)
+                        try? PatchWorkspaceService.deleteWorkspace(projectID: summary.packageID, fileManager: fileManager)
+                        try? PatchKeyStore.delete(for: summary)
+                    }
+                    try? fileManager.removeItem(at: url)
+                    invalidateCache(forPath: url.path)
+                    changed = true
+                }
+            }
+        }
+
+        // 2. Prune deleted remote presets
+        let remoteEntries = entries.values.filter { $0.source == "remote" && !$0.deleted && $0.status != "deleted" }
+        let activeRemoteIDs = Set(remoteEntries.map { $0.bundleID.lowercased() })
+        for (cid, rec) in state.remoteRecords where !activeRemoteIDs.contains(cid) {
+            if let pid = UUID(uuidString: rec.packageIDString) {
+                restoreActivePresetIfNeeded(packageID: pid, fileManager: fileManager)
+                try? PatchWorkspaceService.deleteWorkspace(projectID: pid, fileManager: fileManager)
+            }
+            let fileURL = root.appendingPathComponent(rec.localFilename)
+            if fileManager.fileExists(atPath: fileURL.path) {
+                try? fileManager.removeItem(at: fileURL)
+                invalidateCache(forPath: fileURL.path)
+            }
+            state.remoteRecords.removeValue(forKey: cid)
+            changed = true
+        }
+
+        // 3. Download new or updated remote `.3105` presets & update categories/labels
+        for entry in remoteEntries {
+            let cid = entry.bundleID.lowercased()
+            let sha = (entry.sha256 ?? "").lowercased()
+            guard !cid.isEmpty, !sha.isEmpty else { continue }
+            let gCat = entry.gameCategory ?? "ffvn"
+            let fCat = entry.featureCategory ?? "aim"
+
+            if var existing = state.remoteRecords[cid] {
+                let existingURL = root.appendingPathComponent(existing.localFilename)
+                if existing.sha256.lowercased() == sha, fileManager.fileExists(atPath: existingURL.path) {
+                    if existing.label != entry.label || existing.gameCategory != gCat || existing.featureCategory != fCat {
+                        existing.label = entry.label
+                        existing.gameCategory = gCat
+                        existing.featureCategory = fCat
+                        state.remoteRecords[cid] = existing
+                        changed = true
+                    }
+                    continue
+                }
+            }
+
+            guard let dlPath = entry.downloadPath, !dlPath.isEmpty else {
+                continue
+            }
+            guard let data = downloader(dlPath, sha),
+                  let summary = try? PatchPackageCodec.inspect(data) else {
+                log("server-sync: failed to download or validate remote preset \(entry.fileName)")
+                continue
+            }
+
+            // If updating an existing remote preset whose file/UUID changed, clean up old file first
+            if let oldRec = state.remoteRecords[cid] {
+                if let oldPID = UUID(uuidString: oldRec.packageIDString), oldPID != summary.packageID {
+                    restoreActivePresetIfNeeded(packageID: oldPID, fileManager: fileManager)
+                }
+                let oldURL = root.appendingPathComponent(oldRec.localFilename)
+                if fileManager.fileExists(atPath: oldURL.path) {
+                    try? fileManager.removeItem(at: oldURL)
+                    invalidateCache(forPath: oldURL.path)
+                }
+            }
+
+            let rawBase = (entry.fileName as NSString).deletingPathExtension
+            let cleanBase = sanitizedFilename(rawBase.isEmpty ? entry.label : rawBase)
+            let destURL = nextAvailablePackageURL(in: root, baseName: cleanBase, fileManager: fileManager)
+            do {
+                try data.write(to: destURL, options: [.atomic, .completeFileProtection])
+                invalidateCache(forPath: destURL.path)
+                state.remoteRecords[cid] = RemotePresetRecord(
+                    serverBundleID: cid,
+                    packageIDString: summary.packageID.uuidString,
+                    sha256: sha,
+                    localFilename: destURL.lastPathComponent,
+                    fileName: entry.fileName,
+                    label: entry.label,
+                    gameCategory: gCat,
+                    featureCategory: fCat
+                )
+                changed = true
+                log("server-sync: downloaded remote preset \(entry.fileName) -> \(gCat)/\(fCat)")
+            } catch {
+                log("server-sync: failed saving \(entry.fileName): \(error.localizedDescription)")
+            }
+        }
+
+        if changed {
+            persistSyncState(state, fileManager: fileManager)
+            cacheLock.lock()
+            cachedPackagesByPath.removeAll()
+            cacheLock.unlock()
+        }
+        return changed
     }
 }

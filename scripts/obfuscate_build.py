@@ -197,6 +197,7 @@ enum GeneratedSecurityConfig {{
     static let symMenuVerifyTicket: String = {swift_defs["sec_core_menu_verify_ticket"]}
     static let symMenuDecryptV4: String = {swift_defs["sec_core_menu_decrypt_v4"]}
     static let symMenuWipeSession: String = {swift_defs["sec_core_menu_wipe_session"]}
+    static let symDownloadPreset: String = {swift_defs["sec_core_download_preset"]}
 
     @inline(never)
     static func _d(_ encoded: [UInt8], mask: UInt8) -> String {{
@@ -341,6 +342,7 @@ def main() -> int:
         "sec_core_menu_verify_ticket",
         "sec_core_menu_decrypt_v4",
         "sec_core_menu_wipe_session",
+        "sec_core_download_preset",
     ]
     sym_map = {name: rand_sym("_x") for name in sym_names}
 

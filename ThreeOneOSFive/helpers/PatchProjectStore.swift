@@ -81,6 +81,11 @@ final class PatchProjectStore: ObservableObject {
 
     private var pendingUnlock: PendingUnlock?
     private var reloadGeneration = 0
+    private var lastSyncedCatalogSignature: [ServerPresetCatalogEntry] = []
+    private var isServerSyncInFlight = false
+    private var pendingSyncEntries: [String: ServerPresetCatalogEntry]?
+    private var pendingSyncForce = false
+    private var pendingSyncDownloader: ((String, String) -> Data?)?
 
     init() {
         isBusy = true
@@ -104,6 +109,57 @@ final class PatchProjectStore: ObservableObject {
             }
             let activeIDs = Self.computeActiveProjectIDs(from: loadedItems)
             await self?.applyReload(loadedItems, activeIDs: activeIDs, generation: generation)
+        }
+    }
+
+    func syncServerPresets(
+        _ entries: [String: ServerPresetCatalogEntry],
+        force: Bool = false,
+        downloader: @escaping (String, String) -> Data?
+    ) {
+        guard !entries.isEmpty else { return }
+        if isServerSyncInFlight {
+            pendingSyncEntries = entries
+            pendingSyncForce = pendingSyncForce || force
+            pendingSyncDownloader = downloader
+            return
+        }
+        let sortedSignature = entries.values.sorted { $0.bundleID < $1.bundleID }
+        if !force && sortedSignature == lastSyncedCatalogSignature {
+            return
+        }
+        lastSyncedCatalogSignature = sortedSignature
+        isServerSyncInFlight = true
+        let seededCategories = loadedGameCategories.isEmpty ? [.ffvn] : Array(loadedGameCategories)
+        Task.detached(priority: .utility) { [weak self] in
+            let changed = PatchProjectLibrary.syncWithServerCatalog(entries, downloader: downloader)
+            var loadedItems: [PatchLibraryItem]?
+            var activeIDs: Set<UUID>?
+            if changed {
+                var itemsOut: [PatchLibraryItem] = []
+                for category in seededCategories {
+                    itemsOut = PatchProjectLibrary.load(seeding: category)
+                }
+                loadedItems = itemsOut
+                activeIDs = Self.computeActiveProjectIDs(from: itemsOut)
+            }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.isServerSyncInFlight = false
+                if let loadedItems, let activeIDs {
+                    self.reloadGeneration += 1
+                    self.items = loadedItems
+                    self.activeProjectIDs = activeIDs
+                }
+                if let nextEntries = self.pendingSyncEntries,
+                   let nextDownloader = self.pendingSyncDownloader {
+                    let nextForce = self.pendingSyncForce
+                    self.pendingSyncEntries = nil
+                    self.pendingSyncForce = false
+                    self.pendingSyncDownloader = nil
+                    self.syncServerPresets(nextEntries, force: nextForce, downloader: nextDownloader)
+                }
+            }
         }
     }
 

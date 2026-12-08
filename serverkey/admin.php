@@ -647,29 +647,187 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         }
     }
 
-    // 10b. Quản lý trạng thái Đang ổn định / Bảo trì cho từng file mod preset (.3105)
+    // 10b. Quản lý Upload, Chỉnh Sửa Danh Mục, Trạng Thái & Xóa File Mod (.3105)
+    elseif ($act === 'upload_custom_preset') {
+        $label = trim((string)($_POST['custom_label'] ?? ''));
+        $gCat = in_array(($_POST['custom_game_category'] ?? ''), ['ffvn', 'ffth', 'ffmax'], true)
+            ? (string)$_POST['custom_game_category']
+            : 'ffvn';
+        $fCat = in_array(($_POST['custom_feature_category'] ?? ''), ['aim', 'esp', 'modskin'], true)
+            ? (string)$_POST['custom_feature_category']
+            : 'aim';
+        $st = (($_POST['custom_status'] ?? 'stable') === 'maintenance') ? 'maintenance' : 'stable';
+        $pMsg = trim((string)($_POST['custom_message'] ?? ''));
+
+        $up = $_FILES['preset_file'] ?? null;
+        if (!is_array($up) || ($up['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+            $errCode = is_array($up) ? intval($up['error'] ?? -1) : -1;
+            $error = 'Upload file .3105 thất bại (Mã lỗi PHP: ' . $errCode . '). Kiểm tra upload_max_filesize / post_max_size trên server.';
+        } else {
+            $origName = basename((string)($up['name'] ?? ''));
+            $tmpPath = (string)($up['tmp_name'] ?? '');
+            $sizeBytes = intval($up['size'] ?? 0);
+            if (!preg_match('/\.3105$/i', $origName)) {
+                $error = 'Chỉ chấp nhận file định dạng .3105!';
+            } elseif ($sizeBytes < 32 || !is_uploaded_file($tmpPath)) {
+                $error = 'File tải lên không hợp lệ hoặc bị rỗng.';
+            } else {
+                $fh = @fopen($tmpPath, 'rb');
+                $magic = $fh ? @fread($fh, 10) : '';
+                if ($fh) @fclose($fh);
+                if ($magic !== "3105PATCH\x00") {
+                    $error = 'File không đúng định dạng container 3105PATCH!';
+                } else {
+                    if (!is_dir(CUSTOM_PRESETS_DIR)) {
+                        @mkdir(CUSTOM_PRESETS_DIR, 0750, true);
+                    }
+                    $sha = strtolower((string)hash_file('sha256', $tmpPath));
+                    $cidHex = bin2hex(substr(hash('sha256', 'CUSTOM|' . $origName . '|' . $sha . '|' . microtime(true) . bin2hex(random_bytes(8)), true), 0, 16));
+                    $storedName = $cidHex . '.3105';
+                    $destPath = CUSTOM_PRESETS_DIR . '/' . $storedName;
+                    if (!@move_uploaded_file($tmpPath, $destPath)) {
+                        $error = 'Không thể lưu file vào thư mục ' . CUSTOM_PRESETS_DIR . ' (kiểm tra quyền ghi).';
+                    } else {
+                        @chmod($destPath, 0640);
+                        $finalLabel = $label !== '' ? $label : pathinfo($origName, PATHINFO_FILENAME);
+                        $settings['custom_presets'][$cidHex] = [
+                            'id' => $cidHex,
+                            'file_name' => $origName,
+                            'stored_name' => $storedName,
+                            'label' => $finalLabel,
+                            'game_category' => $gCat,
+                            'feature_category' => $fCat,
+                            'status' => $st,
+                            'message' => $pMsg,
+                            'sha256' => $sha,
+                            'size_bytes' => filesize($destPath) ?: $sizeBytes,
+                            'uploaded_at' => date('Y-m-d H:i:s'),
+                            'uploaded_by' => $actor,
+                        ];
+                        saveSettings($settings);
+                        addLog('PRESET_UPLOAD', $actor, "Upload {$origName} ({$gCat}/{$fCat}) id={$cidHex}");
+                        $msg = "Đã thêm file mod \"{$finalLabel}\" vào danh mục " . strtoupper($gCat) . ' • ' . strtoupper($fCat) . '. App iOS sẽ tự động đồng bộ!';
+                    }
+                }
+            }
+        }
+    }
+
+    elseif ($act === 'delete_preset') {
+        $src = trim((string)($_POST['preset_source'] ?? ''));
+        $key = trim((string)($_POST['preset_key'] ?? ''));
+        if ($src === 'remote' && $key !== '' && isset($settings['custom_presets'][$key])) {
+            $rec = $settings['custom_presets'][$key];
+            $stored = basename((string)($rec['stored_name'] ?? ''));
+            if ($stored !== '' && is_file(CUSTOM_PRESETS_DIR . '/' . $stored)) {
+                @unlink(CUSTOM_PRESETS_DIR . '/' . $stored);
+            }
+            unset($settings['custom_presets'][$key]);
+            saveSettings($settings);
+            addLog('PRESET_DELETE_REMOTE', $actor, 'Xóa file upload ' . ($rec['file_name'] ?? $key));
+            $msg = 'Đã xóa file "' . ($rec['label'] ?? $key) . '". App iOS sẽ tự gỡ file này!';
+        } elseif ($src === 'bundled' && $key !== '' && in_array($key, CoreEngine::BUNDLED_PRESETS, true)) {
+            $cur = is_array($settings['preset_policies'][$key] ?? null) ? $settings['preset_policies'][$key] : [];
+            $cur['deleted'] = true;
+            $settings['preset_policies'][$key] = $cur;
+            saveSettings($settings);
+            addLog('PRESET_DELETE_BUNDLED', $actor, "Ẩn/xóa file trong app: {$key}");
+            $msg = "Đã xóa file có sẵn \"{$key}\" khỏi App (có thể khôi phục lại ở danh sách bên dưới).";
+        } else {
+            $error = 'Không tìm thấy file cần xóa.';
+        }
+    }
+
+    elseif ($act === 'restore_bundled_preset') {
+        $key = trim((string)($_POST['preset_key'] ?? ''));
+        if ($key !== '' && in_array($key, CoreEngine::BUNDLED_PRESETS, true)) {
+            $cur = is_array($settings['preset_policies'][$key] ?? null) ? $settings['preset_policies'][$key] : [];
+            $cur['deleted'] = false;
+            $settings['preset_policies'][$key] = $cur;
+            saveSettings($settings);
+            addLog('PRESET_RESTORE_BUNDLED', $actor, "Khôi phục file vào app: {$key}");
+            $msg = "Đã khôi phục \"{$key}\" vào App iOS!";
+        }
+    }
+
     elseif ($act === 'save_preset_policies') {
         $statusesIn = is_array($_POST['preset_status'] ?? null) ? $_POST['preset_status'] : [];
         $messagesIn = is_array($_POST['preset_message'] ?? null) ? $_POST['preset_message'] : [];
+        $gamesIn = is_array($_POST['preset_game'] ?? null) ? $_POST['preset_game'] : [];
+        $featuresIn = is_array($_POST['preset_feature'] ?? null) ? $_POST['preset_feature'] : [];
+        $labelsIn = is_array($_POST['preset_label'] ?? null) ? $_POST['preset_label'] : [];
+        $oldPolicies = is_array($settings['preset_policies'] ?? null) ? $settings['preset_policies'] : [];
         $newPolicies = [];
         $maintCount = 0;
+
         foreach (CoreEngine::BUNDLED_PRESETS as $fname) {
-            $rawSt = strtolower(trim((string)($statusesIn[$fname] ?? 'stable')));
+            $prev = is_array($oldPolicies[$fname] ?? null) ? $oldPolicies[$fname] : [];
+            $isDeleted = !empty($prev['deleted']);
+            if ($isDeleted) {
+                $newPolicies[$fname] = $prev;
+                continue;
+            }
+            $rawSt = strtolower(trim((string)($statusesIn[$fname] ?? ($prev['status'] ?? 'stable'))));
             $st = ($rawSt === 'maintenance') ? 'maintenance' : 'stable';
             if ($st === 'maintenance') {
                 $maintCount++;
             }
+            $inferred = CoreEngine::inferPresetCategories($fname);
+            $gCat = in_array(($gamesIn[$fname] ?? ''), ['ffvn', 'ffth', 'ffmax'], true)
+                ? (string)$gamesIn[$fname]
+                : ($prev['game_category'] ?? $inferred['game_category']);
+            $fCat = in_array(($featuresIn[$fname] ?? ''), ['aim', 'esp', 'modskin'], true)
+                ? (string)$featuresIn[$fname]
+                : ($prev['feature_category'] ?? $inferred['feature_category']);
+            $customLabel = array_key_exists($fname, $labelsIn)
+                ? trim((string)$labelsIn[$fname])
+                : trim((string)($prev['label'] ?? ''));
+            $defaultLabel = CoreEngine::PRESET_LABELS[$fname] ?? $fname;
             $newPolicies[$fname] = [
                 'status' => $st,
-                'message' => trim((string)($messagesIn[$fname] ?? '')),
+                'message' => trim((string)($messagesIn[$fname] ?? ($prev['message'] ?? ''))),
+                'game_category' => $gCat,
+                'feature_category' => $fCat,
+                'label' => ($customLabel === $defaultLabel) ? '' : $customLabel,
+                'deleted' => false,
             ];
         }
         $settings['preset_policies'] = $newPolicies;
+
+        if (isset($settings['custom_presets']) && is_array($settings['custom_presets'])) {
+            foreach ($settings['custom_presets'] as $cid => &$cp) {
+                if (!is_array($cp)) continue;
+                $formKey = 'custom:' . $cid;
+                $rawSt = strtolower(trim((string)($statusesIn[$formKey] ?? ($cp['status'] ?? 'stable'))));
+                $st = ($rawSt === 'maintenance') ? 'maintenance' : 'stable';
+                if ($st === 'maintenance') {
+                    $maintCount++;
+                }
+                if (in_array(($gamesIn[$formKey] ?? ''), ['ffvn', 'ffth', 'ffmax'], true)) {
+                    $cp['game_category'] = (string)$gamesIn[$formKey];
+                }
+                if (in_array(($featuresIn[$formKey] ?? ''), ['aim', 'esp', 'modskin'], true)) {
+                    $cp['feature_category'] = (string)$featuresIn[$formKey];
+                }
+                if (array_key_exists($formKey, $labelsIn)) {
+                    $lbl = trim((string)$labelsIn[$formKey]);
+                    if ($lbl !== '') {
+                        $cp['label'] = $lbl;
+                    }
+                }
+                if (array_key_exists($formKey, $messagesIn)) {
+                    $cp['message'] = trim((string)$messagesIn[$formKey]);
+                }
+                $cp['status'] = $st;
+            }
+            unset($cp);
+        }
+
         saveSettings($settings);
-        addLog('PRESET_POLICY', $actor, 'Cập nhật trạng thái ' . count($newPolicies) . " file mod (Bảo trì: {$maintCount})");
+        addLog('PRESET_POLICY', $actor, 'Cập nhật trạng thái/danh mục ' . (count($newPolicies) + count($settings['custom_presets'] ?? [])) . " file mod (Bảo trì: {$maintCount})");
         $msg = $maintCount > 0
-            ? "Đã lưu trạng thái file mod ({$maintCount} file đang Bảo trì)."
-            : 'Đã lưu trạng thái: tất cả file mod đều Đang ổn định.';
+            ? "Đã lưu cấu hình file mod ({$maintCount} file đang Bảo trì)."
+            : 'Đã lưu cấu hình & danh mục toàn bộ file mod!';
     }
 
     // 11. Quản lý Build Hash Manifests (Anti-Patch / Anti-Re-Sign)
@@ -762,7 +920,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $tabParam = 'usersTab';
     } elseif (in_array($act, ['update_settings', 'reset_master_hwid'])) {
         $tabParam = 'settingsTab';
-    } elseif (in_array($act, ['update_security_policy', 'upsert_package_policy', 'delete_package_policy', 'save_preset_policies', 'add_build_manifest', 'toggle_manifest_revoke', 'delete_manifest', 'ban_device', 'unban_device'])) {
+    } elseif (in_array($act, ['update_security_policy', 'upsert_package_policy', 'delete_package_policy', 'save_preset_policies', 'upload_custom_preset', 'delete_preset', 'restore_bundled_preset', 'add_build_manifest', 'toggle_manifest_revoke', 'delete_manifest', 'ban_device', 'unban_device'])) {
         $tabParam = 'securityTab';
     }
 
@@ -1693,28 +1851,82 @@ foreach ($allKeys as $k) {
 
             <div class="content-card">
                 <div class="card-header">
-                    <span class="card-title"><i class="fa-solid fa-sliders"></i> Trạng Thái File Mod (.3105) — Đang Ổn Định / Bảo Trì</span>
+                    <span class="card-title"><i class="fa-solid fa-cloud-arrow-up"></i> Thêm File Mod Mới (.3105) Lên ServerKey</span>
                 </div>
                 <p style="font-size:13px;color:var(--text-muted);margin:0 0 14px 0;">
-                    Chỉnh file nào còn dùng được để <strong>Đang ổn định</strong>, file nào lỗi/đang sửa chọn <strong>Bảo trì</strong>. File đặt Bảo trì sẽ tự khóa trên app iOS và không được cấp khóa giải mã từ server.
+                    Tải file <code>.3105</code> lên ServerKey và chọn danh mục Game (<strong>FFVN / FFTH / FFMAX</strong>) + Tính năng (<strong>AIM / ESP / MODSKIN</strong>). App iOS sẽ tự động tải về đúng mục đã chọn khi đồng bộ.
+                    <span style="opacity:0.75;">(Giới hạn PHP hiện tại: upload_max_filesize=<?= htmlspecialchars((string)ini_get('upload_max_filesize')) ?>, post_max_size=<?= htmlspecialchars((string)ini_get('post_max_size')) ?>)</span>
+                </p>
+                <form method="POST" enctype="multipart/form-data" style="margin-bottom:22px;padding:14px;background:rgba(168,85,247,0.06);border:1px dashed rgba(168,85,247,0.35);border-radius:var(--radius-md);">
+                    <?= csrfField() ?>
+                    <input type="hidden" name="action" value="upload_custom_preset">
+                    <div class="form-row">
+                        <div>
+                            <label class="form-label">Chọn File (.3105) *</label>
+                            <input type="file" name="preset_file" accept=".3105" class="form-input" required>
+                        </div>
+                        <div>
+                            <label class="form-label">Tên Hiển Thị Trên App</label>
+                            <input type="text" name="custom_label" class="form-input" placeholder="VD: BẦU TRỜI TỐI VIP / AIM HEAD V2">
+                        </div>
+                        <div>
+                            <label class="form-label">Phiên Bản Game *</label>
+                            <select name="custom_game_category" class="form-input">
+                                <option value="ffvn">FFVN (Free Fire VN)</option>
+                                <option value="ffth">FFTH (Free Fire Thường)</option>
+                                <option value="ffmax">FFMAX (Free Fire MAX)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="form-label">Danh Mục Tính Năng *</label>
+                            <select name="custom_feature_category" class="form-input">
+                                <option value="aim">AIM</option>
+                                <option value="esp">ESP</option>
+                                <option value="modskin">MODSKIN</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="form-row" style="margin-top:10px;">
+                        <div>
+                            <label class="form-label">Trạng Thái Ban Đầu</label>
+                            <select name="custom_status" class="form-input">
+                                <option value="stable">Đang ổn định (Cho phép bật)</option>
+                                <option value="maintenance">Bảo trì (Tạm khóa)</option>
+                            </select>
+                        </div>
+                        <div style="grid-column: span 2;">
+                            <label class="form-label">Thông Báo Bảo Trì (tùy chọn)</label>
+                            <input type="text" name="custom_message" class="form-input" placeholder="VD: Đang cập nhật sau bản vá mới...">
+                        </div>
+                    </div>
+                    <div style="margin-top:12px;">
+                        <button type="submit" class="btn btn-primary btn-sm"><i class="fa-solid fa-upload"></i> Thêm File Vào ServerKey</button>
+                    </div>
+                </form>
+
+                <div class="card-header">
+                    <span class="card-title"><i class="fa-solid fa-sliders"></i> Quản Lý Danh Mục, Trạng Thái & Xóa File Mod (.3105)</span>
+                </div>
+                <p style="font-size:13px;color:var(--text-muted);margin:0 0 14px 0;">
+                    Chỉnh danh mục <strong>AIM / ESP / MODSKIN</strong>, game <strong>FFVN / FFTH / FFMAX</strong>, trạng thái <strong>Đang ổn định / Bảo trì</strong>, hoặc bấm <strong>Xóa</strong> bất kỳ file nào (kể cả file cũ có sẵn trong App hoặc file mới tải lên).
                 </p>
                 <?php
                 $presetGroupMeta = [
-                    'ffvn' => ['title' => 'FFVN', 'icon' => 'fa-gamepad', 'color' => '#a855f7'],
-                    'ffth' => ['title' => 'FFTH', 'icon' => 'fa-earth-asia', 'color' => '#06b6d4'],
-                    'ffm'  => ['title' => 'FFM',  'icon' => 'fa-bolt', 'color' => '#10b981'],
+                    'ffvn'  => ['title' => 'FFVN',  'icon' => 'fa-gamepad',    'color' => '#a855f7'],
+                    'ffth'  => ['title' => 'FFTH',  'icon' => 'fa-earth-asia', 'color' => '#06b6d4'],
+                    'ffmax' => ['title' => 'FFMAX', 'icon' => 'fa-bolt',       'color' => '#10b981'],
                 ];
-                $groupedPresets = ['ffvn' => [], 'ffth' => [], 'ffm' => []];
-                $groupedMaintCounts = ['ffvn' => 0, 'ffth' => 0, 'ffm' => 0];
+                $groupedPresets = ['ffvn' => [], 'ffth' => [], 'ffmax' => []];
+                $groupedMaintCounts = ['ffvn' => 0, 'ffth' => 0, 'ffmax' => 0];
+                $deletedBundledList = [];
                 foreach ($presetPoliciesView as $pItem) {
-                    $fnLower = strtolower((string)$pItem['file_name']);
-                    if (str_contains($fnLower, 'ff_thuong') || str_contains($fnLower, 'ffth')) {
-                        $gKey = 'ffth';
-                    } elseif (str_contains($fnLower, 'ff_max') || str_contains($fnLower, 'ffmax')) {
-                        $gKey = 'ffm';
-                    } else {
-                        $gKey = 'ffvn';
+                    if (!empty($pItem['deleted'])) {
+                        $deletedBundledList[] = $pItem;
+                        continue;
                     }
+                    $gKey = in_array(($pItem['game_category'] ?? ''), ['ffvn', 'ffth', 'ffmax'], true)
+                        ? (string)$pItem['game_category']
+                        : 'ffvn';
                     $groupedPresets[$gKey][] = $pItem;
                     if (($pItem['status'] ?? 'stable') === 'maintenance') {
                         $groupedMaintCounts[$gKey]++;
@@ -1724,7 +1936,7 @@ foreach ($allKeys as $k) {
                 <form method="POST" id="presetPoliciesForm">
                     <?= csrfField() ?>
                     <input type="hidden" name="action" value="save_preset_policies">
-                    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:14px;padding:10px;background:rgba(255,255,255,0.025);border:1px solid rgba(255,255,255,0.08);border-radius:var(--radius-md);">
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:10px;padding:10px;background:rgba(255,255,255,0.025);border:1px solid rgba(255,255,255,0.08);border-radius:var(--radius-md);">
                         <div style="display:flex;gap:8px;flex-wrap:wrap;">
                             <?php foreach ($presetGroupMeta as $gKey => $gMeta):
                                 $gTotal = count($groupedPresets[$gKey]);
@@ -1744,12 +1956,16 @@ foreach ($allKeys as $k) {
                                 </button>
                             <?php endforeach; ?>
                         </div>
-                        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                            <button type="button" class="btn btn-sm preset-feat-btn active" data-feat="all" onclick="filterPresetFeature('all', this)" style="background:rgba(168,85,247,0.28);color:#fff;">Tất cả</button>
+                            <button type="button" class="btn btn-sm preset-feat-btn" data-feat="aim" onclick="filterPresetFeature('aim', this)" style="background:rgba(255,255,255,0.06);color:#cbd5e1;">AIM</button>
+                            <button type="button" class="btn btn-sm preset-feat-btn" data-feat="esp" onclick="filterPresetFeature('esp', this)" style="background:rgba(255,255,255,0.06);color:#cbd5e1;">ESP</button>
+                            <button type="button" class="btn btn-sm preset-feat-btn" data-feat="modskin" onclick="filterPresetFeature('modskin', this)" style="background:rgba(255,255,255,0.06);color:#cbd5e1;">MODSKIN</button>
                             <button type="button" class="btn btn-success btn-sm" onclick="bulkSetActivePresetCategory('stable')" title="Đặt toàn bộ file trong danh mục đang xem sang Đang ổn định">
-                                <i class="fa-solid fa-check"></i> Ổn định hết mục này
+                                <i class="fa-solid fa-check"></i> Ổn định hết
                             </button>
                             <button type="button" class="btn btn-danger btn-sm" onclick="bulkSetActivePresetCategory('maintenance')" title="Đặt toàn bộ file trong danh mục đang xem sang Bảo trì">
-                                <i class="fa-solid fa-wrench"></i> Bảo trì hết mục này
+                                <i class="fa-solid fa-wrench"></i> Bảo trì hết
                             </button>
                         </div>
                     </div>
@@ -1760,49 +1976,118 @@ foreach ($allKeys as $k) {
                                 <table>
                                     <thead>
                                         <tr>
-                                            <th>TÊN MOD / FILE (<?= $gMeta['title'] ?>)</th>
+                                            <th>TÊN HIỂN THỊ & FILE (<?= $gMeta['title'] ?>)</th>
+                                            <th>GAME / DANH MỤC</th>
                                             <th>TRẠNG THÁI</th>
-                                            <th>CHẾ ĐỘ HOẠT ĐỘNG</th>
-                                            <th>THÔNG BÁO BẢO TRÌ (HIỆN TRÊN APP)</th>
+                                            <th>THÔNG BÁO BẢO TRÌ</th>
+                                            <th>XÓA</th>
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        <?php foreach ($groupedPresets[$gKey] as $pItem):
-                                            $pFile = $pItem['file_name'];
-                                            $pLabel = $pItem['label'];
+                                        <?php if (empty($groupedPresets[$gKey])): ?>
+                                            <tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:18px;">Chưa có file mod nào trong mục <?= $gMeta['title'] ?>.</td></tr>
+                                        <?php else: foreach ($groupedPresets[$gKey] as $pItem):
+                                            $pSrc = (string)($pItem['source'] ?? 'bundled');
+                                            $pFile = (string)$pItem['file_name'];
+                                            $pBid = (string)$pItem['bundle_id'];
+                                            $formKey = ($pSrc === 'remote') ? ('custom:' . $pBid) : $pFile;
+                                            $delKey = ($pSrc === 'remote') ? $pBid : $pFile;
+                                            $pLabel = (string)$pItem['label'];
+                                            $pGame = (string)($pItem['game_category'] ?? $gKey);
+                                            $pFeat = (string)($pItem['feature_category'] ?? 'aim');
                                             $isMaint = ($pItem['status'] === 'maintenance');
-                                            $rawMsg = trim((string)(($settings['preset_policies'][$pFile]['message'] ?? '')));
+                                            $rawMsg = ($pSrc === 'remote')
+                                                ? trim((string)(($settings['custom_presets'][$pBid]['message'] ?? '')))
+                                                : trim((string)(($settings['preset_policies'][$pFile]['message'] ?? '')));
+                                            $sizeText = ($pSrc === 'remote' && !empty($pItem['size_bytes']))
+                                                ? ' · ' . number_format(intval($pItem['size_bytes']) / 1048576, 2) . ' MB'
+                                                : '';
                                         ?>
-                                            <tr>
-                                                <td>
-                                                    <strong><?= htmlspecialchars($pLabel) ?></strong>
-                                                    <div style="font-size:11px;color:var(--text-muted);"><?= htmlspecialchars($pFile) ?></div>
+                                            <tr class="preset-row" data-feat="<?= htmlspecialchars($pFeat) ?>">
+                                                <td style="min-width:210px;">
+                                                    <div style="display:flex;gap:6px;align-items:center;margin-bottom:5px;">
+                                                        <?php if ($pSrc === 'remote'): ?>
+                                                            <span class="badge badge-active" style="font-size:10px;background:rgba(16,185,129,0.2);color:#34d399;border-color:rgba(16,185,129,0.4);">SERVER UPLOAD</span>
+                                                        <?php else: ?>
+                                                            <span class="badge" style="font-size:10px;background:rgba(148,163,184,0.16);color:#cbd5e1;">TRONG APP</span>
+                                                        <?php endif; ?>
+                                                        <span class="badge" style="font-size:10px;background:rgba(168,85,247,0.2);color:#e9d5ff;"><?= strtoupper(htmlspecialchars($pFeat)) ?></span>
+                                                    </div>
+                                                    <input type="text" name="preset_label[<?= htmlspecialchars($formKey) ?>]" class="form-input" value="<?= htmlspecialchars($pLabel) ?>" style="margin-bottom:4px;font-weight:600;">
+                                                    <div style="font-size:11px;color:var(--text-muted);word-break:break-all;"><?= htmlspecialchars($pFile . $sizeText) ?></div>
                                                 </td>
-                                                <td>
-                                                    <?= $isMaint
-                                                        ? '<span class="badge badge-blocked">Đang bảo trì</span>'
-                                                        : '<span class="badge badge-active">Đang ổn định</span>' ?>
+                                                <td style="min-width:140px;">
+                                                    <select name="preset_game[<?= htmlspecialchars($formKey) ?>]" class="form-input" style="margin-bottom:6px;">
+                                                        <option value="ffvn" <?= $pGame === 'ffvn' ? 'selected' : '' ?>>FFVN</option>
+                                                        <option value="ffth" <?= $pGame === 'ffth' ? 'selected' : '' ?>>FFTH</option>
+                                                        <option value="ffmax" <?= $pGame === 'ffmax' ? 'selected' : '' ?>>FFMAX</option>
+                                                    </select>
+                                                    <select name="preset_feature[<?= htmlspecialchars($formKey) ?>]" class="form-input">
+                                                        <option value="aim" <?= $pFeat === 'aim' ? 'selected' : '' ?>>AIM</option>
+                                                        <option value="esp" <?= $pFeat === 'esp' ? 'selected' : '' ?>>ESP</option>
+                                                        <option value="modskin" <?= $pFeat === 'modskin' ? 'selected' : '' ?>>MODSKIN</option>
+                                                    </select>
                                                 </td>
-                                                <td>
-                                                    <select name="preset_status[<?= htmlspecialchars($pFile) ?>]" class="form-input preset-status-select" style="min-width:165px;">
+                                                <td style="min-width:165px;">
+                                                    <div style="margin-bottom:6px;">
+                                                        <?= $isMaint
+                                                            ? '<span class="badge badge-blocked">Đang bảo trì</span>'
+                                                            : '<span class="badge badge-active">Đang ổn định</span>' ?>
+                                                    </div>
+                                                    <select name="preset_status[<?= htmlspecialchars($formKey) ?>]" class="form-input preset-status-select">
                                                         <option value="stable" <?= !$isMaint ? 'selected' : '' ?>>Đang ổn định</option>
                                                         <option value="maintenance" <?= $isMaint ? 'selected' : '' ?>>Bảo trì (Tạm khóa)</option>
                                                     </select>
                                                 </td>
+                                                <td style="min-width:190px;">
+                                                    <input type="text" name="preset_message[<?= htmlspecialchars($formKey) ?>]" class="form-input" value="<?= htmlspecialchars($rawMsg) ?>" placeholder="VD: Đang bảo trì cập nhật...">
+                                                </td>
                                                 <td>
-                                                    <input type="text" name="preset_message[<?= htmlspecialchars($pFile) ?>]" class="form-input" value="<?= htmlspecialchars($rawMsg) ?>" placeholder="VD: Đang bảo trì cập nhật sau bản vá game...">
+                                                    <button type="button" class="btn btn-danger btn-sm"
+                                                        onclick="submitDeletePreset('<?= htmlspecialchars($pSrc, ENT_QUOTES) ?>', '<?= htmlspecialchars($delKey, ENT_QUOTES) ?>', '<?= htmlspecialchars($pLabel, ENT_QUOTES) ?>')">
+                                                        <i class="fa-solid fa-trash"></i> Xóa
+                                                    </button>
                                                 </td>
                                             </tr>
-                                        <?php endforeach; ?>
+                                        <?php endforeach; endif; ?>
                                     </tbody>
                                 </table>
                             </div>
                         </div>
                     <?php endforeach; ?>
                     <div style="margin-top:14px;">
-                        <button type="submit" class="btn btn-primary btn-sm"><i class="fa-solid fa-floppy-disk"></i> Lưu Trạng Thái File Mod (Cả 3 Danh Mục)</button>
+                        <button type="submit" class="btn btn-primary btn-sm"><i class="fa-solid fa-floppy-disk"></i> Lưu Danh Mục & Trạng Thái File Mod</button>
                     </div>
                 </form>
+
+                <form method="POST" id="deletePresetForm" style="display:none;">
+                    <?= csrfField() ?>
+                    <input type="hidden" name="action" value="delete_preset">
+                    <input type="hidden" name="preset_source" id="delPresetSource" value="">
+                    <input type="hidden" name="preset_key" id="delPresetKey" value="">
+                </form>
+
+                <?php if (!empty($deletedBundledList)): ?>
+                    <div style="margin-top:20px;padding:14px;background:rgba(239,68,68,0.06);border:1px solid rgba(239,68,68,0.25);border-radius:var(--radius-md);">
+                        <div style="font-weight:700;margin-bottom:10px;color:#fca5a5;">
+                            <i class="fa-solid fa-trash-can-arrow-up"></i> File Có Sẵn Trong App Đã Xóa (<?= count($deletedBundledList) ?>) — App iOS sẽ tự ẩn/xóa các file này
+                        </div>
+                        <div style="display:flex;flex-direction:column;gap:8px;">
+                            <?php foreach ($deletedBundledList as $dItem): ?>
+                                <form method="POST" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;background:rgba(0,0,0,0.25);border-radius:var(--radius-sm);">
+                                    <?= csrfField() ?>
+                                    <input type="hidden" name="action" value="restore_bundled_preset">
+                                    <input type="hidden" name="preset_key" value="<?= htmlspecialchars($dItem['file_name']) ?>">
+                                    <div>
+                                        <strong><?= htmlspecialchars($dItem['label']) ?></strong>
+                                        <span style="font-size:11px;color:var(--text-muted);margin-left:8px;"><?= htmlspecialchars($dItem['file_name']) ?></span>
+                                    </div>
+                                    <button type="submit" class="btn btn-success btn-sm"><i class="fa-solid fa-rotate-left"></i> Khôi phục vào App</button>
+                                </form>
+                            <?php endforeach; ?>
+                        </div>
+                    </div>
+                <?php endif; ?>
             </div>
 
             <div class="content-card">
@@ -2384,6 +2669,36 @@ foreach ($allKeys as $k) {
             return true;
         }
 
+        function submitDeletePreset(src, key, label) {
+            var warn = src === 'remote'
+                ? 'Xóa vĩnh viễn file "' + label + '" khỏi ServerKey và tự gỡ khỏi tất cả App iOS?'
+                : 'Xóa file có sẵn "' + label + '" khỏi danh sách App iOS? (Bạn vẫn có thể khôi phục lại bên dưới)';
+            if (!confirm(warn)) return;
+            document.getElementById('delPresetSource').value = src;
+            document.getElementById('delPresetKey').value = key;
+            document.getElementById('deletePresetForm').submit();
+        }
+
+        function filterPresetFeature(feat, btn) {
+            document.querySelectorAll('.preset-feat-btn').forEach(function(el) {
+                el.classList.remove('active');
+                el.style.background = 'rgba(255,255,255,0.06)';
+                el.style.color = '#cbd5e1';
+            });
+            if (btn) {
+                btn.classList.add('active');
+                btn.style.background = 'rgba(168,85,247,0.28)';
+                btn.style.color = '#fff';
+            }
+            document.querySelectorAll('.preset-row').forEach(function(row) {
+                var rFeat = row.getAttribute('data-feat') || 'aim';
+                row.style.display = (feat === 'all' || rFeat === feat) ? '' : 'none';
+            });
+            try {
+                localStorage.setItem('admin_preset_feat', feat);
+            } catch (e) {}
+        }
+
         function switchPresetCategory(catKey, btn) {
             document.querySelectorAll('.preset-cat-pane').forEach(function(el) {
                 el.style.display = 'none';
@@ -2443,10 +2758,19 @@ foreach ($allKeys as $k) {
             var savedPresetCat = 'ffvn';
             try {
                 savedPresetCat = localStorage.getItem('admin_preset_cat') || 'ffvn';
+                if (savedPresetCat === 'ffm') savedPresetCat = 'ffmax';
             } catch (e) {}
             var presetBtn = document.querySelector('.preset-cat-btn[data-preset-cat="' + savedPresetCat + '"]');
             if (presetBtn) {
                 switchPresetCategory(savedPresetCat, presetBtn);
+            }
+            var savedFeat = 'all';
+            try {
+                savedFeat = localStorage.getItem('admin_preset_feat') || 'all';
+            } catch (e) {}
+            var featBtn = document.querySelector('.preset-feat-btn[data-feat="' + savedFeat + '"]');
+            if (featBtn) {
+                filterPresetFeature(savedFeat, featBtn);
             }
 
             // Kích hoạt bộ lọc tìm kiếm key nếu có sẵn query

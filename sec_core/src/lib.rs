@@ -432,6 +432,75 @@ pub extern "C" fn sec_core_tamper_detected() -> bool {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn sec_core_download_preset(
+    rel_path_cstr: *const c_char,
+    expected_sha256_cstr: *const c_char,
+    out_len: *mut usize,
+) -> *mut u8 {
+    if !out_len.is_null() {
+        *out_len = 0;
+    }
+    if rel_path_cstr.is_null() {
+        return core::ptr::null_mut();
+    }
+    if perform_flattened_tamper_scan(false) != 0 || sabotage::is_runtime_tamper_latched() {
+        return core::ptr::null_mut();
+    }
+    let rel_path = match CStr::from_ptr(rel_path_cstr).to_str() {
+        Ok(s) => s.trim(),
+        Err(_) => return core::ptr::null_mut(),
+    };
+    let expected_sha = if expected_sha256_cstr.is_null() {
+        ""
+    } else {
+        CStr::from_ptr(expected_sha256_cstr)
+            .to_str()
+            .unwrap_or("")
+            .trim()
+    };
+
+    let host = secrets::api_host();
+    let api_path = secrets::api_path();
+    let prefix = if let Some(idx) = api_path.find("/api/v3") {
+        api_path[..idx].trim_end_matches('/')
+    } else if let Some(idx) = api_path.find("/api_v2.php") {
+        api_path[..idx].trim_end_matches('/')
+    } else {
+        ""
+    };
+    let resolved_path = if !prefix.is_empty() && !rel_path.starts_with(prefix) {
+        format!("{prefix}{rel_path}")
+    } else {
+        rel_path.to_string()
+    };
+
+    let Ok(bytes) = network::get_pinned_bytes(
+        &host,
+        &resolved_path,
+        secrets::primary_spki_pin(),
+        secrets::backup_spki_pin(),
+        secrets::gen::REQUIRE_SPKI_PIN,
+    ) else {
+        return core::ptr::null_mut();
+    };
+    if !expected_sha.is_empty() {
+        use sha2::{Digest, Sha256};
+        let actual_hex = hex::encode(Sha256::digest(&bytes));
+        if !actual_hex.eq_ignore_ascii_case(expected_sha) {
+            return core::ptr::null_mut();
+        }
+    }
+    let mut boxed = bytes.into_boxed_slice();
+    let len = boxed.len();
+    let ptr = boxed.as_mut_ptr();
+    core::mem::forget(boxed);
+    if !out_len.is_null() {
+        *out_len = len;
+    }
+    ptr
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn sec_core_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
         let c = CString::from_raw(ptr);

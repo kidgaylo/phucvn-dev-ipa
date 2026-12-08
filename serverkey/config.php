@@ -92,9 +92,14 @@ define('RATE_LIMITS_FILE', DATA_DIR . '/rate_limits.json');
 define('LOGIN_LIMITS_FILE', DATA_DIR . '/login_limits.json');
 define('BANNED_DEVICES_FILE', DATA_DIR . '/banned_devices.json');
 define('MASTER_SESSION_FILE', DATA_DIR . '/master_session.json');
+define('CUSTOM_PRESETS_DIR', DATA_DIR . '/custom_presets');
 
 if (!file_exists(DATA_DIR)) {
     @mkdir(DATA_DIR, 0750, true);
+}
+if (!file_exists(CUSTOM_PRESETS_DIR)) {
+    @mkdir(CUSTOM_PRESETS_DIR, 0750, true);
+    @file_put_contents(CUSTOM_PRESETS_DIR . '/.htaccess', "Deny from all\n");
 }
 
 /**
@@ -177,12 +182,16 @@ function getSettings(): array {
         'update_message' => 'Phiên bản hiện tại đã cũ. Vui lòng cập nhật bản mới nhất để tiếp tục sử dụng.',
         'enforce_binary_hash' => false,
         'preset_policies' => [],
+        'custom_presets' => [],
         'packages' => [],
     ];
     $current = readJsonFile(SETTINGS_FILE, []);
     $merged = array_merge($defaults, $current);
     if (!isset($merged['preset_policies']) || !is_array($merged['preset_policies'])) {
         $merged['preset_policies'] = [];
+    }
+    if (!isset($merged['custom_presets']) || !is_array($merged['custom_presets'])) {
+        $merged['custom_presets'] = [];
     }
     if (!isset($merged['packages']) || !is_array($merged['packages'])) {
         $merged['packages'] = [];

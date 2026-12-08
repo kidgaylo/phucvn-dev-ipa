@@ -215,6 +215,9 @@ struct PatchProjectsView: View {
                     .padding(.top, 8)
                     .padding(.bottom, 28)
                 }
+                .refreshable {
+                    await keyAuthManager.refreshCatalogNow()
+                }
             }
             .background { AppPageBackground() }
             .navigationTitle("")
@@ -938,7 +941,8 @@ private enum PresetMaintenancePolicy {
         guard let item else {
             return (false, language.text("menu.maintenance_blocked"))
         }
-        let bid = SecCoreBridge.bundleIDHex(forPresetFileName: item.packageURL.lastPathComponent)
+        let bid = PatchProjectLibrary.serverBundleID(for: item)
+            ?? SecCoreBridge.bundleIDHex(forPresetFileName: item.packageURL.lastPathComponent)
         let status = statuses[bid]
         let isMaint = (status?.status == "maintenance")
         let msg = (status?.message.isEmpty == false)

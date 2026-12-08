@@ -21,6 +21,13 @@ struct SecPresetStatus: Equatable {
     let label: String
     let status: String
     let message: String
+    let source: String
+    let deleted: Bool
+    let gameCategory: String?
+    let featureCategory: String?
+    let sha256: String?
+    let sizeBytes: Int64?
+    let downloadPath: String?
 }
 
 struct SecAuthResponse {
@@ -77,6 +84,11 @@ final class SecCoreBridge {
         UnsafePointer<CChar>?,
         UnsafeMutablePointer<Int>?
     ) -> UnsafeMutablePointer<UInt8>?
+    private typealias FnDownloadPreset = @convention(c) (
+        UnsafePointer<CChar>?,
+        UnsafePointer<CChar>?,
+        UnsafeMutablePointer<Int>?
+    ) -> UnsafeMutablePointer<UInt8>?
     private typealias FnVoid = @convention(c) () -> Void
     private typealias FnBool = @convention(c) () -> Bool
     private typealias FnFreeStr = @convention(c) (UnsafeMutablePointer<CChar>?) -> Void
@@ -102,6 +114,7 @@ final class SecCoreBridge {
     private var fnMenuVerifyTicket: FnVerifyTicket?
     private var fnMenuDecryptV4: FnDecryptV4?
     private var fnMenuWipeSession: FnVoid?
+    private var fnDownloadPreset: FnDownloadPreset?
 
     private init() {
         loadLibraryIfNeeded()
@@ -151,6 +164,7 @@ final class SecCoreBridge {
         fnMenuVerifyTicket = resolve(handle, GeneratedSecurityConfig.symMenuVerifyTicket, as: FnVerifyTicket.self)
         fnMenuDecryptV4 = resolve(handle, GeneratedSecurityConfig.symMenuDecryptV4, as: FnDecryptV4.self)
         fnMenuWipeSession = resolve(handle, GeneratedSecurityConfig.symMenuWipeSession, as: FnVoid.self)
+        fnDownloadPreset = resolve(handle, GeneratedSecurityConfig.symDownloadPreset, as: FnDownloadPreset.self)
     }
 
     private func resolve<T>(_ handle: UnsafeMutableRawPointer, _ symbol: String, as type: T.Type) -> T? {
@@ -225,6 +239,20 @@ final class SecCoreBridge {
 
     func isMenuTicketValid(_ ticket: String) -> Bool {
         verifyTicketWith(fnMenuVerifyTicket, ticket: ticket)
+    }
+
+    func downloadRemotePreset(path: String, expectedSHA256: String) -> Data? {
+        loadLibraryIfNeeded()
+        guard let fn = fnDownloadPreset else { return nil }
+        var outLen = 0
+        let ptr: UnsafeMutablePointer<UInt8>? = path.withCString { pPtr in
+            expectedSHA256.withCString { sPtr in
+                fn(pPtr, sPtr, &outLen)
+            }
+        }
+        guard let ptr, outLen > 0 else { return nil }
+        defer { fnFreeBytes?(ptr, outLen) }
+        return Data(bytes: ptr, count: outLen)
     }
 
     private static let bundleIDCacheLock = NSLock()
@@ -511,7 +539,14 @@ final class SecCoreBridge {
                     fileName: (p["file_name"] as? String) ?? k,
                     label: (p["label"] as? String) ?? k,
                     status: (p["status"] as? String) ?? "active",
-                    message: (p["message"] as? String) ?? ""
+                    message: (p["message"] as? String) ?? "",
+                    source: (p["source"] as? String) ?? "bundled",
+                    deleted: (p["deleted"] as? Bool) ?? false,
+                    gameCategory: p["game_category"] as? String,
+                    featureCategory: p["feature_category"] as? String,
+                    sha256: p["sha256"] as? String,
+                    sizeBytes: (p["size_bytes"] as? NSNumber)?.int64Value,
+                    downloadPath: p["download_path"] as? String
                 )
             }
         }

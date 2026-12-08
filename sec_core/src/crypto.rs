@@ -95,6 +95,20 @@ pub struct PresetStatusInfo {
     pub status: String,
     #[serde(default)]
     pub message: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub deleted: bool,
+    #[serde(default)]
+    pub game_category: Option<String>,
+    #[serde(default)]
+    pub feature_category: Option<String>,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
+    #[serde(default)]
+    pub download_path: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

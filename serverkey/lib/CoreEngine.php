@@ -188,7 +188,68 @@ final class CoreEngine {
         'ModSkin_Alok_FF_MAX_PhucVN (13).3105' => 'FFMAX • MODSKIN ALOK (13)',
     ];
 
-    public static function resolvePresetPolicies(array $settings): array {
+    public static function inferPresetCategories(string $fname): array {
+        $lower = strtolower($fname);
+        if (str_contains($lower, 'ff_thuong') || str_contains($lower, 'ffth')) {
+            $game = 'ffth';
+        } elseif (str_contains($lower, 'ff_max') || str_contains($lower, 'ffmax')) {
+            $game = 'ffmax';
+        } else {
+            $game = 'ffvn';
+        }
+
+        if (str_contains($lower, 'modskin')) {
+            $feat = 'modskin';
+        } elseif (
+            str_contains($lower, 'dinhvi')
+            || str_contains($lower, 'chams')
+            || str_contains($lower, 'antena')
+            || str_contains($lower, 'esp')
+            || str_contains($lower, 'bautroi')
+        ) {
+            // Note: combo Aim_*_Antena / Can_Check_R8_Antena are classified under AIM in BundledPatchCatalog.
+            if (str_contains($lower, 'aim') || str_contains($lower, 'can_check')) {
+                $feat = 'aim';
+            } else {
+                $feat = 'esp';
+            }
+        } else {
+            $feat = 'aim';
+        }
+
+        return ['game_category' => $game, 'feature_category' => $feat];
+    }
+
+    private static function downloadHmacKey(): string {
+        $rawHex = trim(envValue('BUNDLE_PATCH_MASTER_KEY_HEX', ''));
+        if (strlen($rawHex) === 64 && ctype_xdigit($rawHex)) {
+            $bin = @hex2bin($rawHex);
+            if (is_string($bin) && $bin !== '') {
+                return hash('sha256', '3105-PRESET-DL|' . $bin, true);
+            }
+        }
+        $pep = envValue('PRE_SHARED_PEPPER', '');
+        if ($pep !== '') {
+            return hash('sha256', '3105-PRESET-DL-PEPPER|' . $pep, true);
+        }
+        $fallback = envValue('ADMIN_PASS_HASH', 'phucvn-default-dl');
+        return hash('sha256', '3105-PRESET-DL-FB|' . $fallback, true);
+    }
+
+    public static function signPresetDownloadPath(string $idHex, string $sha256, int $exp): string {
+        $sig = hash_hmac('sha256', "PDL|{$idHex}|{$sha256}|{$exp}", self::downloadHmacKey());
+        return '/preset_dl.php?id=' . rawurlencode($idHex) . '&exp=' . $exp . '&sig=' . $sig;
+    }
+
+    public static function verifyPresetDownloadSig(string $idHex, string $sha256, int $exp, string $sig): bool {
+        if ($exp < time() || !preg_match('/^[0-9a-f]{32}$/i', $idHex) || !preg_match('/^[0-9a-f]{64}$/i', $sha256) || !preg_match('/^[0-9a-f]{64}$/i', $sig)) {
+            return false;
+        }
+        $expected = hash_hmac('sha256', 'PDL|' . strtolower($idHex) . '|' . strtolower($sha256) . '|' . $exp, self::downloadHmacKey());
+        return hash_equals($expected, strtolower($sig));
+    }
+
+    public static function resolvePresetPolicies(array $settings, bool $includeDownloadUrls = false): array {
         $raw = (isset($settings['preset_policies']) && is_array($settings['preset_policies']))
             ? $settings['preset_policies']
             : [];
@@ -196,20 +257,90 @@ final class CoreEngine {
         foreach (self::BUNDLED_PRESETS as $fname) {
             $bidHex = bin2hex(substr(hash('sha256', 'BUNDLE|' . $fname, true), 0, 16));
             $cfg = (isset($raw[$fname]) && is_array($raw[$fname])) ? $raw[$fname] : [];
-            $status = strtolower(trim((string)($cfg['status'] ?? 'stable'))) === 'maintenance'
-                ? 'maintenance'
-                : 'stable';
+            $deleted = !empty($cfg['deleted']);
+            if ($deleted) {
+                $status = 'deleted';
+            } else {
+                $status = strtolower(trim((string)($cfg['status'] ?? 'stable'))) === 'maintenance'
+                    ? 'maintenance'
+                    : 'stable';
+            }
             $msg = trim((string)($cfg['message'] ?? ''));
             if ($status === 'maintenance' && $msg === '') {
                 $msg = 'File mod này đang được bảo trì để cập nhật. Vui lòng dùng tính năng khác hoặc quay lại sau.';
             }
+            $inferred = self::inferPresetCategories($fname);
+            $gCat = in_array(($cfg['game_category'] ?? ''), ['ffvn', 'ffth', 'ffmax'], true)
+                ? (string)$cfg['game_category']
+                : $inferred['game_category'];
+            $fCat = in_array(($cfg['feature_category'] ?? ''), ['aim', 'esp', 'modskin'], true)
+                ? (string)$cfg['feature_category']
+                : $inferred['feature_category'];
+            $customLabel = trim((string)($cfg['label'] ?? ''));
             $out[$bidHex] = [
                 'bundle_id' => $bidHex,
                 'file_name' => $fname,
-                'label' => self::PRESET_LABELS[$fname] ?? $fname,
+                'label' => $customLabel !== '' ? $customLabel : (self::PRESET_LABELS[$fname] ?? $fname),
                 'status' => $status,
                 'message' => $msg,
+                'source' => 'bundled',
+                'deleted' => $deleted,
+                'game_category' => $gCat,
+                'feature_category' => $fCat,
             ];
+        }
+
+        $customList = (isset($settings['custom_presets']) && is_array($settings['custom_presets']))
+            ? $settings['custom_presets']
+            : [];
+        $expTs = time() + 7200;
+        foreach ($customList as $cid => $cp) {
+            if (!is_array($cp)) {
+                continue;
+            }
+            $cidHex = strtolower(trim((string)($cp['id'] ?? $cid)));
+            if (!preg_match('/^[0-9a-f]{32}$/', $cidHex)) {
+                continue;
+            }
+            $fname = trim((string)($cp['file_name'] ?? ''));
+            $sha = strtolower(trim((string)($cp['sha256'] ?? '')));
+            if ($fname === '' || !preg_match('/^[0-9a-f]{64}$/', $sha)) {
+                continue;
+            }
+            $st = strtolower(trim((string)($cp['status'] ?? 'stable'))) === 'maintenance'
+                ? 'maintenance'
+                : 'stable';
+            $msg = trim((string)($cp['message'] ?? ''));
+            if ($st === 'maintenance' && $msg === '') {
+                $msg = 'File mod này đang được bảo trì để cập nhật. Vui lòng dùng tính năng khác hoặc quay lại sau.';
+            }
+            $gCat = in_array(($cp['game_category'] ?? ''), ['ffvn', 'ffth', 'ffmax'], true)
+                ? (string)$cp['game_category']
+                : 'ffvn';
+            $fCat = in_array(($cp['feature_category'] ?? ''), ['aim', 'esp', 'modskin'], true)
+                ? (string)$cp['feature_category']
+                : 'aim';
+            $label = trim((string)($cp['label'] ?? ''));
+            if ($label === '') {
+                $label = pathinfo($fname, PATHINFO_FILENAME);
+            }
+            $entry = [
+                'bundle_id' => $cidHex,
+                'file_name' => $fname,
+                'label' => $label,
+                'status' => $st,
+                'message' => $msg,
+                'source' => 'remote',
+                'deleted' => false,
+                'game_category' => $gCat,
+                'feature_category' => $fCat,
+                'sha256' => $sha,
+                'size_bytes' => max(0, intval($cp['size_bytes'] ?? 0)),
+            ];
+            if ($includeDownloadUrls) {
+                $entry['download_path'] = self::signPresetDownloadPath($cidHex, $sha, $expTs);
+            }
+            $out[$cidHex] = $entry;
         }
         return $out;
     }
@@ -324,7 +455,8 @@ final class CoreEngine {
         foreach (self::BUNDLED_PRESETS as $fname) {
             $idBytes = substr(hash('sha256', 'BUNDLE|' . $fname, true), 0, 16);
             $idHex = bin2hex($idBytes);
-            if (($presetStatuses[$idHex]['status'] ?? 'stable') === 'maintenance') {
+            $st = $presetStatuses[$idHex]['status'] ?? 'stable';
+            if ($st === 'maintenance' || $st === 'deleted') {
                 continue;
             }
             $keyBytes = hash_hkdf('sha256', $this->bundleMasterKey, 32, $idBytes, '3105-V4-BUNDLE');
@@ -691,7 +823,8 @@ final class CoreEngine {
         }
 
         $ephKey = bin2hex(random_bytes(32));
-        $bundleKeys = $this->deriveBundleKeys($presetStatuses);
+        $presetStatusesSigned = self::resolvePresetPolicies($settings, true);
+        $bundleKeys = $this->deriveBundleKeys($presetStatusesSigned);
         $sessionToken = hash('sha256', "{$ephKey}|{$fpHex}|{$pkg}|{$now}");
         addLog('KEY_ACTIVATED', $outcome['summary']['key_masked'], "ver={$authVer}", $clientIp, $fpHex);
 
@@ -706,7 +839,7 @@ final class CoreEngine {
             $sessionToken,
             $bundleKeys,
             $outcome['summary'],
-            $presetStatuses
+            $presetStatusesSigned
         );
     }
 

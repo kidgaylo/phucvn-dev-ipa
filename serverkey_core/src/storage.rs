@@ -137,6 +137,38 @@ pub struct PresetPolicy {
     pub status: String,
     #[serde(default)]
     pub message: String,
+    #[serde(default)]
+    pub deleted: bool,
+    #[serde(default)]
+    pub game_category: Option<String>,
+    #[serde(default)]
+    pub feature_category: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CustomPresetRecord {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub file_name: String,
+    #[serde(default)]
+    pub stored_name: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub game_category: String,
+    #[serde(default)]
+    pub feature_category: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub size_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -176,6 +208,8 @@ pub struct ServerSettings {
     #[serde(default)]
     pub preset_policies: BTreeMap<String, PresetPolicy>,
     #[serde(default)]
+    pub custom_presets: BTreeMap<String, CustomPresetRecord>,
+    #[serde(default)]
     pub packages: BTreeMap<String, PackagePolicy>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -208,6 +242,7 @@ impl Default for ServerSettings {
             update_message: default_update_msg(),
             enforce_binary_hash: false,
             preset_policies: BTreeMap::new(),
+            custom_presets: BTreeMap::new(),
             packages: BTreeMap::new(),
             extra: Map::new(),
         }
