@@ -491,16 +491,29 @@ struct KeyGatekeeperView: View {
 
     private var headerCard: some View {
         VStack(spacing: 12) {
-            AppLogo(size: 72)
-            Text(AppBrand.name)
-                .font(.system(size: 22, weight: .heavy, design: .rounded))
-                .foregroundStyle(.white)
-            Text(language.text("gate.security_subtitle"))
-                .font(.caption.weight(.medium))
-                .foregroundStyle(AppTheme.subduedText)
-                .multilineTextAlignment(.center)
+            AppLogo(size: 76)
+            VStack(spacing: 6) {
+                Text(AppBrand.name)
+                    .font(.system(size: 23, weight: .heavy, design: .rounded))
+                    .tracking(-0.4)
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: [.white, AppTheme.goldSoft],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                Capsule()
+                    .fill(AppTheme.goldGradient)
+                    .frame(width: 44, height: 2.5)
+                    .opacity(0.85)
+                Text(language.text("gate.security_subtitle"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(AppTheme.subduedText)
+                    .multilineTextAlignment(.center)
+            }
         }
-        .padding(.top, 8)
+        .padding(.top, 12)
     }
 
     @ViewBuilder
@@ -589,8 +602,8 @@ struct KeyGatekeeperView: View {
                                 .font(.subheadline.weight(.bold))
                                 .foregroundStyle(AppTheme.pageBackground)
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(AppTheme.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .padding(.vertical, 13)
+                                .background(AppTheme.goldGradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
                         .buttonStyle(AppPressableStyle())
                     }
@@ -605,41 +618,58 @@ struct KeyGatekeeperView: View {
                 .frame(maxWidth: .infinity)
 
             case .requiresKey(let serverMessage):
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 16) {
                     HStack(spacing: 12) {
-                        AppRowIcon(systemName: "key.fill", tint: AppTheme.accent, symbolSize: 18, frameSize: 42)
-                        VStack(alignment: .leading, spacing: 2) {
+                        AppRowIcon(systemName: "key.fill", tint: AppTheme.gold, symbolSize: 18, frameSize: 44)
+                        VStack(alignment: .leading, spacing: 3) {
                             Text(language.text("gate.enter_key_title"))
-                                .font(.headline.weight(.bold))
+                                .font(.system(size: 17, weight: .bold, design: .rounded))
                                 .foregroundStyle(.white)
                             Text(language.text("gate.enter_key_subtitle"))
-                                .font(.caption)
+                                .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(AppTheme.subduedText)
                         }
                     }
 
                     if let serverMessage, !serverMessage.isEmpty {
-                        Text(serverMessage)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(AppTheme.danger)
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(AppTheme.danger.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(AppTheme.danger)
+                            Text(serverMessage)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(AppTheme.danger)
+                        }
+                        .padding(11)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(AppTheme.danger.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(AppTheme.danger.opacity(0.28), lineWidth: 0.9)
+                        }
                     }
 
-                    HStack(spacing: 8) {
-                        TextField(language.text("gate.key_placeholder"), text: $keyInput)
-                            .textInputAutocapitalization(.characters)
-                            .autocorrectionDisabled(true)
-                            .font(.system(size: 14, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 11)
-                            .background(AppTheme.consoleBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(AppTheme.hairline, lineWidth: 1)
-                            }
+                    HStack(spacing: 10) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(AppTheme.gold.opacity(0.85))
+                            TextField(language.text("gate.key_placeholder"), text: $keyInput)
+                                .textInputAutocapitalization(.characters)
+                                .autocorrectionDisabled(true)
+                                .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.white)
+                        }
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 13)
+                        .background(AppTheme.pageBackground.opacity(0.88), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(
+                                    keyInput.isEmpty ? AppTheme.hairline : AppTheme.gold.opacity(0.45),
+                                    lineWidth: 1
+                                )
+                        }
 
                         Button {
                             if let clip = UIPasteboard.general.string {
@@ -647,15 +677,20 @@ struct KeyGatekeeperView: View {
                             }
                         } label: {
                             Image(systemName: "doc.on.clipboard")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(AppTheme.accent)
-                                .frame(width: 42, height: 42)
-                                .background(AppTheme.elevatedBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(AppTheme.goldSoft)
+                                .frame(width: 46, height: 46)
+                                .background(AppTheme.gold.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .strokeBorder(AppTheme.gold.opacity(0.28), lineWidth: 1)
+                                }
                         }
                         .buttonStyle(AppPressableStyle())
                         .accessibilityLabel(language.text("gate.paste_key"))
                     }
 
+                    let isDisabled = keyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || manager.isSubmitting
                     Button {
                         manager.submitKey(keyInput)
                     } label: {
@@ -664,22 +699,24 @@ struct KeyGatekeeperView: View {
                                 ProgressView()
                                     .controlSize(.small)
                                     .tint(AppTheme.pageBackground)
+                            } else {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 13, weight: .bold))
                             }
                             Text(language.text("gate.activate_button"))
-                                .font(.subheadline.weight(.bold))
+                                .font(.system(size: 15, weight: .bold, design: .rounded))
                         }
                         .foregroundStyle(AppTheme.pageBackground)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
+                        .padding(.vertical, 14)
                         .background(
-                            keyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || manager.isSubmitting
-                                ? AppTheme.accent.opacity(0.45)
-                                : AppTheme.accent,
-                            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            AppTheme.goldGradient.opacity(isDisabled ? 0.42 : 1.0),
+                            in: RoundedRectangle(cornerRadius: 15, style: .continuous)
                         )
+                        .shadow(color: AppTheme.gold.opacity(isDisabled ? 0 : 0.24), radius: 14, y: 5)
                     }
                     .buttonStyle(AppPressableStyle())
-                    .disabled(keyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || manager.isSubmitting)
+                    .disabled(isDisabled)
                 }
 
             case .unlocked:
@@ -744,8 +781,8 @@ struct KeyGatekeeperView: View {
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(AppTheme.pageBackground)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(AppTheme.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .padding(.vertical, 13)
+                        .background(AppTheme.goldGradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .buttonStyle(AppPressableStyle())
             }

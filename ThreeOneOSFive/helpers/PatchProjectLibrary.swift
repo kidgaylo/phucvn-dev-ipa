@@ -1018,6 +1018,14 @@ enum PatchProjectLibrary {
         return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 
+    static func isRemoteServerPreset(for item: PatchLibraryItem, fileManager: FileManager = .default) -> Bool {
+        let st = currentSyncState(fileManager: fileManager)
+        let pidStr = item.id.uuidString
+        return st.remoteRecords.values.contains {
+            $0.packageIDString == pidStr || $0.localFilename == item.packageURL.lastPathComponent
+        }
+    }
+
     static func serverBundleID(for item: PatchLibraryItem, fileManager: FileManager = .default) -> String? {
         let st = currentSyncState(fileManager: fileManager)
         let pidStr = item.id.uuidString

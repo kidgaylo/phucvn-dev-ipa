@@ -9,22 +9,31 @@ enum AppBrand {
 }
 
 enum AppTheme {
-    // Titanium palette: cool silver for primary actions, with restrained semantic accents.
-    static let accent = Color(red: 0.93, green: 0.95, blue: 0.985)
-    static let accentSoft = Color(red: 0.70, green: 0.77, blue: 0.88)
-    static let accentDeep = Color(red: 0.34, green: 0.43, blue: 0.57)
-    static let pageBackground = Color(red: 0.012, green: 0.017, blue: 0.027)
-    static let consoleBackground = Color(red: 0.043, green: 0.055, blue: 0.074)
-    static let elevatedBackground = Color(red: 0.080, green: 0.098, blue: 0.126)
-    static let subduedText = Color(red: 0.68, green: 0.73, blue: 0.81)
+    // Obsidian & Champagne Gold luxury palette with high-contrast warm platinum typography.
+    static let accent = Color(red: 0.96, green: 0.95, blue: 0.93)
+    static let accentSoft = Color(red: 0.80, green: 0.77, blue: 0.73)
+    static let accentDeep = Color(red: 0.34, green: 0.30, blue: 0.24)
+    static let gold = Color(red: 0.90, green: 0.76, blue: 0.48)
+    static let goldSoft = Color(red: 0.97, green: 0.88, blue: 0.67)
+    static let goldDeep = Color(red: 0.56, green: 0.43, blue: 0.22)
+    static let pageBackground = Color(red: 0.020, green: 0.021, blue: 0.029)
+    static let consoleBackground = Color(red: 0.052, green: 0.054, blue: 0.070)
+    static let elevatedBackground = Color(red: 0.090, green: 0.093, blue: 0.116)
+    static let subduedText = Color(red: 0.69, green: 0.70, blue: 0.76)
     static let hairline = Color.white.opacity(0.11)
-    static let silverGlow = Color(red: 0.78, green: 0.86, blue: 0.98)
-    static let info = Color(red: 0.57, green: 0.73, blue: 0.98)
-    static let success = Color(red: 0.48, green: 0.84, blue: 0.69)
-    static let warning = Color(red: 0.96, green: 0.72, blue: 0.39)
-    static let danger = Color(red: 0.96, green: 0.43, blue: 0.45)
+    static let silverGlow = Color(red: 0.92, green: 0.82, blue: 0.62)
+    static let info = Color(red: 0.53, green: 0.74, blue: 0.98)
+    static let success = Color(red: 0.32, green: 0.84, blue: 0.63)
+    static let warning = Color(red: 0.96, green: 0.74, blue: 0.38)
+    static let danger = Color(red: 0.96, green: 0.42, blue: 0.45)
 
-    static let pageInset: CGFloat = 20
+    static let goldGradient = LinearGradient(
+        colors: [goldSoft, gold],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
+
+    static let pageInset: CGFloat = 18
     static let rowIconSize: CGFloat = 17
     static let rowIconFrame: CGFloat = 38
     static let fileRowIconSize: CGFloat = 17
@@ -33,32 +42,33 @@ enum AppTheme {
     static let appIconSize: CGFloat = 38
     static let emptyIconSize: CGFloat = 30
     static let selectionIconSize: CGFloat = 19
-    static let contentCardCornerRadius: CGFloat = 25
-    static let contentCardInset: CGFloat = 20
-    static let contentCardPadding: CGFloat = 17
+    static let contentCardCornerRadius: CGFloat = 24
+    static let contentCardInset: CGFloat = 18
+    static let contentCardPadding: CGFloat = 16
 }
 
 struct AppCardBorder: View {
     var cornerRadius: CGFloat = AppTheme.contentCardCornerRadius
+    var highlightGold: Bool = false
 
     var body: some View {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             .strokeBorder(
                 LinearGradient(
                     stops: [
-                        .init(color: Color.white.opacity(0.46), location: 0),
-                        .init(color: AppTheme.silverGlow.opacity(0.22), location: 0.34),
-                        .init(color: Color.white.opacity(0.075), location: 0.72),
-                        .init(color: Color.white.opacity(0.16), location: 1)
+                        .init(color: (highlightGold ? AppTheme.goldSoft : Color.white).opacity(highlightGold ? 0.55 : 0.32), location: 0),
+                        .init(color: AppTheme.gold.opacity(highlightGold ? 0.28 : 0.14), location: 0.34),
+                        .init(color: Color.white.opacity(0.06), location: 0.72),
+                        .init(color: AppTheme.gold.opacity(highlightGold ? 0.22 : 0.10), location: 1)
                     ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 ),
-                lineWidth: 1
+                lineWidth: highlightGold ? 1.15 : 0.9
             )
             .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(Color.black.opacity(0.18), lineWidth: 2)
+                    .strokeBorder(Color.black.opacity(0.24), lineWidth: 1.5)
                     .padding(1)
             }
             .accessibilityHidden(true)
@@ -143,19 +153,19 @@ struct AppLogo: View {
                 RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
-                            colors: [Color.white.opacity(0.72), Color.white.opacity(0.10)],
+                            colors: [AppTheme.goldSoft.opacity(0.85), Color.white.opacity(0.18), AppTheme.gold.opacity(0.32)],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         ),
-                        lineWidth: 1
+                        lineWidth: 1.2
                     )
             }
             .overlay {
                 RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                    .fill(LinearGradient(colors: [Color.white.opacity(0.13), .clear, Color.black.opacity(0.12)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .fill(LinearGradient(colors: [Color.white.opacity(0.12), .clear, Color.black.opacity(0.10)], startPoint: .topLeading, endPoint: .bottomTrailing))
             }
-            .shadow(color: AppTheme.silverGlow.opacity(0.27), radius: 20, y: 6)
-            .shadow(color: .black.opacity(0.38), radius: 8, y: 4)
+            .shadow(color: AppTheme.gold.opacity(0.24), radius: 18, y: 6)
+            .shadow(color: .black.opacity(0.42), radius: 8, y: 4)
             .accessibilityHidden(true)
     }
 }
@@ -165,9 +175,9 @@ struct StudioEyebrow: View {
 
     var body: some View {
         Text(text.uppercased())
-            .font(.system(size: 9, weight: .bold, design: .rounded))
-            .tracking(1.65)
-            .foregroundStyle(AppTheme.accentSoft)
+            .font(.system(size: 10, weight: .bold, design: .rounded))
+            .tracking(1.6)
+            .foregroundStyle(AppTheme.gold)
             .lineLimit(1)
     }
 }
@@ -246,27 +256,27 @@ struct AppPageBackground: View {
             ZStack {
                 AppTheme.pageBackground
 
-                // Radial gradients keep the atmosphere soft without expensive full-screen blur layers.
+                // Restrained obsidian + champagne gold ambient atmosphere.
                 RadialGradient(
-                    colors: [AppTheme.silverGlow.opacity(0.10), .clear],
+                    colors: [AppTheme.gold.opacity(0.11), AppTheme.goldDeep.opacity(0.03), .clear],
                     center: .center,
                     startRadius: 0,
-                    endRadius: proxy.size.width * 0.58
+                    endRadius: proxy.size.width * 0.62
                 )
-                .frame(width: proxy.size.width * 1.12, height: proxy.size.width * 1.12)
-                .offset(x: proxy.size.width * 0.40, y: -proxy.size.height * 0.34)
+                .frame(width: proxy.size.width * 1.18, height: proxy.size.width * 1.18)
+                .offset(x: proxy.size.width * 0.36, y: -proxy.size.height * 0.36)
 
                 RadialGradient(
-                    colors: [AppTheme.accentDeep.opacity(0.13), .clear],
+                    colors: [Color(red: 0.16, green: 0.20, blue: 0.34).opacity(0.18), .clear],
                     center: .center,
                     startRadius: 0,
-                    endRadius: proxy.size.width * 0.50
+                    endRadius: proxy.size.width * 0.56
                 )
-                .frame(width: proxy.size.width, height: proxy.size.width)
-                .offset(x: -proxy.size.width * 0.48, y: proxy.size.height * 0.42)
+                .frame(width: proxy.size.width * 1.05, height: proxy.size.width * 1.05)
+                .offset(x: -proxy.size.width * 0.44, y: proxy.size.height * 0.40)
 
                 LinearGradient(
-                    colors: [Color.white.opacity(0.018), .clear, Color.black.opacity(0.18)],
+                    colors: [Color.white.opacity(0.022), .clear, Color.black.opacity(0.24)],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )

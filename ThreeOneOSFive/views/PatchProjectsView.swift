@@ -33,6 +33,9 @@ struct PatchProjectsView: View {
     @State private var simulatedWallpaperDetailGate = OneShotPresentationGate()
     @State private var selectedGameCategory: PatchGameCategory = .ffvn
     @State private var selectedCategory: PatchLibraryCategory = .aim
+    @State private var searchText = ""
+    @State private var showActiveOnly = false
+    @State private var isSyncingServer = false
     let onOpenSettings: () -> Void
     let onOpenLogs: () -> Void
 
@@ -45,6 +48,34 @@ struct PatchProjectsView: View {
 
     private var gameProjectItems: [PatchLibraryItem] {
         allProjectItems.filter { $0.gameCategory == selectedGameCategory }
+    }
+
+    private var activeGameProjectCount: Int {
+        gameProjectItems.filter { store.isApplied($0.id) }.count
+    }
+
+    private var trimmedSearchQuery: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var isQuickFilterActive: Bool {
+        !trimmedSearchQuery.isEmpty || showActiveOnly
+    }
+
+    private var quickFilteredItems: [PatchLibraryItem] {
+        let query = trimmedSearchQuery
+        return gameProjectItems.filter { item in
+            if showActiveOnly && !store.isApplied(item.id) {
+                return false
+            }
+            if !query.isEmpty {
+                let name = item.displayName(fallback: "")
+                let file = item.packageURL.deletingPathExtension().lastPathComponent
+                return name.localizedCaseInsensitiveContains(query)
+                    || file.localizedCaseInsensitiveContains(query)
+            }
+            return true
+        }
     }
 
     private func projectItems(for category: PatchLibraryCategory) -> [PatchLibraryItem] {
@@ -93,40 +124,71 @@ struct PatchProjectsView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                HStack(spacing: 13) {
-                    AppRowIcon(systemName: "square.stack.3d.up.fill", tint: AppTheme.accent, symbolSize: 20, frameSize: 48)
-                    VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 12) {
+                    AppRowIcon(systemName: "square.stack.3d.up.fill", tint: AppTheme.gold, symbolSize: 19, frameSize: 46)
+                    VStack(alignment: .leading, spacing: 3) {
                         StudioEyebrow(text: language.text("projects.eyebrow"))
                         Text(language.text("projects.title"))
-                            .font(.system(size: 25, weight: .bold, design: .rounded))
-                            .tracking(-0.5)
+                            .font(.system(size: 24, weight: .bold, design: .rounded))
+                            .tracking(-0.45)
                             .foregroundStyle(.white)
                         Text(language.text("projects.subtitle"))
-                            .font(.system(size: 10, weight: .medium))
+                            .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(AppTheme.subduedText)
                     }
                     Spacer(minLength: 4)
-                    Text(String(format: "%02d", activeGameHeaderCount))
-                        .font(.system(size: 12, weight: .bold, design: .monospaced))
-                        .foregroundStyle(AppTheme.accent)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(Color.white.opacity(0.07), in: Capsule())
-                        .overlay { Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 1) }
+                    if activeGameProjectCount > 0 {
+                        Button {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.82)) {
+                                showActiveOnly.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(AppTheme.success)
+                                    .frame(width: 7, height: 7)
+                                Text(language.text("projects.active_count_short", Int64(activeGameProjectCount)))
+                                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                            }
+                            .foregroundStyle(showActiveOnly ? AppTheme.pageBackground : AppTheme.success)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 7)
+                            .background(
+                                showActiveOnly ? AppTheme.success : AppTheme.success.opacity(0.14),
+                                in: Capsule()
+                            )
+                            .overlay {
+                                Capsule().strokeBorder(AppTheme.success.opacity(0.45), lineWidth: 1)
+                            }
+                        }
+                        .buttonStyle(AppPressableStyle())
+                    } else {
+                        Text(String(format: "%02d", activeGameHeaderCount))
+                            .font(.system(size: 12, weight: .bold, design: .monospaced))
+                            .foregroundStyle(AppTheme.goldSoft)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 7)
+                            .background(AppTheme.gold.opacity(0.12), in: Capsule())
+                            .overlay { Capsule().strokeBorder(AppTheme.gold.opacity(0.28), lineWidth: 1) }
+                    }
                 }
                 .padding(.horizontal, AppTheme.pageInset)
-                .padding(.top, 15)
-                .padding(.bottom, 9)
+                .padding(.top, 12)
+                .padding(.bottom, 8)
 
                 gameCategoryFilterBar
 
                 if !gameProjectItems.isEmpty {
-                    categoryFilterBar
-                        .padding(.bottom, 6)
+                    searchAndQuickFilterBar
+
+                    if !isQuickFilterActive {
+                        categoryFilterBar
+                            .padding(.bottom, 4)
+                    }
                 }
 
                 ScrollView(showsIndicators: false) {
-                    LazyVStack(alignment: .leading, spacing: 20) {
+                    LazyVStack(alignment: .leading, spacing: 18) {
                         if (!hasLocalContent && (store.isBusy || isImportingWallpapers))
                             || (gameProjectItems.isEmpty && store.isLoadingGameCategory(selectedGameCategory)) {
                             loadingState
@@ -134,36 +196,71 @@ struct PatchProjectsView: View {
                             emptyState
                         } else {
                             if !gameProjectItems.isEmpty {
-                                let sectionItems = projectItems(for: selectedCategory)
-                                VStack(alignment: .leading, spacing: 12) {
-                                    categorySectionHeader(
-                                        title: selectedCategory.title,
-                                        systemImage: selectedCategory.systemImage,
-                                        count: sectionItems.count
-                                    )
-                                    LazyVGrid(columns: gridColumns, spacing: 12) {
-                                        ForEach(sectionItems) { item in
-                                            itemCard(item)
+                                if isQuickFilterActive {
+                                    let matches = quickFilteredItems
+                                    if matches.isEmpty {
+                                        VStack(spacing: 10) {
+                                            Image(systemName: showActiveOnly ? "power.circle" : "magnifyingglass")
+                                                .font(.system(size: 28, weight: .light))
+                                                .foregroundStyle(AppTheme.gold)
+                                            Text(language.text("projects.empty_search_title"))
+                                                .font(.system(size: 15, weight: .bold, design: .rounded))
+                                                .foregroundStyle(.white)
+                                            Text(language.text("projects.empty_search_message"))
+                                                .font(.system(size: 12, weight: .medium))
+                                                .foregroundStyle(AppTheme.subduedText)
+                                                .multilineTextAlignment(.center)
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 44)
+                                    } else {
+                                        VStack(alignment: .leading, spacing: 12) {
+                                            categorySectionHeader(
+                                                title: showActiveOnly
+                                                    ? language.text("projects.active_only")
+                                                    : language.text("projects.search_results"),
+                                                systemImage: showActiveOnly ? "bolt.circle.fill" : "magnifyingglass",
+                                                count: matches.count
+                                            )
+                                            LazyVGrid(columns: gridColumns, spacing: 12) {
+                                                ForEach(matches) { item in
+                                                    itemCard(item)
+                                                }
+                                            }
                                         }
                                     }
-                                }
-                                .id("\(selectedGameCategory.id)-\(selectedCategory.id)")
-                                .transition(
-                                    reduceMotion
-                                        ? .opacity
-                                        : .opacity.combined(with: .scale(scale: 0.985))
-                                )
-
-                                if !uncategorizedProjectItems.isEmpty {
+                                } else {
+                                    let sectionItems = projectItems(for: selectedCategory)
                                     VStack(alignment: .leading, spacing: 12) {
                                         categorySectionHeader(
-                                            title: language.text("projects.other_section"),
-                                            systemImage: "shippingbox.fill",
-                                            count: uncategorizedProjectItems.count
+                                            title: selectedCategory.title,
+                                            systemImage: selectedCategory.systemImage,
+                                            count: sectionItems.count
                                         )
                                         LazyVGrid(columns: gridColumns, spacing: 12) {
-                                            ForEach(uncategorizedProjectItems) { item in
+                                            ForEach(sectionItems) { item in
                                                 itemCard(item)
+                                            }
+                                        }
+                                    }
+                                    .id("\(selectedGameCategory.id)-\(selectedCategory.id)")
+                                    .transition(
+                                        reduceMotion
+                                            ? .opacity
+                                            : .opacity.combined(with: .scale(scale: 0.985))
+                                    )
+
+                                    if !uncategorizedProjectItems.isEmpty {
+                                        VStack(alignment: .leading, spacing: 12) {
+                                            categorySectionHeader(
+                                                title: language.text("projects.other_section"),
+                                                systemImage: "shippingbox.fill",
+                                                count: uncategorizedProjectItems.count
+                                            )
+                                            LazyVGrid(columns: gridColumns, spacing: 12) {
+                                                ForEach(uncategorizedProjectItems) { item in
+                                                    itemCard(item)
+                                                }
                                             }
                                         }
                                     }
@@ -224,6 +321,29 @@ struct PatchProjectsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(AppTheme.pageBackground.opacity(0.94), for: .navigationBar)
             .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        guard !isSyncingServer else { return }
+                        isSyncingServer = true
+                        Task {
+                            await keyAuthManager.refreshCatalogNow()
+                            await MainActor.run {
+                                isSyncingServer = false
+                            }
+                        }
+                    } label: {
+                        if isSyncingServer {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(AppTheme.gold)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .foregroundStyle(AppTheme.goldSoft)
+                        }
+                    }
+                    .disabled(isSyncingServer)
+                    .accessibilityLabel(language.text("projects.sync_server"))
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
                         Button {
@@ -653,11 +773,75 @@ struct PatchProjectsView: View {
         return language.text("wallpaper.error.unknown")
     }
 
+    private var searchAndQuickFilterBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(AppTheme.gold.opacity(0.8))
+                TextField(language.text("projects.search_placeholder"), text: $searchText)
+                    .font(.system(size: 13, weight: .medium, design: .rounded))
+                    .foregroundStyle(.white)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                if !searchText.isEmpty {
+                    Button {
+                        searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 14))
+                            .foregroundStyle(AppTheme.subduedText)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(AppTheme.consoleBackground.opacity(0.92), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(trimmedSearchQuery.isEmpty ? AppTheme.hairline : AppTheme.gold.opacity(0.45), lineWidth: 1)
+            }
+
+            Button {
+                withAnimation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.84)) {
+                    showActiveOnly.toggle()
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: showActiveOnly ? "checkmark.circle.fill" : "power")
+                        .font(.system(size: 11, weight: .bold))
+                    Text(language.text("projects.active_only"))
+                        .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(showActiveOnly ? AppTheme.pageBackground : AppTheme.accentSoft)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9.5)
+                .background(
+                    showActiveOnly
+                        ? AnyShapeStyle(AppTheme.success)
+                        : AnyShapeStyle(AppTheme.consoleBackground.opacity(0.92)),
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(showActiveOnly ? AppTheme.success : AppTheme.hairline, lineWidth: 1)
+                }
+            }
+            .buttonStyle(AppPressableStyle())
+        }
+        .padding(.horizontal, AppTheme.pageInset)
+        .padding(.vertical, 4)
+    }
+
     private var gameCategoryFilterBar: some View {
         HStack(spacing: 6) {
             ForEach(PatchGameCategory.allCases) { gameCategory in
                 let loadedCount = allProjectItems.filter { $0.gameCategory == gameCategory }.count
-                let displayCount = max(loadedCount, BundledPatchCatalog.bundledCount(for: gameCategory))
+                let displayCount = store.loadedGameCategories.contains(gameCategory)
+                    ? loadedCount
+                    : max(loadedCount, BundledPatchCatalog.bundledCount(for: gameCategory))
                 gameCategoryChip(
                     category: gameCategory,
                     count: displayCount,
@@ -669,10 +853,10 @@ struct PatchProjectsView: View {
             }
         }
         .padding(5)
-        .background(AppTheme.consoleBackground.opacity(0.92), in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+        .background(AppTheme.consoleBackground.opacity(0.94), in: RoundedRectangle(cornerRadius: 17, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 17, style: .continuous)
-                .strokeBorder(AppTheme.hairline, lineWidth: 1)
+                .strokeBorder(AppTheme.gold.opacity(0.22), lineWidth: 1)
         }
         .padding(.horizontal, AppTheme.pageInset)
         .padding(.bottom, 4)
@@ -691,30 +875,31 @@ struct PatchProjectsView: View {
                     if isLoading {
                         ProgressView()
                             .controlSize(.mini)
-                            .tint(isSelected ? AppTheme.pageBackground : AppTheme.success)
+                            .tint(isSelected ? AppTheme.pageBackground : AppTheme.goldSoft)
                     } else {
                         Image(systemName: category.systemImage)
-                            .font(.system(size: 10, weight: .bold))
+                            .font(.system(size: 11, weight: .bold))
                     }
                     Text(category.title)
-                        .font(.system(size: 11.5, weight: .heavy, design: .rounded))
+                        .font(.system(size: 12, weight: .heavy, design: .rounded))
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                 }
                 Text(language.text("projects.pack_count_chip", Int64(count)))
-                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                    .opacity(isSelected ? 0.82 : 0.68)
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .opacity(isSelected ? 0.80 : 0.68)
                     .lineLimit(1)
             }
-            .foregroundStyle(isSelected ? AppTheme.pageBackground : AppTheme.success)
+            .foregroundStyle(isSelected ? AppTheme.pageBackground : AppTheme.goldSoft)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 6)
-            .padding(.vertical, 8)
+            .padding(.vertical, 8.5)
             .background {
                 if isSelected {
                     RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(AppTheme.success)
+                        .fill(AppTheme.goldGradient)
                         .matchedGeometryEffect(id: "patch-game-category-pill", in: gameCategoryNamespace)
+                        .shadow(color: AppTheme.gold.opacity(0.25), radius: 8, y: 2)
                 }
             }
             .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
@@ -786,15 +971,25 @@ struct PatchProjectsView: View {
                     .opacity(isSelected ? 0.78 : 0.68)
                     .lineLimit(1)
             }
-            .foregroundStyle(isSelected ? AppTheme.pageBackground : AppTheme.accent)
+            .foregroundStyle(isSelected ? .white : AppTheme.subduedText)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 5)
             .padding(.vertical, 8)
             .background {
                 if isSelected {
                     RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(AppTheme.accent)
+                        .fill(
+                            LinearGradient(
+                                colors: [AppTheme.gold.opacity(0.24), AppTheme.goldDeep.opacity(0.14)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
                         .matchedGeometryEffect(id: "patch-category-pill", in: categoryNamespace)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .strokeBorder(AppTheme.goldSoft.opacity(0.45), lineWidth: 0.9)
+                        }
                 }
             }
             .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
@@ -982,11 +1177,15 @@ private struct PatchProjectGridCard: View {
         if isMaintenance { return AppTheme.warning }
         if isApplied { return AppTheme.success }
         switch item.category {
-        case .aim: return AppTheme.accent
+        case .aim: return AppTheme.gold
         case .esp: return AppTheme.info
-        case .modskin: return AppTheme.accentSoft
+        case .modskin: return AppTheme.goldSoft
         case nil: return AppTheme.accent
         }
+    }
+
+    private var isRemoteServerPack: Bool {
+        PatchProjectLibrary.isRemoteServerPreset(for: item)
     }
 
     private var subtitleText: String {
@@ -1021,19 +1220,30 @@ private struct PatchProjectGridCard: View {
 
             Spacer(minLength: 0)
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 5) {
+                if isRemoteServerPack {
+                    Text("SERVER")
+                        .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                        .tracking(0.8)
+                        .foregroundStyle(AppTheme.goldSoft)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(AppTheme.gold.opacity(0.16), in: Capsule())
+                        .overlay { Capsule().strokeBorder(AppTheme.gold.opacity(0.35), lineWidth: 0.7) }
+                }
+
                 Text(item.displayName(fallback: language.text("patch.locked_project")))
-                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
                     .tracking(-0.15)
                     .foregroundStyle(.white)
                     .lineLimit(2)
-                    .minimumScaleFactor(0.8)
+                    .minimumScaleFactor(0.82)
                     .multilineTextAlignment(.leading)
 
                 HStack(spacing: 4) {
                     if isMaintenance {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 10, weight: .bold))
+                            .font(.system(size: 10.5, weight: .bold))
                             .foregroundStyle(AppTheme.danger)
                     } else if isApplied {
                         Image(systemName: "checkmark.circle.fill")
@@ -1041,38 +1251,39 @@ private struct PatchProjectGridCard: View {
                             .foregroundStyle(AppTheme.success)
                     }
                     Text(subtitleText)
-                        .font(.system(size: 9, weight: (isApplied || isMaintenance) ? .bold : .medium))
+                        .font(.system(size: 10.5, weight: (isApplied || isMaintenance) ? .bold : .medium))
                         .foregroundStyle(isMaintenance ? AppTheme.warning : (isApplied ? AppTheme.success : AppTheme.subduedText))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        .minimumScaleFactor(0.82)
                 }
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 128, alignment: .topLeading)
-        .padding(14)
+        .frame(maxWidth: .infinity, minHeight: 138, alignment: .topLeading)
+        .padding(15)
         .background {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .fill(
                     LinearGradient(
                         colors: isApplied && !isMaintenance
-                            ? [Color(red: 0.095, green: 0.165, blue: 0.135), AppTheme.consoleBackground]
+                            ? [Color(red: 0.065, green: 0.145, blue: 0.115), AppTheme.consoleBackground]
                             : [AppTheme.elevatedBackground, AppTheme.consoleBackground],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
                 )
-                .overlay { StudioGlassHighlight(cornerRadius: 22, intensity: 0.9) }
+                .overlay { StudioGlassHighlight(cornerRadius: 22, intensity: 0.85) }
                 .overlay {
                     if isMaintenance {
                         RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .strokeBorder(AppTheme.warning.opacity(0.38), lineWidth: 1.1)
+                            .strokeBorder(AppTheme.warning.opacity(0.45), lineWidth: 1.15)
                     } else if isApplied {
                         RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .strokeBorder(AppTheme.success.opacity(0.45), lineWidth: 1.2)
+                            .strokeBorder(AppTheme.success.opacity(0.55), lineWidth: 1.25)
                     } else {
-                        AppCardBorder(cornerRadius: 22)
+                        AppCardBorder(cornerRadius: 22, highlightGold: isRemoteServerPack)
                     }
                 }
+                .shadow(color: isApplied && !isMaintenance ? AppTheme.success.opacity(0.14) : .black.opacity(0.22), radius: 10, y: 4)
         }
     }
 }

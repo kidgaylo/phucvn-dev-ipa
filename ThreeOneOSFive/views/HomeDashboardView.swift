@@ -5,6 +5,7 @@ struct HomeDashboardView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var keyAuthManager: KeyAuthManager
+    @EnvironmentObject private var patchStore: PatchProjectStore
     @State private var hasAppeared = true
     @State private var heroLightProgress: CGFloat = -1.15
     @State private var heroOrbitRotation: Double = -5
@@ -24,14 +25,13 @@ struct HomeDashboardView: View {
     var body: some View {
         NavigationStack {
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 18) {
                     heading.appEntrance(isVisible: hasAppeared, delay: 0.00)
                     heroPanel.appEntrance(isVisible: hasAppeared, delay: 0.04)
-                    licenseOverview.appEntrance(isVisible: hasAppeared, delay: 0.07)
-                    deviceOverview.appEntrance(isVisible: hasAppeared, delay: 0.10)
-                    quickAccess.appEntrance(isVisible: hasAppeared, delay: 0.14)
-                    maintenancePanel.appEntrance(isVisible: hasAppeared, delay: 0.19)
-                    footer.appEntrance(isVisible: hasAppeared, delay: 0.24)
+                    licenseOverview.appEntrance(isVisible: hasAppeared, delay: 0.08)
+                    quickAccess.appEntrance(isVisible: hasAppeared, delay: 0.12)
+                    deviceOverview.appEntrance(isVisible: hasAppeared, delay: 0.16)
+                    footer.appEntrance(isVisible: hasAppeared, delay: 0.20)
                 }
                 .frame(maxWidth: 760)
                 .frame(maxWidth: .infinity)
@@ -125,14 +125,15 @@ struct HomeDashboardView: View {
     }
 
     private var heroPanel: some View {
-        ZStack(alignment: .topTrailing) {
-            RoundedRectangle(cornerRadius: 29, style: .continuous)
+        let activeCount = patchStore.activeProjectIDs.count
+        return ZStack(alignment: .topTrailing) {
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
                 .fill(
                     LinearGradient(
                         colors: [
-                            Color(red: 0.17, green: 0.19, blue: 0.23),
-                            Color(red: 0.075, green: 0.087, blue: 0.105),
-                            Color(red: 0.035, green: 0.045, blue: 0.060)
+                            Color(red: 0.14, green: 0.13, blue: 0.15),
+                            Color(red: 0.072, green: 0.073, blue: 0.092),
+                            Color(red: 0.040, green: 0.042, blue: 0.056)
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
@@ -142,34 +143,24 @@ struct HomeDashboardView: View {
             GeometryReader { proxy in
                 ZStack {
                     Circle()
-                        .stroke(Color.white.opacity(0.10), lineWidth: 1)
-                        .frame(width: 245, height: 245)
-                    Circle()
-                        .stroke(Color.white.opacity(0.075), lineWidth: 1)
-                        .frame(width: 205, height: 205)
-                    Circle()
-                        .stroke(Color.white.opacity(0.055), lineWidth: 1)
-                        .frame(width: 165, height: 165)
-                    Circle()
                         .fill(
                             RadialGradient(
-                                colors: [AppTheme.silverGlow.opacity(0.19), AppTheme.silverGlow.opacity(0.035), .clear],
+                                colors: [AppTheme.gold.opacity(0.22), AppTheme.goldDeep.opacity(0.05), .clear],
                                 center: .center,
-                                startRadius: 4,
-                                endRadius: 92
+                                startRadius: 6,
+                                endRadius: 110
                             )
                         )
-                        .frame(width: 184, height: 184)
+                        .frame(width: 220, height: 220)
                         .scaleEffect(heroAuraScale)
                     Circle()
-                        .stroke(AppTheme.silverGlow.opacity(0.24), lineWidth: 1.2)
-                        .frame(width: 118, height: 118)
-                        .overlay {
-                            Circle().stroke(Color.white.opacity(0.08), lineWidth: 5).padding(7)
-                        }
-                        .scaleEffect(heroAuraScale)
+                        .stroke(AppTheme.goldSoft.opacity(0.16), lineWidth: 1)
+                        .frame(width: 170, height: 170)
+                    Circle()
+                        .stroke(Color.white.opacity(0.06), lineWidth: 1)
+                        .frame(width: 225, height: 225)
                 }
-                .offset(x: proxy.size.width - 88, y: -36)
+                .offset(x: proxy.size.width - 102, y: -48)
                 .rotationEffect(.degrees(heroOrbitRotation))
                 .clipped()
             }
@@ -177,26 +168,29 @@ struct HomeDashboardView: View {
 
             heroLightSweep
 
-            VStack(alignment: .leading, spacing: 17) {
+            VStack(alignment: .leading, spacing: 15) {
                 HStack {
                     StudioEyebrow(text: language.text("home.eyebrow"))
                     Spacer()
                     Text(AppBrand.author)
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
                         .tracking(1.1)
-                        .foregroundStyle(Color.white.opacity(0.82))
+                        .foregroundStyle(AppTheme.goldSoft)
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(Color.white.opacity(0.075), in: Capsule())
+                        .padding(.vertical, 6)
+                        .background(AppTheme.gold.opacity(0.12), in: Capsule())
+                        .overlay {
+                            Capsule().strokeBorder(AppTheme.gold.opacity(0.32), lineWidth: 0.8)
+                        }
                 }
 
-                VStack(alignment: .leading, spacing: 9) {
+                VStack(alignment: .leading, spacing: 6) {
                     Text(language.text("home.hero_title"))
-                        .font(.system(size: dynamicTypeSize.isAccessibilitySize ? 26 : 28, weight: .bold, design: .rounded))
-                        .tracking(-0.85)
+                        .font(.system(size: dynamicTypeSize.isAccessibilitySize ? 24 : 26, weight: .bold, design: .rounded))
+                        .tracking(-0.6)
                         .foregroundStyle(
                             LinearGradient(
-                                colors: [Color.white, AppTheme.silverGlow, Color.white.opacity(0.83)],
+                                colors: [Color.white, AppTheme.goldSoft, Color.white.opacity(0.86)],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
@@ -204,23 +198,51 @@ struct HomeDashboardView: View {
                         .fixedSize(horizontal: false, vertical: true)
 
                     Text(language.text("home.hero_subtitle"))
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.66))
-                        .lineSpacing(3)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.70))
+                        .lineSpacing(2.5)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                AppStatusPill(title: language.text("home.system_ready"), tint: AppTheme.success)
+                HStack(spacing: 8) {
+                    AppStatusPill(title: language.text("home.system_ready"), tint: AppTheme.success)
+                    if activeCount > 0 {
+                        AppStatusPill(
+                            title: language.text("home.active_mods_pill", Int64(activeCount)),
+                            tint: AppTheme.gold,
+                            systemName: "bolt.fill"
+                        )
+                    }
+                }
+
+                Button {
+                    onSelectSection(.installed)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "square.stack.3d.up.fill")
+                            .font(.system(size: 13, weight: .bold))
+                        Text(language.text("home.open_mods_cta"))
+                            .font(.system(size: 14, weight: .bold, design: .rounded))
+                        Spacer(minLength: 0)
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 13, weight: .bold))
+                    }
+                    .foregroundStyle(AppTheme.pageBackground)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .background(AppTheme.goldGradient, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .shadow(color: AppTheme.gold.opacity(0.24), radius: 12, y: 4)
+                }
+                .buttonStyle(AppPressableStyle())
             }
-            .padding(21)
+            .padding(19)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(minHeight: 224)
-        .clipShape(RoundedRectangle(cornerRadius: 29, style: .continuous))
-        .overlay { StudioGlassHighlight(cornerRadius: 29, intensity: 1.08) }
-        .overlay { AppCardBorder(cornerRadius: 29) }
-        .shadow(color: .black.opacity(0.38), radius: 25, y: 12)
-        .shadow(color: AppTheme.silverGlow.opacity(0.055), radius: 16, y: -2)
+        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay { StudioGlassHighlight(cornerRadius: 26, intensity: 0.95) }
+        .overlay { AppCardBorder(cornerRadius: 26, highlightGold: true) }
+        .shadow(color: .black.opacity(0.42), radius: 22, y: 10)
+        .shadow(color: AppTheme.gold.opacity(0.08), radius: 14, y: -2)
     }
 
     private var heroLightSweep: some View {
@@ -246,12 +268,12 @@ struct HomeDashboardView: View {
                 HStack(spacing: 12) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 15, style: .continuous)
-                            .fill(AppTheme.success.opacity(0.14))
+                            .fill(AppTheme.gold.opacity(0.14))
                         RoundedRectangle(cornerRadius: 15, style: .continuous)
-                            .strokeBorder(AppTheme.success.opacity(0.28), lineWidth: 1)
+                            .strokeBorder(AppTheme.gold.opacity(0.32), lineWidth: 1)
                         Image(systemName: "key.fill")
                             .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(AppTheme.success)
+                            .foregroundStyle(AppTheme.goldSoft)
                     }
                     .frame(width: 44, height: 44)
 
@@ -494,51 +516,6 @@ struct HomeDashboardView: View {
         }
     }
 
-    private var maintenancePanel: some View {
-        NavigationLink {
-            CleanerView()
-        } label: {
-            HStack(spacing: 14) {
-                AppRowIcon(
-                    systemName: "shield.lefthalf.filled",
-                    tint: AppTheme.success,
-                    symbolSize: 20,
-                    frameSize: 48
-                )
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(language.text("home.maintenance_title"))
-                        .font(.system(size: 14, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
-                    Text(language.text("home.maintenance_detail"))
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(AppTheme.subduedText)
-                        .lineLimit(2)
-                }
-
-                Spacer(minLength: 4)
-
-                Image(systemName: "arrow.up.right")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(AppTheme.accent)
-                    .frame(width: 32, height: 32)
-                    .background(Color.white.opacity(0.07), in: Circle())
-            }
-            .padding(15)
-            .background(
-                LinearGradient(
-                    colors: [Color(red: 0.105, green: 0.145, blue: 0.135), AppTheme.consoleBackground],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                in: RoundedRectangle(cornerRadius: 22, style: .continuous)
-            )
-            .overlay { StudioGlassHighlight(cornerRadius: 22, intensity: 0.75) }
-            .overlay { AppCardBorder(cornerRadius: 22) }
-        }
-        .buttonStyle(AppPressableStyle())
-    }
-
     private var footer: some View {
         HStack(spacing: 8) {
             Capsule()
@@ -580,13 +557,13 @@ private struct HomeToolCard: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
                     .tracking(-0.15)
                     .foregroundStyle(.white)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.82)
+                    .minimumScaleFactor(0.84)
                 Text(detail)
-                    .font(.system(size: 9, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(AppTheme.subduedText)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)

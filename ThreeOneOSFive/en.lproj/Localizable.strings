@@ -718,3 +718,12 @@
 "menu.no_custom_files" = "Imported .3105 menu packs will appear below.";
 "menu.toggle_active" = "Active · Applied";
 "menu.toggle_inactive" = "Off · Toggle to apply";
+"home.open_mods_cta" = "Open Mod Library";
+"home.active_mods_pill" = "%lld active";
+"projects.search_placeholder" = "Search mods...";
+"projects.active_only" = "Active";
+"projects.active_count_short" = "%lld active";
+"projects.search_results" = "Search Results";
+"projects.sync_server" = "Sync ServerKey";
+"projects.empty_search_title" = "No Matching Mods";
+"projects.empty_search_message" = "Try another search keyword or clear the Active filter.";

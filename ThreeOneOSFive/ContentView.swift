@@ -213,24 +213,24 @@ private struct StudioTabBar: View {
                 } label: {
                     VStack(spacing: 3) {
                         Image(systemName: section.systemImage)
-                            .font(.system(size: 14, weight: isSelected ? .bold : .medium))
+                            .font(.system(size: 15, weight: isSelected ? .bold : .medium))
                             .symbolRenderingMode(.hierarchical)
                         Text(language.text(section.titleKey))
-                            .font(.system(size: 9, weight: isSelected ? .bold : .medium, design: .rounded))
+                            .font(.system(size: 10, weight: isSelected ? .bold : .medium, design: .rounded))
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                     }
-                    .foregroundStyle(isSelected ? Color.white : AppTheme.subduedText.opacity(0.75))
+                    .foregroundStyle(isSelected ? AppTheme.goldSoft : AppTheme.subduedText.opacity(0.78))
                     .frame(maxWidth: .infinity)
-                    .frame(height: 42)
+                    .frame(height: 46)
                     .background {
                         if isSelected {
                             Capsule()
                                 .fill(
                                     LinearGradient(
                                         colors: [
-                                            Color.white.opacity(0.22),
-                                            AppTheme.silverGlow.opacity(0.10)
+                                            AppTheme.gold.opacity(0.24),
+                                            AppTheme.goldDeep.opacity(0.12)
                                         ],
                                         startPoint: .topLeading,
                                         endPoint: .bottomTrailing
@@ -239,7 +239,7 @@ private struct StudioTabBar: View {
                                 .matchedGeometryEffect(id: "studio-tab-selection", in: selectionNamespace)
                                 .overlay {
                                     Capsule()
-                                        .strokeBorder(Color.white.opacity(0.36), lineWidth: 0.9)
+                                        .strokeBorder(AppTheme.goldSoft.opacity(0.45), lineWidth: 0.9)
                                 }
                         }
                     }

@@ -723,3 +723,12 @@
 "menu.no_custom_files" = "Tệp .3105 thuộc Menu bạn nhập thêm sẽ hiển thị ở bên dưới.";
 "menu.toggle_active" = "Đang bật · Đã áp dụng";
 "menu.toggle_inactive" = "Đã tắt · Gạt để áp dụng";
+"home.open_mods_cta" = "Mở Kho Mod Ngay";
+"home.active_mods_pill" = "%lld đang bật";
+"projects.search_placeholder" = "Tìm mod theo tên...";
+"projects.active_only" = "Đang bật";
+"projects.active_count_short" = "%lld đang bật";
+"projects.search_results" = "Kết quả tìm kiếm";
+"projects.sync_server" = "Đồng bộ ServerKey";
+"projects.empty_search_title" = "Không tìm thấy gói mod";
+"projects.empty_search_message" = "Thử từ khóa khác hoặc tắt bộ lọc Đang bật.";
