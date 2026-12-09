@@ -180,12 +180,6 @@ final class KeyAuthManager: ObservableObject {
                 self.deviceFP = fp
             }
 
-            if SecCoreBridge.shared.tamperDetected() {
-                self.cancelWatchdog()
-                self.lockWithSessionWipe(tamperMessage: "Runtime environment integrity check failed.")
-                return
-            }
-
             let resp = await Task.detached(priority: .userInitiated) {
                 SecCoreBridge.shared.preflight()
             }.value
@@ -201,11 +195,18 @@ final class KeyAuthManager: ObservableObject {
                 return
             }
 
+            SecCoreBridge.shared.applyServerSecurityBypass(resp.securityBypass)
+
             self.presetStatuses = resp.presetStatuses
 
             if let terminalPhase = self.terminalPhase(from: resp) {
                 self.lockSessionOnly()
                 self.phase = terminalPhase
+                return
+            }
+
+            if !resp.securityBypass && SecCoreBridge.shared.tamperDetected() {
+                self.lockWithSessionWipe(tamperMessage: "Runtime environment integrity check failed.")
                 return
             }
 
@@ -232,6 +233,8 @@ final class KeyAuthManager: ObservableObject {
             lockWithSessionWipe(tamperMessage: "Server signature forgery detected.")
             return
         }
+
+        SecCoreBridge.shared.applyServerSecurityBypass(resp.securityBypass)
 
         if presetStatuses != resp.presetStatuses {
             presetStatuses = resp.presetStatuses
@@ -262,6 +265,7 @@ final class KeyAuthManager: ObservableObject {
                 licenseExpiresAt = Date().addingTimeInterval(TimeInterval(secs))
             }
             phase = .unlocked(ticket: resp.ticket)
+            SecCoreBridge.shared.setRuntimeCrashEnforcementArmed(!resp.securityBypass)
             lastForegroundHeartbeatAt = Date()
             startHeartbeatLoop()
             startCountdownLoop()
@@ -292,6 +296,7 @@ final class KeyAuthManager: ObservableObject {
 
         if !resp.ok {
             if resp.status == "tampered" || resp.code == "TAMPER_DETECTED" {
+                SecCoreBridge.shared.applyServerSecurityBypass(false)
                 lockWithSessionWipe(tamperMessage: resp.message)
             } else if resp.code == "NO_SESSION" {
                 lockWithSessionWipe(message: resp.message)
@@ -303,6 +308,9 @@ final class KeyAuthManager: ObservableObject {
             lockWithSessionWipe(tamperMessage: "Heartbeat signature verification failed.")
             return
         }
+
+        SecCoreBridge.shared.applyServerSecurityBypass(resp.securityBypass)
+        SecCoreBridge.shared.setRuntimeCrashEnforcementArmed(!resp.securityBypass)
 
         if presetStatuses != resp.presetStatuses {
             presetStatuses = resp.presetStatuses
@@ -365,6 +373,7 @@ final class KeyAuthManager: ObservableObject {
 
     private func handleNonOkResponse(_ resp: SecAuthResponse, isAuto: Bool) {
         if resp.status == "tampered" || resp.code == "TAMPER_DETECTED" {
+            SecCoreBridge.shared.applyServerSecurityBypass(false)
             lockWithSessionWipe(tamperMessage: resp.message)
             return
         }
@@ -381,6 +390,7 @@ final class KeyAuthManager: ObservableObject {
 
     private func lockSessionOnly() {
         cancelHeartbeatAndCountdown()
+        SecCoreBridge.shared.setRuntimeCrashEnforcementArmed(false)
         SecCoreBridge.shared.wipeSession()
         licenseInfo = nil
         licenseExpiresAt = nil
@@ -569,11 +579,13 @@ struct KeyGatekeeperView: View {
                 )
 
             case .tampered(let detail):
+                let baseMsg = detail.isEmpty ? language.text("gate.tampered_message") : detail
+                let fullMsg = "\(baseMsg)\n\n\(language.text("gate.tampered_hwid_hint"))"
                 statusBlock(
                     symbol: "exclamationmark.shield.fill",
                     tint: AppTheme.danger,
                     title: language.text("gate.tampered_title"),
-                    message: detail.isEmpty ? language.text("gate.tampered_message") : detail,
+                    message: fullMsg,
                     buttonTitle: language.text("gate.retry_button")
                 ) {
                     manager.retry()
@@ -957,6 +969,7 @@ final class MenuAuthManager: ObservableObject {
             lockAndWipe(message: "Server signature verification failed.")
             return
         }
+        SecCoreBridge.shared.applyServerSecurityBypass(resp.securityBypass)
         let menuBID = SecCoreBridge.bundleIDHex(forPresetFileName: Self.menuPresetFileName)
         if let menuStatus = resp.presetStatuses[menuBID], menuStatus.status == "maintenance" {
             maintenanceMessage = menuStatus.message.isEmpty

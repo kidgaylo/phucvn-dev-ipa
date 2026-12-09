@@ -322,6 +322,7 @@ pub fn handle_v3_request(
                    code: &str,
                    server_open: bool,
                    force_update: bool,
+                   security_bypass: bool,
                    min_ver: &str,
                    latest_ver: &str,
                    download_url: &str,
@@ -350,6 +351,7 @@ pub fn handle_v3_request(
             "op": req.op,
             "server_open": server_open,
             "force_update": force_update,
+            "security_bypass": security_bypass,
             "min_version": min_ver,
             "latest_version": latest_ver,
             "download_url": download_url,
@@ -412,6 +414,7 @@ pub fn handle_v3_request(
             "SERVER_CLOSED",
             false,
             false,
+            false,
             &policy.min_required_version,
             &policy.latest_version,
             &policy.download_url,
@@ -443,6 +446,7 @@ pub fn handle_v3_request(
             "DEVICE_BANNED",
             true,
             false,
+            false,
             &policy.min_required_version,
             &policy.latest_version,
             &policy.download_url,
@@ -455,30 +459,47 @@ pub fn handle_v3_request(
         );
     }
 
+    // 1c. DEVICE HWID SECURITY APPROVAL CHECK (Admin-whitelisted HWID skips anti-tamper & hash scans)
+    let security_approved = storage
+        .find_active_approved_device(&req.fp)
+        .unwrap_or(None)
+        .is_some();
+
     // 2. ANTI-TAMPER & BINARY HASH CHECK
     if inner.tamper_flags != 0 {
-        storage.append_log(
-            "CLIENT_TAMPER_FLAGS",
-            &mask_key(&inner.key),
-            &req.fp,
-            &req.client_ip,
-            &format!("flags={}", inner.tamper_flags),
-        );
-        return send_v3(
-            "denied",
-            "TAMPER_DETECTED",
-            true,
-            false,
-            &policy.min_required_version,
-            &policy.latest_version,
-            &policy.download_url,
-            "Phát hiện can thiệp môi trường thực thi. Phiên bị khóa.",
-            None,
-            None,
-            Default::default(),
-            Default::default(),
-            LicenseSummary::default(),
-        );
+        if security_approved {
+            storage.append_log(
+                "SECURITY_BYPASS_APPROVED",
+                &mask_key(&inner.key),
+                &req.fp,
+                &req.client_ip,
+                &format!("op={} flags={}", req.op, inner.tamper_flags),
+            );
+        } else {
+            storage.append_log(
+                "CLIENT_TAMPER_FLAGS",
+                &mask_key(&inner.key),
+                &req.fp,
+                &req.client_ip,
+                &format!("flags={}", inner.tamper_flags),
+            );
+            return send_v3(
+                "denied",
+                "TAMPER_DETECTED",
+                true,
+                false,
+                false,
+                &policy.min_required_version,
+                &policy.latest_version,
+                &policy.download_url,
+                "Phát hiện can thiệp môi trường thực thi. Gửi mã HWID cho Admin duyệt bảo mật trên ServerKey để bỏ qua quét bảo mật.",
+                None,
+                None,
+                Default::default(),
+                Default::default(),
+                LicenseSummary::default(),
+            );
+        }
     }
 
     let manifests = storage.load_manifests().unwrap_or_default();
@@ -493,28 +514,40 @@ pub fn handle_v3_request(
         Ok(Some(v)) => v,
         Ok(None) => req.ver.clone(),
         Err(reason) => {
-            storage.append_log(
-                "HASH_DENY",
-                &mask_key(&inner.key),
-                &req.fp,
-                &req.client_ip,
-                reason,
-            );
-            return send_v3(
-                "denied",
-                "TAMPER_DETECTED",
-                true,
-                false,
-                &policy.min_required_version,
-                &policy.latest_version,
-                &policy.download_url,
-                "Ứng dụng đã bị sửa đổi chữ ký hoặc không hợp lệ.",
-                None,
-                None,
-                Default::default(),
-                Default::default(),
-                LicenseSummary::default(),
-            );
+            if security_approved {
+                storage.append_log(
+                    "SECURITY_BYPASS_APPROVED",
+                    &mask_key(&inner.key),
+                    &req.fp,
+                    &req.client_ip,
+                    &format!("hash_bypass={reason}"),
+                );
+                req.ver.clone()
+            } else {
+                storage.append_log(
+                    "HASH_DENY",
+                    &mask_key(&inner.key),
+                    &req.fp,
+                    &req.client_ip,
+                    reason,
+                );
+                return send_v3(
+                    "denied",
+                    "TAMPER_DETECTED",
+                    true,
+                    false,
+                    false,
+                    &policy.min_required_version,
+                    &policy.latest_version,
+                    &policy.download_url,
+                    "Ứng dụng đã bị sửa đổi chữ ký hoặc không hợp lệ.",
+                    None,
+                    None,
+                    Default::default(),
+                    Default::default(),
+                    LicenseSummary::default(),
+                );
+            }
         }
     };
 
@@ -539,6 +572,7 @@ pub fn handle_v3_request(
             "FORCE_UPDATE",
             true,
             true,
+            security_approved,
             &policy.min_required_version,
             &policy.latest_version,
             &policy.download_url,
@@ -558,6 +592,7 @@ pub fn handle_v3_request(
             "OK",
             true,
             false,
+            security_approved,
             &policy.min_required_version,
             &policy.latest_version,
             &policy.download_url,
@@ -590,6 +625,7 @@ pub fn handle_v3_request(
             "INVALID_KEY",
             true,
             false,
+            security_approved,
             &policy.min_required_version,
             &policy.latest_version,
             &policy.download_url,
@@ -784,6 +820,7 @@ pub fn handle_v3_request(
                 code,
                 true,
                 false,
+                security_approved,
                 &policy.min_required_version,
                 &policy.latest_version,
                 &policy.download_url,
@@ -815,6 +852,7 @@ pub fn handle_v3_request(
                 "OK",
                 true,
                 false,
+                security_approved,
                 &policy.min_required_version,
                 &policy.latest_version,
                 &policy.download_url,

@@ -9,7 +9,7 @@ use obfstr::obfstr;
 use rand::rngs::OsRng;
 use rand::RngCore;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
@@ -17,7 +17,12 @@ use zeroize::{Zeroize, Zeroizing};
 const TAMPER_CLEAN_MARKER: u64 = 0x55AA_3105_9911_0001;
 const TAMPER_COMPROMISED_MARKER: u64 = 0xDEAD_BEEF_BAD0_C0DE;
 
+const BYPASS_STATE_PENDING: u8 = 0;
+const BYPASS_STATE_ENFORCED: u8 = 1;
+const BYPASS_STATE_APPROVED: u8 = 2;
+
 static RUNTIME_INTEGRITY_WORD: AtomicU64 = AtomicU64::new(TAMPER_CLEAN_MARKER);
+static SECURITY_BYPASS_STATE: AtomicU8 = AtomicU8::new(BYPASS_STATE_PENDING);
 
 /// Thread-safe encrypted/masked vault holding session & V4 bundle keys only while genuinely authorized.
 pub struct ProtectedVault {
@@ -104,8 +109,42 @@ pub fn mark_tampered_and_terminate() -> ! {
     std::process::exit(1);
 }
 
+/// Records the server-signed HWID security approval verdict.
+/// Must ONLY be called after verifying the ServerKey Ed25519 signature and AEAD envelope.
+pub fn set_security_bypass(approved: bool) {
+    if approved {
+        SECURITY_BYPASS_STATE.store(BYPASS_STATE_APPROVED, Ordering::SeqCst);
+        RUNTIME_INTEGRITY_WORD.store(TAMPER_CLEAN_MARKER, Ordering::SeqCst);
+        with_vault_in(VaultSlot::App, |v| {
+            v.tamper_latched = false;
+        });
+        with_vault_in(VaultSlot::Menu, |v| {
+            v.tamper_latched = false;
+        });
+    } else {
+        SECURITY_BYPASS_STATE.store(BYPASS_STATE_ENFORCED, Ordering::SeqCst);
+    }
+}
+
+#[inline(always)]
+pub fn is_security_bypass_approved() -> bool {
+    SECURITY_BYPASS_STATE.load(Ordering::SeqCst) == BYPASS_STATE_APPROVED
+}
+
+#[inline(always)]
+pub fn is_security_bypass_pending() -> bool {
+    SECURITY_BYPASS_STATE.load(Ordering::SeqCst) == BYPASS_STATE_PENDING
+}
+
+pub fn is_any_vault_active() -> bool {
+    with_vault_in(VaultSlot::App, |v| v.active) || with_vault_in(VaultSlot::Menu, |v| v.active)
+}
+
 #[inline(always)]
 pub fn is_runtime_tamper_latched() -> bool {
+    if is_security_bypass_approved() {
+        return false;
+    }
     let word = RUNTIME_INTEGRITY_WORD.load(Ordering::SeqCst);
     if word != TAMPER_CLEAN_MARKER {
         return true;

@@ -424,6 +424,19 @@ pub struct BannedDevice {
     pub source_key: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApprovedDevice {
+    pub hwid: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub approved_by: String,
+    #[serde(default)]
+    pub approved_at: String,
+    #[serde(default = "default_true")]
+    pub active: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RateBucket {
     pub window_start: i64,
@@ -529,6 +542,19 @@ impl Storage {
             Ok(list
                 .into_iter()
                 .find(|b| b.active && b.hwid.trim().eq_ignore_ascii_case(needle)))
+        })
+    }
+
+    pub fn find_active_approved_device(&self, hwid: &str) -> Result<Option<ApprovedDevice>, String> {
+        let needle = hwid.trim();
+        if needle.is_empty() {
+            return Ok(None);
+        }
+        with_locked_file(&self.data_dir, "approved_devices.json", |p| {
+            let list: Vec<ApprovedDevice> = read_json_or_default(p)?;
+            Ok(list
+                .into_iter()
+                .find(|d| d.active && d.hwid.trim().eq_ignore_ascii_case(needle)))
         })
     }
 

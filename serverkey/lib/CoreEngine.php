@@ -555,6 +555,7 @@ final class CoreEngine {
             return [403, ['error' => 'Client authentication proof invalid']];
         }
 
+        $securityApproved = false;
         $sendV3 = function (
             string $status,
             string $code,
@@ -567,7 +568,7 @@ final class CoreEngine {
             array $bundleKeys = [],
             ?array $license = null,
             array $presetStatuses = []
-        ) use ($op, $pkg, $ver, $fpHex, $nonceHex, $nonce24, &$shared): array {
+        ) use ($op, $pkg, $ver, $fpHex, $nonceHex, $nonce24, &$shared, &$securityApproved): array {
             $sTs = time();
             $sNonce24 = random_bytes(24);
             $sNonceHex = bin2hex($sNonce24);
@@ -578,6 +579,7 @@ final class CoreEngine {
                 'op' => $op,
                 'server_open' => $serverOpen,
                 'force_update' => $forceUpdate,
+                'security_bypass' => $securityApproved,
                 'min_version' => $policy['min_required_version'],
                 'latest_version' => $policy['latest_version'],
                 'download_url' => $policy['download_url'],
@@ -651,10 +653,19 @@ final class CoreEngine {
             return $sendV3('device_banned', 'DEVICE_BANNED', true, false, $policy, $banMsg);
         }
 
+        // 1c. Device HWID Security Approval Check (Admin-whitelisted HWID skips anti-tamper & hash scans)
+        $approvedRec = findActiveApprovedDevice($fpHex);
+        $securityApproved = ($approvedRec !== null);
+
         // 2. Client Anti-Tamper & Manifest Hash Check
-        if (intval($inner['tamper_flags'] ?? 0) !== 0) {
-            addLog('CLIENT_TAMPER_FLAGS', self::maskKey($innerKey), 'flags=' . intval($inner['tamper_flags']), $clientIp, $fpHex);
-            return $sendV3('denied', 'TAMPER_DETECTED', true, false, $policy, 'Phát hiện can thiệp môi trường thực thi. Phiên bị khóa.');
+        $tamperFlags = intval($inner['tamper_flags'] ?? 0);
+        if ($tamperFlags !== 0) {
+            if ($securityApproved) {
+                addLog('SECURITY_BYPASS_APPROVED', self::maskKey($innerKey), "op={$op} flags={$tamperFlags}", $clientIp, $fpHex);
+            } else {
+                addLog('CLIENT_TAMPER_FLAGS', self::maskKey($innerKey), 'flags=' . $tamperFlags, $clientIp, $fpHex);
+                return $sendV3('denied', 'TAMPER_DETECTED', true, false, $policy, 'Phát hiện can thiệp môi trường thực thi. Gửi mã HWID cho Admin duyệt bảo mật trên ServerKey để bỏ qua quét bảo mật.');
+            }
         }
 
         $appHash = strtolower(trim((string)($inner['app_hash'] ?? '')));
@@ -664,36 +675,44 @@ final class CoreEngine {
 
         if (!empty($manifests) || !empty($policy['enforce_binary_hash'])) {
             if (!preg_match('/^[0-9a-f]{64}$/', $appHash) || !preg_match('/^[0-9a-f]{64}$/', $secHash)) {
-                addLog('HASH_DENY', self::maskKey($innerKey), 'Invalid hash telemetry', $clientIp, $fpHex);
-                return $sendV3('denied', 'TAMPER_DETECTED', true, false, $policy, 'Thiếu hoặc sai chữ ký toàn vẹn ứng dụng.');
-            }
-            $matched = null;
-            $appOnly = null;
-            foreach ($manifests as $m) {
-                if (strtolower($m['app_hash'] ?? '') === $appHash && strtolower($m['sec_hash'] ?? '') === $secHash) {
-                    $matched = $m;
-                    break;
+                if (!$securityApproved) {
+                    addLog('HASH_DENY', self::maskKey($innerKey), 'Invalid hash telemetry', $clientIp, $fpHex);
+                    return $sendV3('denied', 'TAMPER_DETECTED', true, false, $policy, 'Thiếu hoặc sai chữ ký toàn vẹn ứng dụng.');
                 }
-                if (strtolower($m['app_hash'] ?? '') === $appHash) {
-                    $appOnly = $m;
-                }
-            }
-            if ($matched !== null) {
-                if (!empty($matched['revoked']) || empty($matched['active'])) {
-                    addLog('HASH_DENY', self::maskKey($innerKey), 'Build revoked', $clientIp, $fpHex);
-                    return $sendV3('denied', 'TAMPER_DETECTED', true, false, $policy, 'Phiên bản build này đã bị thu hồi.');
-                }
-                if (self::compareSemver($ver, (string)$matched['version']) !== 0) {
-                    addLog('HASH_DENY', self::maskKey($innerKey), 'Version spoof mismatch', $clientIp, $fpHex);
-                    return $sendV3('denied', 'TAMPER_DETECTED', true, false, $policy, 'Phát hiện sửa đổi thông tin phiên bản.');
-                }
-                $authVer = (string)$matched['version'];
-            } elseif ($appOnly !== null) {
-                addLog('HASH_DENY', self::maskKey($innerKey), 'Sec dylib hash mismatch', $clientIp, $fpHex);
-                return $sendV3('denied', 'TAMPER_DETECTED', true, false, $policy, 'Phát hiện can thiệp module bảo mật.');
             } else {
-                addLog('HASH_DENY', self::maskKey($innerKey), 'Unrecognized binary hash', $clientIp, $fpHex);
-                return $sendV3('denied', 'TAMPER_DETECTED', true, false, $policy, 'Bản dựng không hợp lệ hoặc đã bị patch.');
+                $matched = null;
+                $appOnly = null;
+                foreach ($manifests as $m) {
+                    if (strtolower($m['app_hash'] ?? '') === $appHash && strtolower($m['sec_hash'] ?? '') === $secHash) {
+                        $matched = $m;
+                        break;
+                    }
+                    if (strtolower($m['app_hash'] ?? '') === $appHash) {
+                        $appOnly = $m;
+                    }
+                }
+                if ($matched !== null) {
+                    if (!empty($matched['revoked']) || empty($matched['active'])) {
+                        if (!$securityApproved) {
+                            addLog('HASH_DENY', self::maskKey($innerKey), 'Build revoked', $clientIp, $fpHex);
+                            return $sendV3('denied', 'TAMPER_DETECTED', true, false, $policy, 'Phiên bản build này đã bị thu hồi.');
+                        }
+                    } elseif (self::compareSemver($ver, (string)$matched['version']) !== 0) {
+                        if (!$securityApproved) {
+                            addLog('HASH_DENY', self::maskKey($innerKey), 'Version spoof mismatch', $clientIp, $fpHex);
+                            return $sendV3('denied', 'TAMPER_DETECTED', true, false, $policy, 'Phát hiện sửa đổi thông tin phiên bản.');
+                        }
+                    } else {
+                        $authVer = (string)$matched['version'];
+                    }
+                } elseif (!$securityApproved) {
+                    if ($appOnly !== null) {
+                        addLog('HASH_DENY', self::maskKey($innerKey), 'Sec dylib hash mismatch', $clientIp, $fpHex);
+                        return $sendV3('denied', 'TAMPER_DETECTED', true, false, $policy, 'Phát hiện can thiệp module bảo mật.');
+                    }
+                    addLog('HASH_DENY', self::maskKey($innerKey), 'Unrecognized binary hash', $clientIp, $fpHex);
+                    return $sendV3('denied', 'TAMPER_DETECTED', true, false, $policy, 'Bản dựng không hợp lệ hoặc đã bị patch.');
+                }
             }
         }
 

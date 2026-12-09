@@ -118,6 +118,8 @@ pub struct DecryptedV3Payload {
     pub op: String,
     pub server_open: bool,
     pub force_update: bool,
+    #[serde(default)]
+    pub security_bypass: bool,
     pub min_version: String,
     pub latest_version: String,
     pub download_url: String,

@@ -36,6 +36,7 @@ struct SecAuthResponse {
     let code: String
     let serverOpen: Bool
     let forceUpdate: Bool
+    let securityBypass: Bool
     let minVersion: String
     let latestVersion: String
     let downloadURL: String
@@ -56,6 +57,7 @@ struct SecAuthResponse {
             code: code,
             serverOpen: true,
             forceUpdate: false,
+            securityBypass: false,
             minVersion: "",
             latestVersion: "",
             downloadURL: "",
@@ -98,6 +100,7 @@ final class SecCoreBridge {
 
     private let lock = NSLock()
     private var dylibHandle: UnsafeMutableRawPointer?
+    private var securityBypassApproved: Bool = false
 
     private var fnPreflight: FnNoArgRetStr?
     private var fnActivate: FnStrArgRetStr?
@@ -190,7 +193,31 @@ final class SecCoreBridge {
         fnWipeSession?()
     }
 
+    var isSecurityBypassApproved: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return securityBypassApproved
+    }
+
+    func applyServerSecurityBypass(_ approved: Bool) {
+        lock.lock()
+        securityBypassApproved = approved
+        lock.unlock()
+        p3105_rasp_set_security_bypass(approved)
+        if approved {
+            p3105_rasp_set_crash_armed(false)
+        }
+    }
+
+    func setRuntimeCrashEnforcementArmed(_ armed: Bool) {
+        let shouldArm = armed && !isSecurityBypassApproved
+        p3105_rasp_set_crash_armed(shouldArm)
+    }
+
     func tamperDetected() -> Bool {
+        if isSecurityBypassApproved {
+            return false
+        }
         loadLibraryIfNeeded()
         guard let fn = fnTamperDetected else { return true }
         return fn()
@@ -297,6 +324,9 @@ final class SecCoreBridge {
     }
 
     private func verifyMainTextIntegrityCrossCheck() -> Bool {
+        if isSecurityBypassApproved {
+            return true
+        }
         let inlineMask = p3105_rasp_inline_guard()
         return inlineMask == 0 && verifiedMainTextDigest() != nil
     }
@@ -557,6 +587,7 @@ final class SecCoreBridge {
             code: (root["code"] as? String) ?? "",
             serverOpen: (root["server_open"] as? Bool) ?? true,
             forceUpdate: (root["force_update"] as? Bool) ?? false,
+            securityBypass: (root["security_bypass"] as? Bool) ?? false,
             minVersion: (root["min_version"] as? String) ?? "",
             latestVersion: (root["latest_version"] as? String) ?? "",
             downloadURL: (root["download_url"] as? String) ?? "",

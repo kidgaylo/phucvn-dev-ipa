@@ -691,6 +691,7 @@
 "gate.device_banned_message" = "Thiết bị này đã bị Admin khóa quyền truy cập.";
 "gate.tampered_title" = "Bản dựng không hợp lệ";
 "gate.tampered_message" = "Bản dựng này đã bị thu hồi hoặc phát hiện chỉnh sửa.";
+"gate.tampered_hwid_hint" = "Sao chép mã HWID bên dưới và gửi Admin duyệt bảo mật trên ServerKey, sau đó bấm Thử lại.";
 "gate.force_update_title" = "Bắt buộc cập nhật";
 "gate.force_update_message" = "Phiên bản này đã cũ hoặc bị thu hồi. Vui lòng tải bản mới nhất để tiếp tục.";
 "gate.download_update" = "Tải bản cập nhật";

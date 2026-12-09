@@ -91,6 +91,7 @@ define('NONCES_FILE', DATA_DIR . '/api_nonces.json');
 define('RATE_LIMITS_FILE', DATA_DIR . '/rate_limits.json');
 define('LOGIN_LIMITS_FILE', DATA_DIR . '/login_limits.json');
 define('BANNED_DEVICES_FILE', DATA_DIR . '/banned_devices.json');
+define('APPROVED_DEVICES_FILE', DATA_DIR . '/approved_devices.json');
 define('MASTER_SESSION_FILE', DATA_DIR . '/master_session.json');
 define('CUSTOM_PRESETS_DIR', DATA_DIR . '/custom_presets');
 
@@ -1023,6 +1024,79 @@ function unbanDeviceHwid(string $hwid): bool {
         return false;
     }
     return withLockedJson(BANNED_DEVICES_FILE, [], function (&$list, &$dirty) use ($clean) {
+        $next = [];
+        $removed = false;
+        foreach ($list as $item) {
+            if (strcasecmp(trim((string)($item['hwid'] ?? '')), $clean) === 0) {
+                $removed = true;
+                continue;
+            }
+            $next[] = $item;
+        }
+        if ($removed) {
+            $list = $next;
+            $dirty = true;
+        }
+        return $removed;
+    });
+}
+
+function getApprovedDevices(): array {
+    return readJsonFile(APPROVED_DEVICES_FILE, []);
+}
+
+function findActiveApprovedDevice(string $hwid): ?array {
+    $needle = trim($hwid);
+    if ($needle === '') {
+        return null;
+    }
+    foreach (getApprovedDevices() as $d) {
+        if (!empty($d['active']) && strcasecmp(trim((string)($d['hwid'] ?? '')), $needle) === 0) {
+            return $d;
+        }
+    }
+    return null;
+}
+
+function approveDeviceHwid(string $hwid, string $note = '', string $approvedBy = 'admin'): bool {
+    $clean = trim($hwid);
+    if ($clean === '') {
+        return false;
+    }
+    return withLockedJson(APPROVED_DEVICES_FILE, [], function (&$list, &$dirty) use ($clean, $note, $approvedBy) {
+        $nowStr = date('Y-m-d H:i:s');
+        $updated = false;
+        foreach ($list as &$item) {
+            if (strcasecmp(trim((string)($item['hwid'] ?? '')), $clean) === 0) {
+                $item['active'] = true;
+                $item['note'] = trim($note);
+                $item['approved_by'] = $approvedBy;
+                $item['approved_at'] = $nowStr;
+                $updated = true;
+                break;
+            }
+        }
+        unset($item);
+        if (!$updated) {
+            $list[] = [
+                'hwid' => $clean,
+                'note' => trim($note),
+                'approved_by' => $approvedBy,
+                'approved_at' => $nowStr,
+                'active' => true,
+            ];
+        }
+        $dirty = true;
+        return true;
+    });
+}
+
+function revokeApprovedDeviceHwid(string $hwid): bool {
+    $clean = trim($hwid);
+    if ($clean === '') {
+        return false;
+    }
+    return withLockedJson(APPROVED_DEVICES_FILE, [], function (&$list, &$dirty) use ($clean) {
         $next = [];
         $removed = false;
         foreach ($list as $item) {

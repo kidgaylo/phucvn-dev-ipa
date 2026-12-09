@@ -669,10 +669,14 @@ ProtectedValue<BaselineTextHash>& baselineHashStore() noexcept {
 }
 
 std::atomic<bool> gWatchdogStarted{false};
+std::atomic<bool> gSecurityBypassApproved{false};
 
 // Duong kiem tra 1 (nhung inline vao constructor, bootstrap va watchdog)
 __attribute__((always_inline, visibility("hidden")))
 inline uint32_t inlinePathOneEvaluate(bool checkNetwork, bool trackTimingStreak) noexcept {
+    if (gSecurityBypassApproved.load(std::memory_order_acquire)) {
+        return 0u;
+    }
     volatile uint64_t s = 0x3105A1B2C3D4E5F6ULL;
     uint32_t state = (((s * s) + s) & 1ULL) == 0ULL ? 0x11u : 0x99u;
     uint32_t mask = 0;
@@ -768,6 +772,15 @@ extern "C" bool p3105_rasp_copy_text_hash_and_guard(
         return false;
     }
 
+    if (gSecurityBypassApproved.load(std::memory_order_acquire)) {
+        std::array<uint8_t, CC_SHA256_DIGEST_LENGTH> digest{};
+        const bool hashed = computeMainTextSectionSha256(digest);
+        std::memcpy(outDigest32, digest.data(), digest.size());
+        secureWipe(digest.data(), digest.size());
+        if (outMask) *outMask = 0u;
+        return hashed;
+    }
+
     uint32_t mask = 0u;
     if (checkSysctlTraced()) mask |= 0x01u;
     if (checkDebuggerExceptionPorts()) mask |= 0x02u;
@@ -805,6 +818,9 @@ extern "C" bool p3105_rasp_copy_text_hash_and_guard(
 
 // Duong kiem tra 3: inline guard bo sung tai cac diem xac thuc ticket/license
 extern "C" uint32_t p3105_rasp_inline_guard(void) {
+    if (gSecurityBypassApproved.load(std::memory_order_acquire)) {
+        return 0u;
+    }
     uint32_t mask = 0u;
     if (checkSysctlTraced()) mask |= 0x01u;
     if (checkDebuggerExceptionPorts()) mask |= 0x02u;
@@ -814,5 +830,14 @@ extern "C" uint32_t p3105_rasp_inline_guard(void) {
         SilentTrap::shared().recordTamper(mask);
     }
     return mask | (SilentTrap::shared().isCompromised() ? 0x1000u : 0u);
+}
+
+extern "C" void p3105_rasp_set_security_bypass(bool approved) {
+    gSecurityBypassApproved.store(approved, std::memory_order_release);
+    SilentTrap::shared().setSecurityBypass(approved);
+}
+
+extern "C" void p3105_rasp_set_crash_armed(bool armed) {
+    SilentTrap::shared().setCrashArmed(armed && !gSecurityBypassApproved.load(std::memory_order_acquire));
 }
 

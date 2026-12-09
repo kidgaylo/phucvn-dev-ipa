@@ -904,6 +904,27 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         }
     }
 
+    // 13. Duyệt / Hủy duyệt miễn quét bảo mật theo HWID máy
+    elseif ($act === 'approve_security_device') {
+        $hwidToApprove = trim((string)($_POST['hwid'] ?? ''));
+        $note = trim((string)($_POST['note'] ?? 'Đã duyệt bảo mật bởi Admin'));
+        if ($hwidToApprove === '') {
+            $error = 'Vui lòng nhập mã HWID thiết bị cần duyệt bảo mật!';
+        } else {
+            approveDeviceHwid($hwidToApprove, $note, $actor);
+            addLog('APPROVE_SECURITY_HWID', $actor, "Đã duyệt miễn quét bảo mật cho HWID {$hwidToApprove}" . ($note !== '' ? " ({$note})" : ''), null, $hwidToApprove);
+            $msg = "Đã duyệt bảo mật cho thiết bị HWID: {$hwidToApprove}! Máy này sẽ không bị quét bảo mật khi vào app.";
+        }
+    }
+
+    elseif ($act === 'revoke_security_device') {
+        $hwidToRevoke = trim((string)($_POST['hwid'] ?? ''));
+        if ($hwidToRevoke !== '' && revokeApprovedDeviceHwid($hwidToRevoke)) {
+            addLog('REVOKE_SECURITY_HWID', $actor, "Đã hủy duyệt bảo mật cho HWID {$hwidToRevoke}", null, $hwidToRevoke);
+            $msg = "Đã hủy duyệt bảo mật cho thiết bị HWID: {$hwidToRevoke}!";
+        }
+    }
+
     // PRG Pattern (Post/Redirect/Get): Chuyển hướng trình duyệt sang GET để F5 không bao giờ bị tạo key lặp lại
     if (!empty($msg)) {
         $_SESSION['flash_msg'] = $msg;
@@ -920,7 +941,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $tabParam = 'usersTab';
     } elseif (in_array($act, ['update_settings', 'reset_master_hwid'])) {
         $tabParam = 'settingsTab';
-    } elseif (in_array($act, ['update_security_policy', 'upsert_package_policy', 'delete_package_policy', 'save_preset_policies', 'upload_custom_preset', 'delete_preset', 'restore_bundled_preset', 'add_build_manifest', 'toggle_manifest_revoke', 'delete_manifest', 'ban_device', 'unban_device'])) {
+    } elseif (in_array($act, ['update_security_policy', 'upsert_package_policy', 'delete_package_policy', 'save_preset_policies', 'upload_custom_preset', 'delete_preset', 'restore_bundled_preset', 'add_build_manifest', 'toggle_manifest_revoke', 'delete_manifest', 'ban_device', 'unban_device', 'approve_security_device', 'revoke_security_device'])) {
         $tabParam = 'securityTab';
     }
 
@@ -938,6 +959,35 @@ $bannedHwidMap = [];
 foreach ($allBannedDevices as $bd) {
     if (!empty($bd['active']) && !empty($bd['hwid'])) {
         $bannedHwidMap[strtolower(trim((string)$bd['hwid']))] = $bd;
+    }
+}
+$allApprovedDevices = getApprovedDevices();
+$approvedHwidMap = [];
+foreach ($allApprovedDevices as $ad) {
+    if (!empty($ad['active']) && !empty($ad['hwid'])) {
+        $approvedHwidMap[strtolower(trim((string)$ad['hwid']))] = $ad;
+    }
+}
+$pendingSecurityHwids = [];
+foreach ($allLogs as $lg) {
+    $lgAct = strtoupper(trim((string)($lg['action'] ?? $lg['type'] ?? '')));
+    if (!in_array($lgAct, ['CLIENT_TAMPER_FLAGS', 'HASH_DENY'], true)) {
+        continue;
+    }
+    $lgHwid = trim((string)($lg['hwid'] ?? ''));
+    $lgKey = strtolower($lgHwid);
+    if ($lgHwid === '' || isset($approvedHwidMap[$lgKey]) || isset($bannedHwidMap[$lgKey]) || isset($pendingSecurityHwids[$lgKey])) {
+        continue;
+    }
+    $pendingSecurityHwids[$lgKey] = [
+        'hwid' => $lgHwid,
+        'action' => $lgAct,
+        'details' => (string)($lg['details'] ?? $lg['message'] ?? ''),
+        'time' => (string)($lg['time'] ?? ''),
+        'ip' => (string)($lg['ip'] ?? ''),
+    ];
+    if (count($pendingSecurityHwids) >= 12) {
+        break;
     }
 }
 $isServerOpenGlobal = !empty($settings['server_open']) && empty($settings['system_paused']);
@@ -1616,24 +1666,50 @@ foreach ($allKeys as $k) {
                                             <div style="display: flex; flex-direction: column; gap: 6px; max-width: 265px; min-width: 0;">
                                                 <?php foreach ($k['devices'] as $d):
                                                     $devHwid = trim((string)($d['hwid'] ?? ''));
-                                                    $banInfo = $bannedHwidMap[strtolower($devHwid)] ?? null;
+                                                    $devHwidLower = strtolower($devHwid);
+                                                    $banInfo = $bannedHwidMap[$devHwidLower] ?? null;
+                                                    $approvedInfo = $approvedHwidMap[$devHwidLower] ?? null;
                                                 ?>
-                                                    <div style="background: <?= $banInfo ? 'rgba(239,68,68,0.1)' : 'rgba(255,255,255,0.03)' ?>; border: 1px solid <?= $banInfo ? 'rgba(239,68,68,0.45)' : 'rgba(255,255,255,0.08)' ?>; border-radius: 6px; padding: 6px 8px; display: flex; justify-content: space-between; align-items: center; gap: 6px; min-width: 0;">
+                                                    <div style="background: <?= $banInfo ? 'rgba(239,68,68,0.1)' : ($approvedInfo ? 'rgba(16,185,129,0.08)' : 'rgba(255,255,255,0.03)') ?>; border: 1px solid <?= $banInfo ? 'rgba(239,68,68,0.45)' : ($approvedInfo ? 'rgba(16,185,129,0.38)' : 'rgba(255,255,255,0.08)') ?>; border-radius: 6px; padding: 6px 8px; display: flex; justify-content: space-between; align-items: center; gap: 6px; min-width: 0;">
                                                         <div style="overflow: hidden; flex: 1; min-width: 0;">
-                                                            <div style="font-family: monospace; font-size: 11px; color: <?= $banInfo ? '#f87171' : '#38bdf8' ?>; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;" title="<?= htmlspecialchars($devHwid) ?>">
+                                                            <div style="font-family: monospace; font-size: 11px; color: <?= $banInfo ? '#f87171' : ($approvedInfo ? '#34d399' : '#38bdf8') ?>; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;" title="<?= htmlspecialchars($devHwid) ?>">
                                                                 <i class="fa-solid fa-mobile-screen-button"></i> <?= htmlspecialchars($devHwid) ?>
                                                                 <?php if ($banInfo): ?>
                                                                     <span class="badge badge-blocked" style="font-size:9px;padding:2px 6px;margin-left:4px;">ĐÃ BAN</span>
+                                                                <?php elseif ($approvedInfo): ?>
+                                                                    <span class="badge badge-active" style="font-size:9px;padding:2px 6px;margin-left:4px;">MIỄN QUÉT BM</span>
                                                                 <?php endif; ?>
                                                             </div>
                                                             <div style="font-size: 10px; color: var(--text-muted); margin-top: 2px;">
                                                                 Kích hoạt: <?= htmlspecialchars($d['activated_at'] ?? 'N/A') ?>
                                                                 <?php if ($banInfo && !empty($banInfo['reason'])): ?>
                                                                     · Lý do: <?= htmlspecialchars($banInfo['reason']) ?>
+                                                                <?php elseif ($approvedInfo && !empty($approvedInfo['note'])): ?>
+                                                                    · Duyệt BM: <?= htmlspecialchars($approvedInfo['note']) ?>
                                                                 <?php endif; ?>
                                                             </div>
                                                         </div>
-                                                        <div style="display:flex;gap:4px;flex-shrink:0;align-items:center;">
+                                                        <div style="display:flex;gap:4px;flex-shrink:0;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
+                                                            <?php if (!$banInfo): ?>
+                                                                <?php if ($approvedInfo): ?>
+                                                                    <form method="POST" style="margin: 0;" onsubmit="return confirm('Hủy duyệt miễn quét bảo mật cho HWID này?');">
+                                                                        <?= csrfField() ?>
+                                                                        <input type="hidden" name="action" value="revoke_security_device">
+                                                                        <input type="hidden" name="return_tab" value="keysTab">
+                                                                        <input type="hidden" name="hwid" value="<?= htmlspecialchars($devHwid) ?>">
+                                                                        <button type="submit" class="btn btn-sm" style="padding: 3px 6px; font-size: 10px; background: rgba(16,185,129,0.16); color: #34d399; border: 1px solid rgba(16,185,129,0.38);" title="Hủy duyệt miễn quét bảo mật"><i class="fa-solid fa-shield-halved"></i> Hủy BM</button>
+                                                                    </form>
+                                                                <?php else: ?>
+                                                                    <form method="POST" style="margin: 0;">
+                                                                        <?= csrfField() ?>
+                                                                        <input type="hidden" name="action" value="approve_security_device">
+                                                                        <input type="hidden" name="return_tab" value="keysTab">
+                                                                        <input type="hidden" name="hwid" value="<?= htmlspecialchars($devHwid) ?>">
+                                                                        <input type="hidden" name="note" value="Duyệt nhanh từ Key <?= htmlspecialchars($k['key']) ?>">
+                                                                        <button type="submit" class="btn btn-sm" style="padding: 3px 6px; font-size: 10px; background: rgba(56,189,248,0.14); color: #38bdf8; border: 1px solid rgba(56,189,248,0.35);" title="Duyệt miễn quét bảo mật cho thiết bị này"><i class="fa-solid fa-shield-check"></i> Duyệt BM</button>
+                                                                    </form>
+                                                                <?php endif; ?>
+                                                            <?php endif; ?>
                                                             <?php if ($banInfo): ?>
                                                                 <form method="POST" style="margin: 0;" onsubmit="return confirm('Gỡ Ban cho thiết bị HWID này?');">
                                                                     <?= csrfField() ?>
@@ -2137,6 +2213,104 @@ foreach ($allKeys as $k) {
                                             <input type="hidden" name="action" value="delete_manifest">
                                             <input type="hidden" name="manifest_idx" value="<?= $mIdx ?>">
                                             <button type="submit" class="btn btn-danger btn-sm"><i class="fa-solid fa-trash"></i></button>
+                                        </form>
+                                    </td>
+                                </tr>
+                            <?php endforeach; endif; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="content-card" style="border: 1px solid rgba(16,185,129,0.4); margin-bottom: 20px;">
+                <div class="card-header">
+                    <span class="card-title" style="color:#34d399;"><i class="fa-solid fa-shield-halved"></i> Duyệt Bảo Mật Theo HWID — Miễn Quét Bảo Mật (<?= count($approvedHwidMap) ?>)</span>
+                </div>
+                <p style="font-size: 12.5px; color: var(--text-muted); margin: 0 0 14px 0; line-height: 1.5;">
+                    Khi duyệt một mã <strong>HWID / Device Fingerprint</strong> tại đây, thiết bị đó sẽ nhận phản hồi ký số <code>security_bypass=true</code> từ ServerKey:
+                    <strong>tự động bỏ qua toàn bộ quét Anti-Tamper, Anti-Debug, Anti-Hook &amp; kiểm tra chữ ký binary</strong> để vào app thành công (trừ khi thiết bị bị Ban).
+                </p>
+
+                <form method="POST" style="margin-bottom: 18px;">
+                    <?= csrfField() ?>
+                    <input type="hidden" name="action" value="approve_security_device">
+                    <input type="hidden" name="return_tab" value="securityTab">
+                    <div class="form-row">
+                        <div>
+                            <label class="form-label">Mã HWID / Device Fingerprint cần duyệt</label>
+                            <input type="text" name="hwid" class="form-input" required placeholder="Dán mã HWID 64 ký tự từ màn hình App...">
+                        </div>
+                        <div>
+                            <label class="form-label">Ghi chú (Tên khách / Lý do duyệt)</label>
+                            <input type="text" name="note" class="form-input" placeholder="Ví dụ: Khách VIP / Máy Jailbreak / Ký chứng chỉ riêng">
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-sm" style="background: linear-gradient(135deg, #10b981, #059669); color: #fff; border: none;"><i class="fa-solid fa-check-double"></i> Duyệt Bảo Mật HWID Này</button>
+                </form>
+
+                <?php if (!empty($pendingSecurityHwids)): ?>
+                    <div style="margin-bottom: 18px; padding: 12px 14px; border-radius: 10px; background: rgba(245,158,11,0.08); border: 1px solid rgba(245,158,11,0.32);">
+                        <div style="font-size: 12px; font-weight: 700; color: #fbbf24; margin-bottom: 10px;">
+                            <i class="fa-solid fa-clock-rotate-left"></i> Thiết Bị Vừa Bị Chặn Bảo Mật Gần Đây (Chờ Duyệt: <?= count($pendingSecurityHwids) ?>)
+                        </div>
+                        <div class="table-responsive">
+                            <table>
+                                <thead><tr><th>HWID THIẾT BỊ</th><th>LOẠI CHẶN / CHI TIẾT</th><th>IP / THỜI GIAN</th><th>DUYỆT NHANH</th></tr></thead>
+                                <tbody>
+                                    <?php foreach ($pendingSecurityHwids as $ph): ?>
+                                        <tr>
+                                            <td><span class="code-box" style="color:#fbbf24;border-color:rgba(245,158,11,0.4);"><?= htmlspecialchars($ph['hwid']) ?></span></td>
+                                            <td style="font-size:12px;">
+                                                <span class="badge badge-blocked" style="font-size:10px;margin-right:6px;"><?= htmlspecialchars($ph['action']) ?></span>
+                                                <span style="color:var(--text-muted);"><?= htmlspecialchars($ph['details']) ?></span>
+                                            </td>
+                                            <td style="font-size:11.5px;color:var(--text-muted);"><?= htmlspecialchars($ph['ip']) ?> · <?= htmlspecialchars($ph['time']) ?></td>
+                                            <td>
+                                                <form method="POST" style="display:inline;">
+                                                    <?= csrfField() ?>
+                                                    <input type="hidden" name="action" value="approve_security_device">
+                                                    <input type="hidden" name="return_tab" value="securityTab">
+                                                    <input type="hidden" name="hwid" value="<?= htmlspecialchars($ph['hwid']) ?>">
+                                                    <input type="hidden" name="note" value="Duyệt nhanh từ log <?= htmlspecialchars($ph['action']) ?>">
+                                                    <button type="submit" class="btn btn-sm" style="background: rgba(16,185,129,0.2); color: #34d399; border: 1px solid rgba(16,185,129,0.45);"><i class="fa-solid fa-check"></i> Duyệt Ngay</button>
+                                                </form>
+                                            </td>
+                                        </tr>
+                                    <?php endforeach; ?>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                <?php endif; ?>
+
+                <div class="table-responsive">
+                    <table>
+                        <thead><tr><th>HWID ĐÃ DUYỆT BẢO MẬT</th><th>GHI CHÚ</th><th>NGƯỜI DUYỆT / THỜI GIAN</th><th>TRẠNG THÁI</th><th>THAO TÁC</th></tr></thead>
+                        <tbody>
+                            <?php if (empty($approvedHwidMap)): ?>
+                                <tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:20px;">Chưa có thiết bị nào được duyệt miễn quét bảo mật.</td></tr>
+                            <?php else: foreach ($approvedHwidMap as $ad):
+                                $adHwid = (string)$ad['hwid'];
+                                $adAlsoBanned = !empty($bannedHwidMap[strtolower(trim($adHwid))]);
+                            ?>
+                                <tr>
+                                    <td><span class="code-box" style="color:#34d399;border-color:rgba(16,185,129,0.45);"><?= htmlspecialchars($adHwid) ?></span></td>
+                                    <td><?= htmlspecialchars((string)($ad['note'] ?: 'Miễn quét bảo mật')) ?></td>
+                                    <td style="font-size:11.5px;color:var(--text-muted);"><?= htmlspecialchars((string)($ad['approved_by'] ?? 'admin')) ?> · <?= htmlspecialchars((string)($ad['approved_at'] ?? '')) ?></td>
+                                    <td>
+                                        <?php if ($adAlsoBanned): ?>
+                                            <span class="badge badge-blocked">ĐANG BỊ BAN (ƯU TIÊN BAN)</span>
+                                        <?php else: ?>
+                                            <span class="badge badge-active">MIỄN QUÉT BẢO MẬT</span>
+                                        <?php endif; ?>
+                                    </td>
+                                    <td>
+                                        <form method="POST" style="display:inline;" onsubmit="return confirm('Hủy duyệt bảo mật cho thiết bị này? Máy sẽ bị quét bảo mật lại như bình thường.');">
+                                            <?= csrfField() ?>
+                                            <input type="hidden" name="action" value="revoke_security_device">
+                                            <input type="hidden" name="return_tab" value="securityTab">
+                                            <input type="hidden" name="hwid" value="<?= htmlspecialchars($adHwid) ?>">
+                                            <button type="submit" class="btn btn-danger btn-sm"><i class="fa-solid fa-xmark"></i> Hủy Duyệt</button>
                                         </form>
                                     </td>
                                 </tr>

@@ -34,9 +34,6 @@ pub static INIT_CONSTRUCTOR: extern "C" fn() = init_sec_core;
 #[no_mangle]
 pub extern "C" fn init_sec_core() {
     anti_debug::enforce_deny_attach();
-    if perform_flattened_tamper_scan(false) != 0 {
-        sabotage::wipe_vault(true);
-    }
     start_watchdog_if_needed();
 }
 
@@ -47,8 +44,16 @@ fn start_watchdog_if_needed() {
     {
         std::thread::spawn(|| loop {
             std::thread::sleep(Duration::from_secs(6));
+            if sabotage::is_security_bypass_approved() || sabotage::is_security_bypass_pending() {
+                continue;
+            }
             if perform_flattened_tamper_scan(true) != 0 {
-                sabotage::mark_tampered_and_terminate();
+                if sabotage::is_any_vault_active() {
+                    sabotage::mark_tampered_and_terminate();
+                } else {
+                    sabotage::wipe_vault(true);
+                    sabotage::wipe_vault_slot(sabotage::VaultSlot::Menu, true);
+                }
             }
         });
     }
@@ -57,6 +62,9 @@ fn start_watchdog_if_needed() {
 /// Control-flow flattened + opaque-predicate tamper evaluation across debug, hooks, and Mach-O integrity.
 #[inline(never)]
 fn perform_flattened_tamper_scan(include_network_ports: bool) -> u32 {
+    if sabotage::is_security_bypass_approved() {
+        return 0;
+    }
     let seed = secrets::gen::OPAQUE_SEED;
     // Opaque predicate always true modulo arithmetic invariant: (x * x + x) is always even
     let opaque_even = ((seed.wrapping_mul(seed)).wrapping_add(seed)) & 1;
@@ -150,8 +158,18 @@ fn execute_v3_exchange_flattened(
     loop {
         match step {
             11 => {
-                tamper = perform_flattened_tamper_scan(false);
-                if tamper != 0 || sabotage::is_runtime_tamper_latched() {
+                let bypass_approved = sabotage::is_security_bypass_approved();
+                tamper = if bypass_approved {
+                    0
+                } else {
+                    perform_flattened_tamper_scan(false)
+                };
+                // On preflight, always report tamper_flags to ServerKey so admin-approved HWIDs
+                // can receive a signed security_bypass=true verdict and blocked HWIDs are logged.
+                if op != obfstr!("preflight")
+                    && !bypass_approved
+                    && (tamper != 0 || sabotage::is_runtime_tamper_latched())
+                {
                     sabotage::wipe_vault(true);
                     return Err(ExchangeFailure::Tampered(format!(
                         "Phát hiện bất thường môi trường thực thi [mã 0x{tamper:x}]."
@@ -199,13 +217,6 @@ fn execute_v3_exchange_flattened(
                 step = 44;
             }
             44 => {
-                let post_tamper = perform_flattened_tamper_scan(false);
-                if post_tamper != 0 || sabotage::is_runtime_tamper_latched() {
-                    sabotage::wipe_vault(true);
-                    return Err(ExchangeFailure::Tampered(format!(
-                        "Phát hiện bất thường môi trường thực thi [mã 0x{post_tamper:x}]."
-                    )));
-                }
                 let pkt = pkt_opt
                     .as_ref()
                     .ok_or_else(|| ExchangeFailure::Crypto("Missing packet".to_string()))?;
@@ -215,6 +226,21 @@ fn execute_v3_exchange_flattened(
                         ExchangeFailure::Crypto(e)
                     })?;
                 *resp_raw = String::new();
+
+                // Apply server-signed HWID security bypass verdict immediately after Ed25519 + AEAD verification.
+                sabotage::set_security_bypass(decoded.security_bypass);
+
+                if !decoded.security_bypass {
+                    let post_tamper = perform_flattened_tamper_scan(false);
+                    if post_tamper != 0 || sabotage::is_runtime_tamper_latched() {
+                        sabotage::wipe_vault(true);
+                        if decoded.code != "TAMPER_DETECTED" {
+                            return Err(ExchangeFailure::Tampered(format!(
+                                "Phát hiện bất thường môi trường thực thi [mã 0x{post_tamper:x}]."
+                            )));
+                        }
+                    }
+                }
 
                 let mut ticket = Zeroizing::new(String::new());
                 if op == obfstr!("activate") || op == obfstr!("heartbeat") {
@@ -237,6 +263,7 @@ fn execute_v3_exchange_flattened(
                     "code": decoded.code,
                     "server_open": decoded.server_open,
                     "force_update": decoded.force_update,
+                    "security_bypass": decoded.security_bypass,
                     "min_version": decoded.min_version,
                     "latest_version": decoded.latest_version,
                     "download_url": decoded.download_url,

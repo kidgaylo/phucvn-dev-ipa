@@ -686,6 +686,7 @@
 "gate.device_banned_message" = "This device has been permanently blocked by the administrator.";
 "gate.tampered_title" = "Build Integrity Blocked";
 "gate.tampered_message" = "This build has been revoked, modified, or tampered with.";
+"gate.tampered_hwid_hint" = "Copy your HWID below and ask Admin to approve security on ServerKey, then tap Retry.";
 "gate.force_update_title" = "Update Required";
 "gate.force_update_message" = "Please install the latest version to continue.";
 "gate.download_update" = "Download Update";

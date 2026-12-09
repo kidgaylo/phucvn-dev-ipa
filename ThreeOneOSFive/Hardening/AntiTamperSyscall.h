@@ -21,6 +21,12 @@ bool p3105_rasp_copy_text_hash_and_guard(
 /// Secondary independent inline guard for license and verification call sites.
 uint32_t p3105_rasp_inline_guard(void);
 
+/// Applies server-signed HWID security approval verdict to C++ RASP and SilentTrap.
+void p3105_rasp_set_security_bypass(bool approved);
+
+/// Enables or pauses delayed fault collapse (armed only for unlocked non-approved sessions).
+void p3105_rasp_set_crash_armed(bool armed);
+
 #ifdef __cplusplus
 }
 #endif
