@@ -76,8 +76,13 @@ pub unsafe fn is_trampoline_hooked(fn_ptr: *const u8) -> bool {
     }
     #[cfg(target_arch = "aarch64")]
     {
-        let insn0 = core::ptr::read_unaligned(fn_ptr as *const u32);
-        let insn1 = core::ptr::read_unaligned(fn_ptr.add(4) as *const u32);
+        let raw_addr = (fn_ptr as usize) & 0x0000_FFFF_FFFF_FFFFusize;
+        if raw_addr < 0x1_0000_0000usize || (raw_addr & 3) != 0 {
+            return false;
+        }
+        let clean_ptr = raw_addr as *const u8;
+        let insn0 = core::ptr::read_unaligned(clean_ptr as *const u32);
+        let insn1 = core::ptr::read_unaligned(clean_ptr.add(4) as *const u32);
         // LDR X16, #... (0x58000010) / LDR X17, #... (0x58000011) followed by BR X16/X17.
         // Note: unconditional `B imm26` and `ADRP+ADD+BR` are legitimate dyld shared-cache stubs/tail calls on iOS ARM64/ARM64e.
         let is_ldr_scratch = (insn0 & 0xFF00_001E) == 0x5800_0010;

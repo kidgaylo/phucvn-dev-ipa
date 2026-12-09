@@ -8,15 +8,18 @@
 #import <CommonCrypto/CommonCrypto.h>
 #import <TargetConditionals.h>
 #import <arpa/inet.h>
+#import <dlfcn.h>
 #import <fcntl.h>
 #import <mach/arm/thread_status.h>
 #import <mach/mach.h>
 #import <mach-o/dyld.h>
-#import <mach-o/dyld_images.h>
 #import <mach-o/loader.h>
 #import <netinet/in.h>
 #import <sys/socket.h>
 #import <unistd.h>
+#if __has_include(<ptrauth.h>)
+#include <ptrauth.h>
+#endif
 
 #import "AntiTamperSyscall.h"
 #import "ObfuscatedString.hpp"
@@ -104,133 +107,19 @@ inline int64_t rawSyscall6(
 }
 
 // ---------------------------------------------------------------------------
-// 2. Mach-O Export Trie Symbol Resolver by FNV-1a Hash (no dlsym calls)
+// 2. Safe Pointer Authentication Strip Helper (iOS 16+ arm64 / arm64e)
 // ---------------------------------------------------------------------------
 __attribute__((always_inline, visibility("hidden")))
-constexpr uint64_t hashSymbol(const char* name) noexcept {
-    uint64_t h = 0xCBF29CE484222325ULL;
-    while (*name) {
-        h ^= static_cast<uint8_t>(*name++);
-        h *= 0x100000001B3ULL;
-    }
-    return h;
-}
-
-__attribute__((always_inline, visibility("hidden")))
-inline uint64_t readUleb128(const uint8_t*& p, const uint8_t* end) noexcept {
-    uint64_t result = 0;
-    unsigned shift = 0;
-    while (p < end && shift < 64) {
-        const uint8_t byte = *p++;
-        result |= static_cast<uint64_t>(byte & 0x7Fu) << shift;
-        if ((byte & 0x80u) == 0) break;
-        shift += 7;
-    }
-    return result;
-}
-
-__attribute__((noinline, visibility("hidden")))
-void* walkExportTrieForHash(
-    const uint8_t* start,
-    const uint8_t* cur,
-    const uint8_t* end,
-    uint64_t targetHash,
-    const struct mach_header_64* hdr,
-    std::array<char, 256>& nameBuf,
-    size_t depth
-) noexcept {
-    if (!cur || cur < start || cur >= end || depth >= nameBuf.size() - 1) return nullptr;
-
-    const uint64_t terminalSize = readUleb128(cur, end);
-    if (terminalSize > static_cast<uint64_t>(end - cur)) return nullptr;
-    const uint8_t* children = cur + terminalSize;
-
-    if (terminalSize != 0) {
-        nameBuf[depth] = '\0';
-        if (hashSymbol(nameBuf.data()) == targetHash) {
-            const uint8_t* info = cur;
-            const uint64_t flags = readUleb128(info, children);
-            if ((flags & EXPORT_SYMBOL_FLAGS_REEXPORT) == 0 &&
-                (flags & EXPORT_SYMBOL_FLAGS_STUB_AND_RESOLVER) == 0) {
-                const uint64_t offset = readUleb128(info, children);
-                return reinterpret_cast<void*>(
-                    reinterpret_cast<uintptr_t>(hdr) + static_cast<uintptr_t>(offset)
-                );
-            }
-        }
-    }
-
-    if (children >= end) return nullptr;
-    const uint8_t childCount = *children++;
-    const uint8_t* p = children;
-    for (uint8_t i = 0; i < childCount && p < end; ++i) {
-        size_t pos = depth;
-        while (p < end && *p != '\0') {
-            if (pos < nameBuf.size() - 1) {
-                nameBuf[pos++] = static_cast<char>(*p);
-            }
-            ++p;
-        }
-        if (p >= end) break;
-        ++p; // skip null terminator
-        const uint64_t childOffset = readUleb128(p, end);
-        if (childOffset > 0 && childOffset < static_cast<uint64_t>(end - start)) {
-            void* found = walkExportTrieForHash(
-                start, start + childOffset, end, targetHash, hdr, nameBuf, pos
-            );
-            if (found) return found;
-        }
-    }
-    return nullptr;
-}
-
-__attribute__((always_inline, visibility("hidden")))
-inline void* resolveSymbolInImageByHash(const struct mach_header_64* hdr, uint64_t symHash) noexcept {
-    if (!hdr || hdr->magic != MH_MAGIC_64) return nullptr;
-
-    uintptr_t textVmAddr = 0;
-    uintptr_t linkeditVmAddr = 0;
-    uintptr_t linkeditFileOff = 0;
-    uint32_t exportsOff = 0;
-    uint32_t exportsSize = 0;
-
-    const uint8_t* cmdPtr = reinterpret_cast<const uint8_t*>(hdr) + sizeof(struct mach_header_64);
-    for (uint32_t i = 0; i < hdr->ncmds; ++i) {
-        const auto* lc = reinterpret_cast<const struct load_command*>(cmdPtr);
-        if (lc->cmdsize < sizeof(struct load_command)) break;
-        if (lc->cmd == LC_SEGMENT_64) {
-            const auto* seg = reinterpret_cast<const struct segment_command_64*>(cmdPtr);
-            if (std::strcmp(seg->segname, SEG_TEXT) == 0) {
-                textVmAddr = static_cast<uintptr_t>(seg->vmaddr);
-            } else if (std::strcmp(seg->segname, SEG_LINKEDIT) == 0) {
-                linkeditVmAddr = static_cast<uintptr_t>(seg->vmaddr);
-                linkeditFileOff = static_cast<uintptr_t>(seg->fileoff);
-            }
-        } else if (lc->cmd == LC_DYLD_EXPORTS_TRIE) {
-            const auto* ldc = reinterpret_cast<const struct linkedit_data_command*>(cmdPtr);
-            exportsOff = ldc->dataoff;
-            exportsSize = ldc->datasize;
-        } else if (lc->cmd == LC_DYLD_INFO_ONLY || lc->cmd == LC_DYLD_INFO) {
-            const auto* dyldInfo = reinterpret_cast<const struct dyld_info_command*>(cmdPtr);
-            if (exportsOff == 0 && dyldInfo->export_size > 0) {
-                exportsOff = dyldInfo->export_off;
-                exportsSize = dyldInfo->export_size;
-            }
-        }
-        cmdPtr += lc->cmdsize;
-    }
-
-    if (exportsOff == 0 || exportsSize == 0 || linkeditVmAddr == 0 || textVmAddr == 0) {
+inline const void* stripCodePointer(const void* fnPtr) noexcept {
+    if (!fnPtr) return nullptr;
+#if defined(__aarch64__) && __has_feature(ptrauth_calls)
+    fnPtr = ptrauth_strip(fnPtr, ptrauth_key_asia);
+#endif
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(fnPtr) & 0x0000FFFFFFFFFFFFULL;
+    if (addr < 0x100000000ULL || (addr & 3u) != 0u) {
         return nullptr;
     }
-
-    const uintptr_t slide = reinterpret_cast<uintptr_t>(hdr) - textVmAddr;
-    const uintptr_t linkeditBase = slide + linkeditVmAddr - linkeditFileOff;
-    const uint8_t* start = reinterpret_cast<const uint8_t*>(linkeditBase + exportsOff);
-    const uint8_t* end = start + exportsSize;
-
-    std::array<char, 256> buf{};
-    return walkExportTrieForHash(start, start, end, symHash, hdr, buf, 0);
+    return reinterpret_cast<const void*>(addr);
 }
 
 // ---------------------------------------------------------------------------
@@ -420,17 +309,14 @@ inline bool isPacOrBtiPrologue(uint32_t insn) noexcept {
 __attribute__((always_inline, visibility("hidden")))
 inline bool isHookedArm64Prologue(const void* fnPtr) noexcept {
 #if defined(__aarch64__) && !TARGET_OS_SIMULATOR
-    if (!fnPtr) return false;
-    const uint32_t* insns = reinterpret_cast<const uint32_t*>(fnPtr);
+    const void* cleanPtr = stripCodePointer(fnPtr);
+    if (!cleanPtr) return false;
+    const uint32_t* insns = reinterpret_cast<const uint32_t*>(cleanPtr);
     const size_t start = isPacOrBtiPrologue(insns[0]) ? 1u : 0u;
 
-    // 1. Entry unconditional B imm26 ngay tai dau ham (sau PACIBSP neu co)
-    if ((insns[start] & 0xFC000000u) == 0x14000000u) {
-        return true;
-    }
-
-    // 2. Kiem tra 4 instruction dau tien [0..3]
-    for (size_t i = 0; i < 4u; ++i) {
+    // Only flag genuine inline hook trampolines (BRK or LDR X16/X17 + BR X16/X17).
+    // Unconditional B imm26 and ADRP+ADD+BR are legitimate Apple dyld shared-cache stubs on iOS 16+.
+    for (size_t i = start; i < 4u; ++i) {
         // BRK #imm
         if ((insns[i] & 0xFFE0001Fu) == 0xD4200000u) {
             return true;
@@ -443,23 +329,6 @@ inline bool isHookedArm64Prologue(const void* fnPtr) noexcept {
             const bool isBrX17 = (insns[i + 1u] == 0xD61F0220u);
             if ((isLdrX16 && isBrX16) || (isLdrX17 && isBrX17)) {
                 return true;
-            }
-        }
-        // ADRP Xd, #imm + ADD Xd, Xd, #imm12 + BR Xd (inline trampoline tren arm64/arm64e)
-        if (i + 2u < 4u) {
-            const uint32_t a = insns[i];
-            const uint32_t b = insns[i + 1u];
-            const uint32_t c = insns[i + 2u];
-            if ((a & 0x9F000000u) == 0x90000000u) {
-                const uint32_t xd = a & 0x1Fu;
-                const bool isAddSame = (b & 0xFF800000u) == 0x91000000u &&
-                                       ((b & 0x1Fu) == xd) &&
-                                       (((b >> 5) & 0x1Fu) == xd);
-                const bool isBrSame = (c & 0xFFFFFC1Fu) == 0xD61F0000u &&
-                                      (((c >> 5) & 0x1Fu) == xd);
-                if (isAddSame && isBrSame) {
-                    return true;
-                }
             }
         }
     }
@@ -488,7 +357,9 @@ inline bool computeMainTextSectionSha256(
                     cmdPtr + sizeof(struct segment_command_64)
                 );
                 for (uint32_t s = 0; s < seg->nsects; ++s) {
-                    if (std::strcmp(sects[s].sectname, SECT_TEXT) == 0 && sects[s].size > 0) {
+                    if (std::strcmp(sects[s].sectname, SECT_TEXT) == 0 &&
+                        sects[s].size > 0 &&
+                        sects[s].size < 64u * 1024u * 1024u) {
                         const uint8_t* codePtr = reinterpret_cast<const uint8_t*>(
                             static_cast<uintptr_t>(sects[s].addr) + static_cast<uintptr_t>(slide)
                         );
@@ -505,17 +376,8 @@ inline bool computeMainTextSectionSha256(
 
 __attribute__((always_inline, visibility("hidden")))
 inline bool checkBlacklistedDyldImages() noexcept {
-    task_dyld_info_data_t dyldInfo{};
-    mach_msg_type_number_t count = TASK_DYLD_INFO_COUNT;
-    if (task_info(mach_task_self(), TASK_DYLD_INFO, reinterpret_cast<task_info_t>(&dyldInfo), &count) != KERN_SUCCESS ||
-        dyldInfo.all_image_info_addr == 0) {
-        return false;
-    }
-
-    const auto* infos = reinterpret_cast<const struct dyld_all_image_infos*>(
-        static_cast<uintptr_t>(dyldInfo.all_image_info_addr)
-    );
-    if (!infos || !infos->infoArray || infos->infoArrayCount == 0 || infos->infoArrayCount >= 4096) {
+    const uint32_t imageCount = _dyld_image_count();
+    if (imageCount == 0 || imageCount >= 4096) {
         return false;
     }
 
@@ -534,9 +396,12 @@ inline bool checkBlacklistedDyldImages() noexcept {
         b6.c_str(), b7.c_str(), b8.c_str(), b9.c_str()
     };
 
-    for (uint32_t i = 0; i < infos->infoArrayCount; ++i) {
-        const char* path = infos->infoArray[i].imageFilePath;
+    for (uint32_t i = 0; i < imageCount; ++i) {
+        const char* path = _dyld_get_image_name(i);
         if (!path) continue;
+        if (std::strncmp(path, "/System/", 8) == 0 || std::strncmp(path, "/usr/lib/", 9) == 0) {
+            continue;
+        }
         for (const char* n : needles) {
             if (strcasestr(path, n) != nullptr) {
                 return true;
@@ -548,28 +413,15 @@ inline bool checkBlacklistedDyldImages() noexcept {
 
 __attribute__((always_inline, visibility("hidden")))
 inline bool checkSystemPrologues() noexcept {
-    // Quet truc tiep cac dylib thuc thi (tranh libSystem.B.dylib chi la re-export)
-    const auto libC      = OBF_STR("/libsystem_c.dylib");
-    const auto libKernel = OBF_STR("/libsystem_kernel.dylib");
-    const auto libDyld   = OBF_STR("/libdyld.dylib");
-
-    const uint32_t count = _dyld_image_count();
-    for (uint32_t i = 0; i < count; ++i) {
-        const char* imgName = _dyld_get_image_name(i);
-        if (!imgName) continue;
-
-        if (std::strstr(imgName, libC.c_str()) != nullptr) {
-            const auto* hdr = reinterpret_cast<const struct mach_header_64*>(_dyld_get_image_header(i));
-            void* pSysctl = resolveSymbolInImageByHash(hdr, hashSymbol("_sysctl"));
-            if (isHookedArm64Prologue(pSysctl)) return true;
-        } else if (std::strstr(imgName, libKernel.c_str()) != nullptr) {
-            const auto* hdr = reinterpret_cast<const struct mach_header_64*>(_dyld_get_image_header(i));
-            void* pRawSysctl = resolveSymbolInImageByHash(hdr, hashSymbol("___sysctl"));
-            if (isHookedArm64Prologue(pRawSysctl)) return true;
-        } else if (std::strstr(imgName, libDyld.c_str()) != nullptr) {
-            const auto* hdr = reinterpret_cast<const struct mach_header_64*>(_dyld_get_image_header(i));
-            void* pDlopen = resolveSymbolInImageByHash(hdr, hashSymbol("_dlopen"));
-            if (isHookedArm64Prologue(pDlopen)) return true;
+    // Use ABI-safe dlsym instead of raw split dyld shared-cache __LINKEDIT trie walking (which crashes on iOS 16).
+    const auto s1 = OBF_STR("sysctl");
+    const auto s2 = OBF_STR("dlopen");
+    const auto s3 = OBF_STR("dlsym");
+    const char* syms[] = { s1.c_str(), s2.c_str(), s3.c_str() };
+    for (const char* sym : syms) {
+        void* p = dlsym(RTLD_DEFAULT, sym);
+        if (isHookedArm64Prologue(p)) {
+            return true;
         }
     }
     return false;
@@ -739,14 +591,12 @@ inline uint32_t inlinePathOneEvaluate(bool checkNetwork, bool trackTimingStreak)
 __attribute__((constructor, used, visibility("hidden")))
 void p3105_early_constructor() noexcept {
     enforcePtraceDenyAttach();
-    (void)inlinePathOneEvaluate(false, false);
 }
 
 } // namespace
 
 extern "C" void p3105_rasp_bootstrap(void) {
     enforcePtraceDenyAttach();
-    (void)inlinePathOneEvaluate(false, false);
 
     bool expected = false;
     if (gWatchdogStarted.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
