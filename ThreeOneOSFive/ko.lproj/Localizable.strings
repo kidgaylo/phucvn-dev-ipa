@@ -560,7 +560,7 @@
 "home.device_accessibility" = "기기 및 버전 정보";
 "home.main_tools" = "주요 도구";
 "home.tools_count" = "04 도구";
-"home.tool_projects" = "내 프로젝트";
+"home.tool_projects" = "PHUCVN NEXUS";
 "home.tool_projects_detail" = "팩 생성 및 관리";
 "home.tool_files" = "파일 관리";
 "home.tool_files_detail" = "앱 데이터 탐색";
@@ -590,7 +590,7 @@
 "settings.build_label" = "빌드 번호: %@";
 
 "projects.eyebrow" = "내 라이브러리";
-"projects.title" = "내 프로젝트";
+"projects.title" = "PHUCVN NEXUS";
 "projects.subtitle" = "프로젝트 팩 생성, 가져오기 및 관리";
 "projects.all_categories" = "전체";
 "projects.other_section" = "기타 프로젝트";
@@ -718,3 +718,12 @@
 "menu.no_custom_files" = "추가한 .3105 메뉴 패키지가 아래에 표시됩니다.";
 "menu.toggle_active" = "켜짐 · 적용됨";
 "menu.toggle_inactive" = "꺼짐 · 켜서 적용";
+"home.open_mods_cta" = "모드 라이브러리 열기";
+"home.active_mods_pill" = "%lld개 켜짐";
+"projects.search_placeholder" = "모드 이름 검색...";
+"projects.active_only" = "켜짐";
+"projects.active_count_short" = "%lld개 켜짐";
+"projects.search_results" = "검색 결과";
+"projects.sync_server" = "ServerKey 동기화";
+"projects.empty_search_title" = "일치하는 모드가 없습니다";
+"projects.empty_search_message" = "다른 검색어를 입력하거나 켜짐 필터를 해제하세요.";

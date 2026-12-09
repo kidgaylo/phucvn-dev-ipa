@@ -69,9 +69,11 @@ struct PatchProjectsView: View {
                 return false
             }
             if !query.isEmpty {
-                let name = item.displayName(fallback: "")
+                let localizedName = item.displayName(fallback: "", language: language)
+                let rawName = item.displayName(fallback: "")
                 let file = item.packageURL.deletingPathExtension().lastPathComponent
-                return name.localizedCaseInsensitiveContains(query)
+                return localizedName.localizedCaseInsensitiveContains(query)
+                    || rawName.localizedCaseInsensitiveContains(query)
                     || file.localizedCaseInsensitiveContains(query)
             }
             return true
@@ -1140,8 +1142,10 @@ private enum PresetMaintenancePolicy {
             ?? SecCoreBridge.bundleIDHex(forPresetFileName: item.packageURL.lastPathComponent)
         let status = statuses[bid]
         let isMaint = (status?.status == "maintenance")
-        let msg = (status?.message.isEmpty == false)
-            ? status!.message
+        let rawMsg = status?.message.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let isDefaultVietnameseMaint = rawMsg.hasPrefix("File mod này đang được bảo trì")
+        let msg = (!rawMsg.isEmpty && (language == .vietnamese || !isDefaultVietnameseMaint))
+            ? rawMsg
             : language.text("menu.maintenance_blocked")
         return (isMaint, msg)
     }
@@ -1232,7 +1236,7 @@ private struct PatchProjectGridCard: View {
                         .overlay { Capsule().strokeBorder(AppTheme.gold.opacity(0.35), lineWidth: 0.7) }
                 }
 
-                Text(item.displayName(fallback: language.text("patch.locked_project")))
+                Text(item.displayName(fallback: language.text("patch.locked_project"), language: language))
                     .font(.system(size: 14, weight: .bold, design: .rounded))
                     .tracking(-0.15)
                     .foregroundStyle(.white)
@@ -1512,7 +1516,7 @@ private struct PatchProjectDetailView: View {
 
                 if item.category == .modskin, item.canInspectContents {
                     ModSkinPreviewSection(
-                        title: item.displayName(fallback: project.name),
+                        title: item.displayName(fallback: project.name, language: language),
                         project: project,
                         isApplied: isApplied
                     )
@@ -1678,7 +1682,7 @@ private struct PatchProjectDetailView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle(item?.displayName(fallback: language.text("patch.title")) ?? language.text("patch.title"))
+        .navigationTitle(item?.displayName(fallback: language.text("patch.title"), language: language) ?? language.text("patch.title"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {

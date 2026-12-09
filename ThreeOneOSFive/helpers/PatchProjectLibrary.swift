@@ -319,12 +319,18 @@ struct PatchLibraryItem: Identifiable {
     var category: PatchLibraryCategory? {
         BundledPatchCatalog.category(for: self)
     }
-    func displayName(fallback: String) -> String {
+    func displayName(fallback: String, language: AppLanguage? = nil) -> String {
+        let raw: String
         if let override = PatchProjectLibrary.serverOverride(for: self),
            !override.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return override.label
+            raw = override.label
+        } else {
+            raw = BundledPatchCatalog.entry(for: id)?.displayName ?? project?.name ?? fallback
         }
-        return BundledPatchCatalog.entry(for: id)?.displayName ?? project?.name ?? fallback
+        if let language {
+            return language.localizedModName(raw)
+        }
+        return AppLanguage.vietnamese.localizedModName(raw)
     }
     var displayAuthor: String? {
         if PatchProjectLibrary.serverOverride(for: self) != nil || BundledPatchCatalog.entry(for: id) != nil {

@@ -565,7 +565,7 @@
 "home.device_accessibility" = "Thông tin thiết bị và phiên bản";
 "home.main_tools" = "Công cụ chính";
 "home.tools_count" = "04 CÔNG CỤ";
-"home.tool_projects" = "Dự án của tôi";
+"home.tool_projects" = "PHUCVN NEXUS";
 "home.tool_projects_detail" = "Tạo và quản lý dự án";
 "home.tool_files" = "Quản lý tệp";
 "home.tool_files_detail" = "Duyệt dữ liệu ứng dụng";
@@ -595,7 +595,7 @@
 "settings.build_label" = "Mã bản dựng: %@";
 
 "projects.eyebrow" = "THƯ VIỆN CỦA TÔI";
-"projects.title" = "Dự án của tôi";
+"projects.title" = "PHUCVN NEXUS";
 "projects.subtitle" = "Tạo mới, nhập và quản lý gói dự án";
 "projects.all_categories" = "Tất cả";
 "projects.other_section" = "DỰ ÁN KHÁC";
