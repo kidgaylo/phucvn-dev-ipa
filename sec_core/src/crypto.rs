@@ -104,6 +104,8 @@ pub struct PresetStatusInfo {
     #[serde(default)]
     pub feature_category: Option<String>,
     #[serde(default)]
+    pub target_bundle_id: Option<String>,
+    #[serde(default)]
     pub sha256: Option<String>,
     #[serde(default)]
     pub size_bytes: Option<u64>,

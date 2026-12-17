@@ -25,6 +25,41 @@ function csrfField(): string {
     return '<input type="hidden" name="csrf_token" value="' . htmlspecialchars(getCsrfToken(), ENT_QUOTES, 'UTF-8') . '">';
 }
 
+function presetTargetBundleForGame(string $gCat): ?string {
+    return match ($gCat) {
+        'ffvn' => 'com.garena.ffvn',
+        'ffth' => 'com.dts.freefireth',
+        default => null,
+    };
+}
+
+function derivePresetVariantFileName(string $origName, string $targetGame): string {
+    $base = pathinfo($origName, PATHINFO_FILENAME);
+    $ext = pathinfo($origName, PATHINFO_EXTENSION);
+    $extSuffix = $ext !== '' ? '.' . $ext : '.3105';
+    if ($targetGame === 'ffth') {
+        $replaced = preg_replace('/ff[_\s-]*vn/i', 'FFTH', $base, -1, $cnt);
+        if ($cnt > 0 && is_string($replaced) && trim($replaced) !== '') {
+            return $replaced . $extSuffix;
+        }
+        if (preg_match('/(ff[_\s-]*thuong|ffth)/i', $base)) {
+            return $origName;
+        }
+        return $base . '_FFTH' . $extSuffix;
+    }
+    if ($targetGame === 'ffvn') {
+        $replaced = preg_replace('/(ff[_\s-]*thuong|ffth)/i', 'FFVN', $base, -1, $cnt);
+        if ($cnt > 0 && is_string($replaced) && trim($replaced) !== '') {
+            return $replaced . $extSuffix;
+        }
+        if (preg_match('/ff[_\s-]*vn/i', $base)) {
+            return $origName;
+        }
+        return $base . '_FFVN' . $extSuffix;
+    }
+    return $origName;
+}
+
 function checkAdminLoginRateLimit(string $ip, bool $recordFailure = false): bool {
     return withLockedJson(LOGIN_LIMITS_FILE, [], function (&$map, &$dirty) use ($ip, $recordFailure) {
         $now = time();
@@ -650,8 +685,12 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
     // 10b. Quản lý Upload, Chỉnh Sửa Danh Mục, Trạng Thái & Xóa File Mod (.3105)
     elseif ($act === 'upload_custom_preset') {
         $label = trim((string)($_POST['custom_label'] ?? ''));
-        $gCat = in_array(($_POST['custom_game_category'] ?? ''), ['ffvn', 'ffth', 'ffmax'], true)
-            ? (string)$_POST['custom_game_category']
+        $uploadMode = trim((string)($_POST['upload_mode'] ?? 'single'));
+        $rawGameCat = trim((string)($_POST['custom_game_category'] ?? 'ffvn'));
+        $isDualFfvnFfth = ($uploadMode === 'dual_ffvn_ffth' || $rawGameCat === 'ffvn_ffth');
+        $rewriteBundle = $isDualFfvnFfth || !empty($_POST['rewrite_bundle_path']);
+        $gCat = in_array($rawGameCat, ['ffvn', 'ffth', 'ffmax'], true)
+            ? $rawGameCat
             : 'ffvn';
         $fCat = in_array(($_POST['custom_feature_category'] ?? ''), ['aim', 'esp', 'modskin'], true)
             ? (string)$_POST['custom_feature_category']
@@ -682,32 +721,136 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                         @mkdir(CUSTOM_PRESETS_DIR, 0750, true);
                     }
                     $sha = strtolower((string)hash_file('sha256', $tmpPath));
-                    $cidHex = bin2hex(substr(hash('sha256', 'CUSTOM|' . $origName . '|' . $sha . '|' . microtime(true) . bin2hex(random_bytes(8)), true), 0, 16));
-                    $storedName = $cidHex . '.3105';
-                    $destPath = CUSTOM_PRESETS_DIR . '/' . $storedName;
-                    if (!@move_uploaded_file($tmpPath, $destPath)) {
-                        $error = 'Không thể lưu file vào thư mục ' . CUSTOM_PRESETS_DIR . ' (kiểm tra quyền ghi).';
+                    $finalLabel = $label !== '' ? $label : pathinfo($origName, PATHINFO_FILENAME);
+
+                    if ($isDualFfvnFfth) {
+                        $cidVn = bin2hex(substr(hash('sha256', 'CUSTOM|ffvn|' . $origName . '|' . $sha . '|' . microtime(true) . bin2hex(random_bytes(8)), true), 0, 16));
+                        $cidTh = bin2hex(substr(hash('sha256', 'CUSTOM|ffth|' . $origName . '|' . $sha . '|' . microtime(true) . bin2hex(random_bytes(8)), true), 0, 16));
+                        $storedVn = $cidVn . '.3105';
+                        $storedTh = $cidTh . '.3105';
+                        $destVn = CUSTOM_PRESETS_DIR . '/' . $storedVn;
+                        $destTh = CUSTOM_PRESETS_DIR . '/' . $storedTh;
+                        if (!@move_uploaded_file($tmpPath, $destVn)) {
+                            $error = 'Không thể lưu file vào thư mục ' . CUSTOM_PRESETS_DIR . ' (kiểm tra quyền ghi).';
+                        } elseif (!@copy($destVn, $destTh)) {
+                            @unlink($destVn);
+                            $error = 'Không thể nhân bản file cho FFTH trong ' . CUSTOM_PRESETS_DIR . '.';
+                        } else {
+                            @chmod($destVn, 0640);
+                            @chmod($destTh, 0640);
+                            $diskSize = filesize($destVn) ?: $sizeBytes;
+                            $nowStr = date('Y-m-d H:i:s');
+                            $settings['custom_presets'][$cidVn] = [
+                                'id' => $cidVn,
+                                'file_name' => derivePresetVariantFileName($origName, 'ffvn'),
+                                'stored_name' => $storedVn,
+                                'label' => $finalLabel,
+                                'game_category' => 'ffvn',
+                                'feature_category' => $fCat,
+                                'target_bundle_id' => 'com.garena.ffvn',
+                                'status' => $st,
+                                'message' => $pMsg,
+                                'sha256' => $sha,
+                                'size_bytes' => $diskSize,
+                                'uploaded_at' => $nowStr,
+                                'uploaded_by' => $actor,
+                            ];
+                            $settings['custom_presets'][$cidTh] = [
+                                'id' => $cidTh,
+                                'file_name' => derivePresetVariantFileName($origName, 'ffth'),
+                                'stored_name' => $storedTh,
+                                'label' => $finalLabel,
+                                'game_category' => 'ffth',
+                                'feature_category' => $fCat,
+                                'target_bundle_id' => 'com.dts.freefireth',
+                                'status' => $st,
+                                'message' => $pMsg,
+                                'sha256' => $sha,
+                                'size_bytes' => $diskSize,
+                                'uploaded_at' => $nowStr,
+                                'uploaded_by' => $actor,
+                            ];
+                            saveSettings($settings);
+                            addLog('PRESET_UPLOAD_DUAL', $actor, "Upload dual FFVN+FFTH {$origName} ({$fCat}) ids={$cidVn},{$cidTh}");
+                            $msg = "Đã thêm 1 file \"{$finalLabel}\" cho CẢ 2 FF: FFVN (com.garena.ffvn) & FFTH (com.dts.freefireth) vào mục " . strtoupper($fCat) . '. App iOS sẽ tự đổi đường dẫn đầu và tải về cả 2 mục!';
+                        }
                     } else {
-                        @chmod($destPath, 0640);
-                        $finalLabel = $label !== '' ? $label : pathinfo($origName, PATHINFO_FILENAME);
-                        $settings['custom_presets'][$cidHex] = [
-                            'id' => $cidHex,
-                            'file_name' => $origName,
-                            'stored_name' => $storedName,
-                            'label' => $finalLabel,
-                            'game_category' => $gCat,
-                            'feature_category' => $fCat,
-                            'status' => $st,
-                            'message' => $pMsg,
-                            'sha256' => $sha,
-                            'size_bytes' => filesize($destPath) ?: $sizeBytes,
-                            'uploaded_at' => date('Y-m-d H:i:s'),
-                            'uploaded_by' => $actor,
-                        ];
-                        saveSettings($settings);
-                        addLog('PRESET_UPLOAD', $actor, "Upload {$origName} ({$gCat}/{$fCat}) id={$cidHex}");
-                        $msg = "Đã thêm file mod \"{$finalLabel}\" vào danh mục " . strtoupper($gCat) . ' • ' . strtoupper($fCat) . '. App iOS sẽ tự động đồng bộ!';
+                        $cidHex = bin2hex(substr(hash('sha256', 'CUSTOM|' . $origName . '|' . $sha . '|' . microtime(true) . bin2hex(random_bytes(8)), true), 0, 16));
+                        $storedName = $cidHex . '.3105';
+                        $destPath = CUSTOM_PRESETS_DIR . '/' . $storedName;
+                        if (!@move_uploaded_file($tmpPath, $destPath)) {
+                            $error = 'Không thể lưu file vào thư mục ' . CUSTOM_PRESETS_DIR . ' (kiểm tra quyền ghi).';
+                        } else {
+                            @chmod($destPath, 0640);
+                            $targetBundle = $rewriteBundle ? presetTargetBundleForGame($gCat) : null;
+                            $settings['custom_presets'][$cidHex] = [
+                                'id' => $cidHex,
+                                'file_name' => $origName,
+                                'stored_name' => $storedName,
+                                'label' => $finalLabel,
+                                'game_category' => $gCat,
+                                'feature_category' => $fCat,
+                                'target_bundle_id' => $targetBundle,
+                                'status' => $st,
+                                'message' => $pMsg,
+                                'sha256' => $sha,
+                                'size_bytes' => filesize($destPath) ?: $sizeBytes,
+                                'uploaded_at' => date('Y-m-d H:i:s'),
+                                'uploaded_by' => $actor,
+                            ];
+                            saveSettings($settings);
+                            addLog('PRESET_UPLOAD', $actor, "Upload {$origName} ({$gCat}/{$fCat}) id={$cidHex}" . ($targetBundle ? " bundle={$targetBundle}" : ''));
+                            $msg = "Đã thêm file mod \"{$finalLabel}\" vào danh mục " . strtoupper($gCat) . ' • ' . strtoupper($fCat)
+                                . ($targetBundle ? " (Tự đổi đường dẫn đầu → {$targetBundle})" : '')
+                                . '. App iOS sẽ tự động đồng bộ!';
+                        }
                     }
+                }
+            }
+        }
+    }
+
+    elseif ($act === 'clone_custom_preset') {
+        $srcCid = strtolower(trim((string)($_POST['preset_key'] ?? '')));
+        $targetGame = in_array(($_POST['target_game'] ?? ''), ['ffvn', 'ffth'], true)
+            ? (string)$_POST['target_game']
+            : '';
+        if ($srcCid === '' || $targetGame === '' || !isset($settings['custom_presets'][$srcCid])) {
+            $error = 'Không tìm thấy file mod nguồn để nhân bản sang FF khác.';
+        } else {
+            $srcRec = $settings['custom_presets'][$srcCid];
+            $srcStored = basename((string)($srcRec['stored_name'] ?? ''));
+            $srcPath = CUSTOM_PRESETS_DIR . '/' . $srcStored;
+            if ($srcStored === '' || !is_file($srcPath)) {
+                $error = 'Thiếu file .3105 gốc trên ổ đĩa để nhân bản.';
+            } else {
+                $newCid = bin2hex(substr(hash('sha256', 'CLONE|' . $targetGame . '|' . $srcCid . '|' . microtime(true) . bin2hex(random_bytes(8)), true), 0, 16));
+                $newStored = $newCid . '.3105';
+                $newDest = CUSTOM_PRESETS_DIR . '/' . $newStored;
+                if (!@copy($srcPath, $newDest)) {
+                    $error = 'Không thể sao chép file .3105 sang danh mục mới.';
+                } else {
+                    @chmod($newDest, 0640);
+                    $targetBundle = presetTargetBundleForGame($targetGame);
+                    $newFileName = derivePresetVariantFileName((string)($srcRec['file_name'] ?? 'preset.3105'), $targetGame);
+                    $settings['custom_presets'][$newCid] = [
+                        'id' => $newCid,
+                        'file_name' => $newFileName,
+                        'stored_name' => $newStored,
+                        'label' => (string)($srcRec['label'] ?? pathinfo($newFileName, PATHINFO_FILENAME)),
+                        'game_category' => $targetGame,
+                        'feature_category' => (string)($srcRec['feature_category'] ?? 'aim'),
+                        'target_bundle_id' => $targetBundle,
+                        'status' => (string)($srcRec['status'] ?? 'stable'),
+                        'message' => (string)($srcRec['message'] ?? ''),
+                        'sha256' => (string)($srcRec['sha256'] ?? ''),
+                        'size_bytes' => filesize($newDest) ?: intval($srcRec['size_bytes'] ?? 0),
+                        'uploaded_at' => date('Y-m-d H:i:s'),
+                        'uploaded_by' => $actor,
+                    ];
+                    saveSettings($settings);
+                    addLog('PRESET_CLONE', $actor, "Clone {$srcCid} -> {$newCid} ({$targetGame} / {$targetBundle})");
+                    $msg = 'Đã nhân bản "' . ($srcRec['label'] ?? $newFileName) . '" sang ' . strtoupper($targetGame) . " (tự đổi đường dẫn đầu → {$targetBundle})!";
                 }
             }
         }
@@ -719,10 +862,19 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         if ($src === 'remote' && $key !== '' && isset($settings['custom_presets'][$key])) {
             $rec = $settings['custom_presets'][$key];
             $stored = basename((string)($rec['stored_name'] ?? ''));
-            if ($stored !== '' && is_file(CUSTOM_PRESETS_DIR . '/' . $stored)) {
+            unset($settings['custom_presets'][$key]);
+            $stillUsed = false;
+            if ($stored !== '') {
+                foreach ($settings['custom_presets'] as $other) {
+                    if (is_array($other) && basename((string)($other['stored_name'] ?? '')) === $stored) {
+                        $stillUsed = true;
+                        break;
+                    }
+                }
+            }
+            if (!$stillUsed && $stored !== '' && is_file(CUSTOM_PRESETS_DIR . '/' . $stored)) {
                 @unlink(CUSTOM_PRESETS_DIR . '/' . $stored);
             }
-            unset($settings['custom_presets'][$key]);
             saveSettings($settings);
             addLog('PRESET_DELETE_REMOTE', $actor, 'Xóa file upload ' . ($rec['file_name'] ?? $key));
             $msg = 'Đã xóa file "' . ($rec['label'] ?? $key) . '". App iOS sẽ tự gỡ file này!';
@@ -804,7 +956,12 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                     $maintCount++;
                 }
                 if (in_array(($gamesIn[$formKey] ?? ''), ['ffvn', 'ffth', 'ffmax'], true)) {
-                    $cp['game_category'] = (string)$gamesIn[$formKey];
+                    $newGame = (string)$gamesIn[$formKey];
+                    $oldGame = (string)($cp['game_category'] ?? '');
+                    $cp['game_category'] = $newGame;
+                    if ($newGame !== $oldGame && !empty($cp['target_bundle_id'])) {
+                        $cp['target_bundle_id'] = presetTargetBundleForGame($newGame);
+                    }
                 }
                 if (in_array(($featuresIn[$formKey] ?? ''), ['aim', 'esp', 'modskin'], true)) {
                     $cp['feature_category'] = (string)$featuresIn[$formKey];
@@ -941,7 +1098,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $tabParam = 'usersTab';
     } elseif (in_array($act, ['update_settings', 'reset_master_hwid'])) {
         $tabParam = 'settingsTab';
-    } elseif (in_array($act, ['update_security_policy', 'upsert_package_policy', 'delete_package_policy', 'save_preset_policies', 'upload_custom_preset', 'delete_preset', 'restore_bundled_preset', 'add_build_manifest', 'toggle_manifest_revoke', 'delete_manifest', 'ban_device', 'unban_device', 'approve_security_device', 'revoke_security_device'])) {
+    } elseif (in_array($act, ['update_security_policy', 'upsert_package_policy', 'delete_package_policy', 'save_preset_policies', 'upload_custom_preset', 'clone_custom_preset', 'delete_preset', 'restore_bundled_preset', 'add_build_manifest', 'toggle_manifest_revoke', 'delete_manifest', 'ban_device', 'unban_device', 'approve_security_device', 'revoke_security_device'])) {
         $tabParam = 'securityTab';
     }
 
@@ -1956,9 +2113,10 @@ foreach ($allKeys as $k) {
                         <div>
                             <label class="form-label">Phiên Bản Game *</label>
                             <select name="custom_game_category" class="form-input">
-                                <option value="ffvn">FFVN (Free Fire VN)</option>
-                                <option value="ffth">FFTH (Free Fire Thường)</option>
-                                <option value="ffmax">FFMAX (Free Fire MAX)</option>
+                                <option value="ffvn">FFVN (com.garena.ffvn)</option>
+                                <option value="ffth">FFTH (com.dts.freefireth)</option>
+                                <option value="ffvn_ffth">Cả 2 FF: FFVN + FFTH (Tự đổi đường dẫn đầu)</option>
+                                <option value="ffmax">FFMAX (com.dts.freefiremax)</option>
                             </select>
                         </div>
                         <div>
@@ -1983,8 +2141,15 @@ foreach ($allKeys as $k) {
                             <input type="text" name="custom_message" class="form-input" placeholder="VD: Đang cập nhật sau bản vá mới...">
                         </div>
                     </div>
-                    <div style="margin-top:12px;">
-                        <button type="submit" class="btn btn-primary btn-sm"><i class="fa-solid fa-upload"></i> Thêm File Vào ServerKey</button>
+                    <div style="margin-top:10px;padding:9px 12px;border-radius:8px;background:rgba(6,182,212,0.08);border:1px solid rgba(6,182,212,0.28);display:flex;align-items:center;gap:10px;">
+                        <input type="checkbox" id="rewriteBundlePathCb" name="rewrite_bundle_path" value="1" checked style="width:16px;height:16px;accent-color:#06b6d4;cursor:pointer;">
+                        <label for="rewriteBundlePathCb" style="font-size:12.5px;color:#cffafe;cursor:pointer;margin:0;">
+                            Tự động đổi đường dẫn đầu gói (<code>com.garena.ffvn</code> ⇄ <code>com.dts.freefireth</code>) đúng theo phiên bản Game đã chọn
+                        </label>
+                    </div>
+                    <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+                        <button type="submit" name="upload_mode" value="single" class="btn btn-primary btn-sm"><i class="fa-solid fa-upload"></i> Thêm File Vào ServerKey</button>
+                        <button type="submit" name="upload_mode" value="dual_ffvn_ffth" class="btn btn-sm" style="background:linear-gradient(135deg,#06b6d4,#a855f7);color:#fff;border:none;font-weight:700;"><i class="fa-solid fa-clone"></i> 1 File Up 2 FF (FFVN + FFTH • Tự Đổi Đường Dẫn Đầu)</button>
                     </div>
                 </form>
 
@@ -2089,9 +2254,12 @@ foreach ($allKeys as $k) {
                                         ?>
                                             <tr class="preset-row" data-feat="<?= htmlspecialchars($pFeat) ?>">
                                                 <td style="min-width:210px;">
-                                                    <div style="display:flex;gap:6px;align-items:center;margin-bottom:5px;">
+                                                    <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:5px;">
                                                         <?php if ($pSrc === 'remote'): ?>
                                                             <span class="badge badge-active" style="font-size:10px;background:rgba(16,185,129,0.2);color:#34d399;border-color:rgba(16,185,129,0.4);">SERVER UPLOAD</span>
+                                                            <?php $pTargetBundle = trim((string)($pItem['target_bundle_id'] ?? '')); if ($pTargetBundle !== ''): ?>
+                                                                <span class="badge" style="font-size:10px;background:rgba(6,182,212,0.18);color:#67e8f9;border-color:rgba(6,182,212,0.35);">→ <?= htmlspecialchars($pTargetBundle) ?></span>
+                                                            <?php endif; ?>
                                                         <?php else: ?>
                                                             <span class="badge" style="font-size:10px;background:rgba(148,163,184,0.16);color:#cbd5e1;">TRONG APP</span>
                                                         <?php endif; ?>
@@ -2127,10 +2295,23 @@ foreach ($allKeys as $k) {
                                                     <input type="text" name="preset_message[<?= htmlspecialchars($formKey) ?>]" class="form-input" value="<?= htmlspecialchars($rawMsg) ?>" placeholder="VD: Đang bảo trì cập nhật...">
                                                 </td>
                                                 <td>
-                                                    <button type="button" class="btn btn-danger btn-sm"
-                                                        onclick="submitDeletePreset('<?= htmlspecialchars($pSrc, ENT_QUOTES) ?>', '<?= htmlspecialchars($delKey, ENT_QUOTES) ?>', '<?= htmlspecialchars($pLabel, ENT_QUOTES) ?>')">
-                                                        <i class="fa-solid fa-trash"></i> Xóa
-                                                    </button>
+                                                    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                                                        <?php if ($pSrc === 'remote' && in_array($pGame, ['ffvn', 'ffth'], true)):
+                                                            $cloneTarget = ($pGame === 'ffvn') ? 'ffth' : 'ffvn';
+                                                            $cloneLabelBtn = ($pGame === 'ffvn') ? 'Sang FFTH' : 'Sang FFVN';
+                                                        ?>
+                                                            <button type="button" class="btn btn-sm"
+                                                                style="background:rgba(6,182,212,0.18);color:#67e8f9;border:1px solid rgba(6,182,212,0.38);"
+                                                                title="Nhân bản file này sang <?= strtoupper($cloneTarget) ?> và tự đổi đường dẫn đầu"
+                                                                onclick="submitClonePreset('<?= htmlspecialchars($delKey, ENT_QUOTES) ?>', '<?= $cloneTarget ?>', '<?= htmlspecialchars($pLabel, ENT_QUOTES) ?>')">
+                                                                <i class="fa-solid fa-clone"></i> <?= $cloneLabelBtn ?>
+                                                            </button>
+                                                        <?php endif; ?>
+                                                        <button type="button" class="btn btn-danger btn-sm"
+                                                            onclick="submitDeletePreset('<?= htmlspecialchars($pSrc, ENT_QUOTES) ?>', '<?= htmlspecialchars($delKey, ENT_QUOTES) ?>', '<?= htmlspecialchars($pLabel, ENT_QUOTES) ?>')">
+                                                            <i class="fa-solid fa-trash"></i> Xóa
+                                                        </button>
+                                                    </div>
                                                 </td>
                                             </tr>
                                         <?php endforeach; endif; ?>
@@ -2149,6 +2330,13 @@ foreach ($allKeys as $k) {
                     <input type="hidden" name="action" value="delete_preset">
                     <input type="hidden" name="preset_source" id="delPresetSource" value="">
                     <input type="hidden" name="preset_key" id="delPresetKey" value="">
+                </form>
+
+                <form method="POST" id="clonePresetForm" style="display:none;">
+                    <?= csrfField() ?>
+                    <input type="hidden" name="action" value="clone_custom_preset">
+                    <input type="hidden" name="preset_key" id="clonePresetKey" value="">
+                    <input type="hidden" name="target_game" id="cloneTargetGame" value="">
                 </form>
 
                 <?php if (!empty($deletedBundledList)): ?>
@@ -2859,6 +3047,15 @@ foreach ($allKeys as $k) {
             document.getElementById('delPresetSource').value = src;
             document.getElementById('delPresetKey').value = key;
             document.getElementById('deletePresetForm').submit();
+        }
+
+        function submitClonePreset(key, targetGame, label) {
+            var targetBundle = targetGame === 'ffth' ? 'com.dts.freefireth' : 'com.garena.ffvn';
+            var warn = 'Nhân bản "' + label + '" sang ' + targetGame.toUpperCase() + ' (tự đổi đường dẫn đầu → ' + targetBundle + ')?';
+            if (!confirm(warn)) return;
+            document.getElementById('clonePresetKey').value = key;
+            document.getElementById('cloneTargetGame').value = targetGame;
+            document.getElementById('clonePresetForm').submit();
         }
 
         function filterPresetFeature(feat, btn) {

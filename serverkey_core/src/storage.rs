@@ -162,6 +162,8 @@ pub struct CustomPresetRecord {
     #[serde(default)]
     pub feature_category: String,
     #[serde(default)]
+    pub target_bundle_id: Option<String>,
+    #[serde(default)]
     pub status: String,
     #[serde(default)]
     pub message: String,

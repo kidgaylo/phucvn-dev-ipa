@@ -334,6 +334,7 @@ final class CoreEngine {
                 'deleted' => false,
                 'game_category' => $gCat,
                 'feature_category' => $fCat,
+                'target_bundle_id' => !empty($cp['target_bundle_id']) ? trim((string)$cp['target_bundle_id']) : null,
                 'sha256' => $sha,
                 'size_bytes' => max(0, intval($cp['size_bytes'] ?? 0)),
             ];

@@ -25,6 +25,7 @@ struct SecPresetStatus: Equatable {
     let deleted: Bool
     let gameCategory: String?
     let featureCategory: String?
+    let targetBundleID: String?
     let sha256: String?
     let sizeBytes: Int64?
     let downloadPath: String?
@@ -574,6 +575,7 @@ final class SecCoreBridge {
                     deleted: (p["deleted"] as? Bool) ?? false,
                     gameCategory: p["game_category"] as? String,
                     featureCategory: p["feature_category"] as? String,
+                    targetBundleID: p["target_bundle_id"] as? String,
                     sha256: p["sha256"] as? String,
                     sizeBytes: (p["size_bytes"] as? NSNumber)?.int64Value,
                     downloadPath: p["download_path"] as? String

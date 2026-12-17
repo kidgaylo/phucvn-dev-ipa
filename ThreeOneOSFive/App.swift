@@ -105,6 +105,7 @@ struct ThreeOneOSFiveApp: App {
                 deleted: v.deleted,
                 gameCategory: v.gameCategory,
                 featureCategory: v.featureCategory,
+                targetBundleID: v.targetBundleID,
                 sha256: v.sha256,
                 sizeBytes: v.sizeBytes,
                 downloadPath: v.downloadPath

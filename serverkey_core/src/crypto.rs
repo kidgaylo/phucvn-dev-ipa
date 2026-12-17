@@ -393,6 +393,8 @@ pub struct PresetStatusPayload {
     pub game_category: String,
     pub feature_category: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_bundle_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size_bytes: Option<u64>,
@@ -586,6 +588,7 @@ pub fn resolve_preset_statuses(
                 deleted,
                 game_category: game_cat,
                 feature_category: feat_cat,
+                target_bundle_id: None,
                 sha256: None,
                 size_bytes: None,
                 download_path: None,
@@ -623,6 +626,12 @@ pub fn resolve_preset_statuses(
         } else {
             cp.label.trim().to_string()
         };
+        let target_bundle = cp
+            .target_bundle_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
         out.insert(
             cid_hex.clone(),
             PresetStatusPayload {
@@ -635,6 +644,7 @@ pub fn resolve_preset_statuses(
                 deleted: false,
                 game_category: game_cat,
                 feature_category: feat_cat,
+                target_bundle_id: target_bundle,
                 sha256: Some(sha_hex),
                 size_bytes: Some(cp.size_bytes),
                 download_path: dl_path,
