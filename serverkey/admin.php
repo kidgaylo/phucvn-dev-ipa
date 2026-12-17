@@ -33,6 +33,44 @@ function presetTargetBundleForGame(string $gCat): ?string {
     };
 }
 
+function collectLoggedFfthPresetIds(array $logs): array {
+    $ids = [];
+    foreach ($logs as $entry) {
+        $text = (string)($entry['details'] ?? ($entry['message'] ?? ''));
+        if ($text === '') continue;
+        if (preg_match('/\(ffth\/(?:aim|esp|modskin)\)\s+id=([0-9a-f]{32})/i', $text, $m)) {
+            $ids[strtolower($m[1])] = true;
+        }
+        if (preg_match('/Clone\s+\S+\s*->\s*([0-9a-f]{32})\s*\(ffth\b/i', $text, $m)) {
+            $ids[strtolower($m[1])] = true;
+        }
+        if (preg_match('/ids=[0-9a-f]{32},([0-9a-f]{32})/i', $text, $m)) {
+            $ids[strtolower($m[1])] = true;
+        }
+    }
+    return $ids;
+}
+
+function isPresetRecoverableToFfth(string $source, string $key, array $record, array $loggedFfthIds): bool {
+    if ($source === 'bundled') {
+        $inferred = CoreEngine::inferPresetCategories($key);
+        return ($inferred['game_category'] ?? 'ffvn') === 'ffth'
+            && ($record['game_category'] ?? 'ffvn') !== 'ffth';
+    }
+    $curGame = (string)($record['game_category'] ?? 'ffvn');
+    if ($curGame !== 'ffvn') {
+        return false;
+    }
+    if (!empty($loggedFfthIds[strtolower($key)])) {
+        return true;
+    }
+    if (($record['target_bundle_id'] ?? '') === 'com.dts.freefireth') {
+        return true;
+    }
+    $haystack = (string)($record['label'] ?? '') . ' ' . (string)($record['file_name'] ?? '');
+    return (bool)preg_match('/(?:ff[_\s-]*thuong|ff[_\s-]*thường|ffth|freefireth)/i', $haystack);
+}
+
 function derivePresetVariantFileName(string $origName, string $targetGame): string {
     $base = pathinfo($origName, PATHINFO_FILENAME);
     $ext = pathinfo($origName, PATHINFO_EXTENSION);
@@ -990,6 +1028,47 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         }
     }
 
+    elseif ($act === 'restore_ffth_presets') {
+        $logsSnapshot = readJsonFile(LOGS_FILE, []);
+        $loggedFfthIds = collectLoggedFfthPresetIds(is_array($logsSnapshot) ? $logsSnapshot : []);
+        $movedCount = 0;
+
+        if (!isset($settings['preset_policies']) || !is_array($settings['preset_policies'])) {
+            $settings['preset_policies'] = [];
+        }
+        foreach (CoreEngine::BUNDLED_PRESETS as $fname) {
+            $prev = is_array($settings['preset_policies'][$fname] ?? null) ? $settings['preset_policies'][$fname] : [];
+            if (!empty($prev['deleted'])) continue;
+            if (isPresetRecoverableToFfth('bundled', $fname, $prev, $loggedFfthIds)) {
+                $prev['game_category'] = 'ffth';
+                $settings['preset_policies'][$fname] = $prev;
+                $movedCount++;
+            }
+        }
+
+        if (isset($settings['custom_presets']) && is_array($settings['custom_presets'])) {
+            foreach ($settings['custom_presets'] as $cid => &$cp) {
+                if (!is_array($cp)) continue;
+                if (isPresetRecoverableToFfth('remote', (string)$cid, $cp, $loggedFfthIds)) {
+                    $cp['game_category'] = 'ffth';
+                    $cp['target_bundle_id'] = 'com.dts.freefireth';
+                    $curFile = (string)($cp['file_name'] ?? '');
+                    if ($curFile !== '' && preg_match('/ff[_\s-]*vn/i', $curFile)) {
+                        $cp['file_name'] = derivePresetVariantFileName($curFile, 'ffth');
+                    }
+                    $movedCount++;
+                }
+            }
+            unset($cp);
+        }
+
+        saveSettings($settings);
+        addLog('PRESET_RESTORE_FFTH', $actor, "Khôi phục {$movedCount} file mod FFTH về lại danh mục FFTH");
+        $msg = $movedCount > 0
+            ? "Đã chuyển lại {$movedCount} file mod về đúng tab FFTH (com.dts.freefireth)!"
+            : 'Không phát hiện thêm file FFTH nào bị kẹt bên FFVN.';
+    }
+
     elseif ($act === 'save_preset_policies') {
         $statusesIn = is_array($_POST['preset_status'] ?? null) ? $_POST['preset_status'] : [];
         $messagesIn = is_array($_POST['preset_message'] ?? null) ? $_POST['preset_message'] : [];
@@ -1047,8 +1126,16 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                     $newGame = (string)$gamesIn[$formKey];
                     $oldGame = (string)($cp['game_category'] ?? '');
                     $cp['game_category'] = $newGame;
-                    if ($newGame !== $oldGame && !empty($cp['target_bundle_id'])) {
-                        $cp['target_bundle_id'] = presetTargetBundleForGame($newGame);
+                    if ($newGame !== $oldGame) {
+                        if ($newGame === 'ffth') {
+                            $cp['target_bundle_id'] = 'com.dts.freefireth';
+                        } elseif ($newGame === 'ffvn') {
+                            $cp['target_bundle_id'] = (($cp['target_bundle_id'] ?? '') === 'com.dts.freefireth')
+                                ? 'com.garena.ffvn'
+                                : ($cp['target_bundle_id'] ?? null);
+                        } else {
+                            $cp['target_bundle_id'] = null;
+                        }
                     }
                 }
                 if (in_array(($featuresIn[$formKey] ?? ''), ['aim', 'esp', 'modskin'], true)) {
@@ -1186,7 +1273,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $tabParam = 'usersTab';
     } elseif (in_array($act, ['update_settings', 'reset_master_hwid'])) {
         $tabParam = 'settingsTab';
-    } elseif (in_array($act, ['update_security_policy', 'upsert_package_policy', 'delete_package_policy', 'save_preset_policies', 'upload_custom_preset', 'clone_custom_preset', 'delete_preset', 'restore_bundled_preset', 'add_build_manifest', 'toggle_manifest_revoke', 'delete_manifest', 'ban_device', 'unban_device', 'approve_security_device', 'revoke_security_device'])) {
+    } elseif (in_array($act, ['update_security_policy', 'upsert_package_policy', 'delete_package_policy', 'save_preset_policies', 'upload_custom_preset', 'clone_custom_preset', 'restore_ffth_presets', 'delete_preset', 'restore_bundled_preset', 'add_build_manifest', 'toggle_manifest_revoke', 'delete_manifest', 'ban_device', 'unban_device', 'approve_security_device', 'revoke_security_device'])) {
         $tabParam = 'securityTab';
     }
 
@@ -2263,6 +2350,8 @@ foreach ($allKeys as $k) {
                 $groupedPresets = ['ffvn' => [], 'ffth' => [], 'ffmax' => []];
                 $groupedMaintCounts = ['ffvn' => 0, 'ffth' => 0, 'ffmax' => 0];
                 $deletedBundledList = [];
+                $loggedFfthIds = collectLoggedFfthPresetIds(is_array($allLogs ?? null) ? $allLogs : []);
+                $ffthRecoverableCount = 0;
                 foreach ($presetPoliciesView as $pItem) {
                     if (!empty($pItem['deleted'])) {
                         $deletedBundledList[] = $pItem;
@@ -2274,6 +2363,14 @@ foreach ($allKeys as $k) {
                     $groupedPresets[$gKey][] = $pItem;
                     if (($pItem['status'] ?? 'stable') === 'maintenance') {
                         $groupedMaintCounts[$gKey]++;
+                    }
+                    $pSrcTmp = (string)($pItem['source'] ?? 'bundled');
+                    $pKeyTmp = ($pSrcTmp === 'remote') ? (string)($pItem['bundle_id'] ?? '') : (string)($pItem['file_name'] ?? '');
+                    $pRecTmp = ($pSrcTmp === 'remote')
+                        ? ($settings['custom_presets'][$pKeyTmp] ?? $pItem)
+                        : ($settings['preset_policies'][$pKeyTmp] ?? $pItem);
+                    if (isPresetRecoverableToFfth($pSrcTmp, $pKeyTmp, is_array($pRecTmp) ? $pRecTmp : [], $loggedFfthIds)) {
+                        $ffthRecoverableCount++;
                     }
                 }
                 ?>
@@ -2305,6 +2402,14 @@ foreach ($allKeys as $k) {
                             <button type="button" class="btn btn-sm preset-feat-btn" data-feat="aim" onclick="filterPresetFeature('aim', this)" style="background:rgba(255,255,255,0.06);color:#cbd5e1;">AIM</button>
                             <button type="button" class="btn btn-sm preset-feat-btn" data-feat="esp" onclick="filterPresetFeature('esp', this)" style="background:rgba(255,255,255,0.06);color:#cbd5e1;">ESP</button>
                             <button type="button" class="btn btn-sm preset-feat-btn" data-feat="modskin" onclick="filterPresetFeature('modskin', this)" style="background:rgba(255,255,255,0.06);color:#cbd5e1;">MODSKIN</button>
+                            <?php if ($ffthRecoverableCount > 0): ?>
+                                <button type="button" class="btn btn-sm"
+                                    style="background:linear-gradient(135deg,#06b6d4,#0284c7);color:#fff;border:none;font-weight:700;"
+                                    title="Chuyển toàn bộ file FFTH / FF_Thuong bị kẹt ở FFVN về đúng tab FFTH"
+                                    onclick="if(confirm('Khôi phục <?= $ffthRecoverableCount ?> file FFTH về lại tab FFTH (tự đổi đường dẫn đầu → com.dts.freefireth)?')) document.getElementById('restoreFfthForm').submit();">
+                                    <i class="fa-solid fa-rotate-left"></i> Khôi phục về FFTH (<?= $ffthRecoverableCount ?>)
+                                </button>
+                            <?php endif; ?>
                             <button type="button" class="btn btn-success btn-sm" onclick="bulkSetActivePresetCategory('stable')" title="Đặt toàn bộ file trong danh mục đang xem sang Đang ổn định">
                                 <i class="fa-solid fa-check"></i> Ổn định hết
                             </button>
@@ -2432,6 +2537,11 @@ foreach ($allKeys as $k) {
                     <input type="hidden" name="action" value="clone_custom_preset">
                     <input type="hidden" name="preset_key" id="clonePresetKey" value="">
                     <input type="hidden" name="target_game" id="cloneTargetGame" value="">
+                </form>
+
+                <form method="POST" id="restoreFfthForm" style="display:none;">
+                    <?= csrfField() ?>
+                    <input type="hidden" name="action" value="restore_ffth_presets">
                 </form>
 
                 <?php if (!empty($deletedBundledList)): ?>
