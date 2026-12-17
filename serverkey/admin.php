@@ -60,6 +60,43 @@ function derivePresetVariantFileName(string $origName, string $targetGame): stri
     return $origName;
 }
 
+function normalizeUploadedFilesList($rawMulti, $rawSingle): array {
+    $out = [];
+    if (is_array($rawMulti) && isset($rawMulti['name'])) {
+        if (is_array($rawMulti['name'])) {
+            $count = count($rawMulti['name']);
+            for ($i = 0; $i < $count; $i++) {
+                $err = intval($rawMulti['error'][$i] ?? UPLOAD_ERR_NO_FILE);
+                if ($err === UPLOAD_ERR_NO_FILE) {
+                    continue;
+                }
+                $out[] = [
+                    'name' => (string)($rawMulti['name'][$i] ?? ''),
+                    'tmp_name' => (string)($rawMulti['tmp_name'][$i] ?? ''),
+                    'size' => intval($rawMulti['size'][$i] ?? 0),
+                    'error' => $err,
+                ];
+            }
+        } elseif (intval($rawMulti['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+            $out[] = [
+                'name' => (string)($rawMulti['name'] ?? ''),
+                'tmp_name' => (string)($rawMulti['tmp_name'] ?? ''),
+                'size' => intval($rawMulti['size'] ?? 0),
+                'error' => intval($rawMulti['error'] ?? UPLOAD_ERR_NO_FILE),
+            ];
+        }
+    }
+    if (empty($out) && is_array($rawSingle) && intval($rawSingle['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+        $out[] = [
+            'name' => (string)($rawSingle['name'] ?? ''),
+            'tmp_name' => (string)($rawSingle['tmp_name'] ?? ''),
+            'size' => intval($rawSingle['size'] ?? 0),
+            'error' => intval($rawSingle['error'] ?? UPLOAD_ERR_NO_FILE),
+        ];
+    }
+    return $out;
+}
+
 function checkAdminLoginRateLimit(string $ip, bool $recordFailure = false): bool {
     return withLockedJson(LOGIN_LIMITS_FILE, [], function (&$map, &$dirty) use ($ip, $recordFailure) {
         $now = time();
@@ -682,8 +719,9 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         }
     }
 
-    // 10b. Quản lý Upload, Chỉnh Sửa Danh Mục, Trạng Thái & Xóa File Mod (.3105)
+    // 10b. Quản lý Upload (Hỗ trợ nhiều file cùng lúc), Chỉnh Sửa Danh Mục, Trạng Thái & Xóa File Mod (.3105)
     elseif ($act === 'upload_custom_preset') {
+        $isAjax = !empty($_POST['ajax']);
         $label = trim((string)($_POST['custom_label'] ?? ''));
         $uploadMode = trim((string)($_POST['upload_mode'] ?? 'single'));
         $rawGameCat = trim((string)($_POST['custom_game_category'] ?? 'ffvn'));
@@ -697,116 +735,166 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
             : 'aim';
         $st = (($_POST['custom_status'] ?? 'stable') === 'maintenance') ? 'maintenance' : 'stable';
         $pMsg = trim((string)($_POST['custom_message'] ?? ''));
+        $totalSelected = max(0, intval($_POST['total_selected_files'] ?? 0));
 
-        $up = $_FILES['preset_file'] ?? null;
-        if (!is_array($up) || ($up['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
-            $errCode = is_array($up) ? intval($up['error'] ?? -1) : -1;
-            $error = 'Upload file .3105 thất bại (Mã lỗi PHP: ' . $errCode . '). Kiểm tra upload_max_filesize / post_max_size trên server.';
+        $filesToProcess = normalizeUploadedFilesList($_FILES['preset_files'] ?? null, $_FILES['preset_file'] ?? null);
+        $uploadedFilesCount = 0;
+        $createdEntriesCount = 0;
+        $fileErrors = [];
+
+        if (empty($filesToProcess)) {
+            $fileErrors[] = 'Vui lòng chọn ít nhất 1 file .3105 để tải lên.';
         } else {
-            $origName = basename((string)($up['name'] ?? ''));
-            $tmpPath = (string)($up['tmp_name'] ?? '');
-            $sizeBytes = intval($up['size'] ?? 0);
-            if (!preg_match('/\.3105$/i', $origName)) {
-                $error = 'Chỉ chấp nhận file định dạng .3105!';
-            } elseif ($sizeBytes < 32 || !is_uploaded_file($tmpPath)) {
-                $error = 'File tải lên không hợp lệ hoặc bị rỗng.';
-            } else {
+            if (!is_dir(CUSTOM_PRESETS_DIR)) {
+                @mkdir(CUSTOM_PRESETS_DIR, 0750, true);
+            }
+            $isMultiSelection = ($totalSelected > 1) || (count($filesToProcess) > 1);
+            $nowStr = date('Y-m-d H:i:s');
+
+            foreach ($filesToProcess as $up) {
+                $origName = basename((string)($up['name'] ?? ''));
+                $tmpPath = (string)($up['tmp_name'] ?? '');
+                $sizeBytes = intval($up['size'] ?? 0);
+                $errCode = intval($up['error'] ?? UPLOAD_ERR_NO_FILE);
+
+                if ($errCode !== UPLOAD_ERR_OK) {
+                    $fileErrors[] = ($origName !== '' ? $origName : 'File') . ': Upload thất bại (Mã lỗi PHP ' . $errCode . ').';
+                    continue;
+                }
+                if (!preg_match('/\.3105$/i', $origName)) {
+                    $fileErrors[] = "{$origName}: Chỉ chấp nhận file .3105.";
+                    continue;
+                }
+                if ($sizeBytes < 32 || !is_uploaded_file($tmpPath)) {
+                    $fileErrors[] = "{$origName}: File không hợp lệ hoặc bị rỗng.";
+                    continue;
+                }
                 $fh = @fopen($tmpPath, 'rb');
                 $magic = $fh ? @fread($fh, 10) : '';
                 if ($fh) @fclose($fh);
                 if ($magic !== "3105PATCH\x00") {
-                    $error = 'File không đúng định dạng container 3105PATCH!';
-                } else {
-                    if (!is_dir(CUSTOM_PRESETS_DIR)) {
-                        @mkdir(CUSTOM_PRESETS_DIR, 0750, true);
-                    }
-                    $sha = strtolower((string)hash_file('sha256', $tmpPath));
-                    $finalLabel = $label !== '' ? $label : pathinfo($origName, PATHINFO_FILENAME);
+                    $fileErrors[] = "{$origName}: Không đúng định dạng container 3105PATCH.";
+                    continue;
+                }
 
-                    if ($isDualFfvnFfth) {
-                        $cidVn = bin2hex(substr(hash('sha256', 'CUSTOM|ffvn|' . $origName . '|' . $sha . '|' . microtime(true) . bin2hex(random_bytes(8)), true), 0, 16));
-                        $cidTh = bin2hex(substr(hash('sha256', 'CUSTOM|ffth|' . $origName . '|' . $sha . '|' . microtime(true) . bin2hex(random_bytes(8)), true), 0, 16));
-                        $storedVn = $cidVn . '.3105';
-                        $storedTh = $cidTh . '.3105';
-                        $destVn = CUSTOM_PRESETS_DIR . '/' . $storedVn;
-                        $destTh = CUSTOM_PRESETS_DIR . '/' . $storedTh;
-                        if (!@move_uploaded_file($tmpPath, $destVn)) {
-                            $error = 'Không thể lưu file vào thư mục ' . CUSTOM_PRESETS_DIR . ' (kiểm tra quyền ghi).';
-                        } elseif (!@copy($destVn, $destTh)) {
-                            @unlink($destVn);
-                            $error = 'Không thể nhân bản file cho FFTH trong ' . CUSTOM_PRESETS_DIR . '.';
-                        } else {
-                            @chmod($destVn, 0640);
-                            @chmod($destTh, 0640);
-                            $diskSize = filesize($destVn) ?: $sizeBytes;
-                            $nowStr = date('Y-m-d H:i:s');
-                            $settings['custom_presets'][$cidVn] = [
-                                'id' => $cidVn,
-                                'file_name' => derivePresetVariantFileName($origName, 'ffvn'),
-                                'stored_name' => $storedVn,
-                                'label' => $finalLabel,
-                                'game_category' => 'ffvn',
-                                'feature_category' => $fCat,
-                                'target_bundle_id' => 'com.garena.ffvn',
-                                'status' => $st,
-                                'message' => $pMsg,
-                                'sha256' => $sha,
-                                'size_bytes' => $diskSize,
-                                'uploaded_at' => $nowStr,
-                                'uploaded_by' => $actor,
-                            ];
-                            $settings['custom_presets'][$cidTh] = [
-                                'id' => $cidTh,
-                                'file_name' => derivePresetVariantFileName($origName, 'ffth'),
-                                'stored_name' => $storedTh,
-                                'label' => $finalLabel,
-                                'game_category' => 'ffth',
-                                'feature_category' => $fCat,
-                                'target_bundle_id' => 'com.dts.freefireth',
-                                'status' => $st,
-                                'message' => $pMsg,
-                                'sha256' => $sha,
-                                'size_bytes' => $diskSize,
-                                'uploaded_at' => $nowStr,
-                                'uploaded_by' => $actor,
-                            ];
-                            saveSettings($settings);
-                            addLog('PRESET_UPLOAD_DUAL', $actor, "Upload dual FFVN+FFTH {$origName} ({$fCat}) ids={$cidVn},{$cidTh}");
-                            $msg = "Đã thêm 1 file \"{$finalLabel}\" cho CẢ 2 FF: FFVN (com.garena.ffvn) & FFTH (com.dts.freefireth) vào mục " . strtoupper($fCat) . '. App iOS sẽ tự đổi đường dẫn đầu và tải về cả 2 mục!';
-                        }
-                    } else {
-                        $cidHex = bin2hex(substr(hash('sha256', 'CUSTOM|' . $origName . '|' . $sha . '|' . microtime(true) . bin2hex(random_bytes(8)), true), 0, 16));
-                        $storedName = $cidHex . '.3105';
-                        $destPath = CUSTOM_PRESETS_DIR . '/' . $storedName;
-                        if (!@move_uploaded_file($tmpPath, $destPath)) {
-                            $error = 'Không thể lưu file vào thư mục ' . CUSTOM_PRESETS_DIR . ' (kiểm tra quyền ghi).';
-                        } else {
-                            @chmod($destPath, 0640);
-                            $targetBundle = $rewriteBundle ? presetTargetBundleForGame($gCat) : null;
-                            $settings['custom_presets'][$cidHex] = [
-                                'id' => $cidHex,
-                                'file_name' => $origName,
-                                'stored_name' => $storedName,
-                                'label' => $finalLabel,
-                                'game_category' => $gCat,
-                                'feature_category' => $fCat,
-                                'target_bundle_id' => $targetBundle,
-                                'status' => $st,
-                                'message' => $pMsg,
-                                'sha256' => $sha,
-                                'size_bytes' => filesize($destPath) ?: $sizeBytes,
-                                'uploaded_at' => date('Y-m-d H:i:s'),
-                                'uploaded_by' => $actor,
-                            ];
-                            saveSettings($settings);
-                            addLog('PRESET_UPLOAD', $actor, "Upload {$origName} ({$gCat}/{$fCat}) id={$cidHex}" . ($targetBundle ? " bundle={$targetBundle}" : ''));
-                            $msg = "Đã thêm file mod \"{$finalLabel}\" vào danh mục " . strtoupper($gCat) . ' • ' . strtoupper($fCat)
-                                . ($targetBundle ? " (Tự đổi đường dẫn đầu → {$targetBundle})" : '')
-                                . '. App iOS sẽ tự động đồng bộ!';
-                        }
+                $sha = strtolower((string)hash_file('sha256', $tmpPath));
+                $baseName = pathinfo($origName, PATHINFO_FILENAME);
+                if ($isMultiSelection) {
+                    $finalLabel = $label !== '' ? ($label . ' • ' . $baseName) : $baseName;
+                } else {
+                    $finalLabel = $label !== '' ? $label : $baseName;
+                }
+
+                if ($isDualFfvnFfth) {
+                    $cidVn = bin2hex(substr(hash('sha256', 'CUSTOM|ffvn|' . $origName . '|' . $sha . '|' . microtime(true) . bin2hex(random_bytes(8)), true), 0, 16));
+                    $cidTh = bin2hex(substr(hash('sha256', 'CUSTOM|ffth|' . $origName . '|' . $sha . '|' . microtime(true) . bin2hex(random_bytes(8)), true), 0, 16));
+                    $storedVn = $cidVn . '.3105';
+                    $storedTh = $cidTh . '.3105';
+                    $destVn = CUSTOM_PRESETS_DIR . '/' . $storedVn;
+                    $destTh = CUSTOM_PRESETS_DIR . '/' . $storedTh;
+                    if (!@move_uploaded_file($tmpPath, $destVn)) {
+                        $fileErrors[] = "{$origName}: Không thể lưu vào " . CUSTOM_PRESETS_DIR . '.';
+                        continue;
                     }
+                    if (!@copy($destVn, $destTh)) {
+                        @unlink($destVn);
+                        $fileErrors[] = "{$origName}: Không thể nhân bản sang FFTH.";
+                        continue;
+                    }
+                    @chmod($destVn, 0640);
+                    @chmod($destTh, 0640);
+                    $diskSize = filesize($destVn) ?: $sizeBytes;
+                    $settings['custom_presets'][$cidVn] = [
+                        'id' => $cidVn,
+                        'file_name' => derivePresetVariantFileName($origName, 'ffvn'),
+                        'stored_name' => $storedVn,
+                        'label' => $finalLabel,
+                        'game_category' => 'ffvn',
+                        'feature_category' => $fCat,
+                        'target_bundle_id' => 'com.garena.ffvn',
+                        'status' => $st,
+                        'message' => $pMsg,
+                        'sha256' => $sha,
+                        'size_bytes' => $diskSize,
+                        'uploaded_at' => $nowStr,
+                        'uploaded_by' => $actor,
+                    ];
+                    $settings['custom_presets'][$cidTh] = [
+                        'id' => $cidTh,
+                        'file_name' => derivePresetVariantFileName($origName, 'ffth'),
+                        'stored_name' => $storedTh,
+                        'label' => $finalLabel,
+                        'game_category' => 'ffth',
+                        'feature_category' => $fCat,
+                        'target_bundle_id' => 'com.dts.freefireth',
+                        'status' => $st,
+                        'message' => $pMsg,
+                        'sha256' => $sha,
+                        'size_bytes' => $diskSize,
+                        'uploaded_at' => $nowStr,
+                        'uploaded_by' => $actor,
+                    ];
+                    $uploadedFilesCount++;
+                    $createdEntriesCount += 2;
+                    addLog('PRESET_UPLOAD_DUAL', $actor, "Upload dual FFVN+FFTH {$origName} ({$fCat}) ids={$cidVn},{$cidTh}");
+                } else {
+                    $cidHex = bin2hex(substr(hash('sha256', 'CUSTOM|' . $origName . '|' . $sha . '|' . microtime(true) . bin2hex(random_bytes(8)), true), 0, 16));
+                    $storedName = $cidHex . '.3105';
+                    $destPath = CUSTOM_PRESETS_DIR . '/' . $storedName;
+                    if (!@move_uploaded_file($tmpPath, $destPath)) {
+                        $fileErrors[] = "{$origName}: Không thể lưu vào " . CUSTOM_PRESETS_DIR . '.';
+                        continue;
+                    }
+                    @chmod($destPath, 0640);
+                    $targetBundle = $rewriteBundle ? presetTargetBundleForGame($gCat) : null;
+                    $settings['custom_presets'][$cidHex] = [
+                        'id' => $cidHex,
+                        'file_name' => $origName,
+                        'stored_name' => $storedName,
+                        'label' => $finalLabel,
+                        'game_category' => $gCat,
+                        'feature_category' => $fCat,
+                        'target_bundle_id' => $targetBundle,
+                        'status' => $st,
+                        'message' => $pMsg,
+                        'sha256' => $sha,
+                        'size_bytes' => filesize($destPath) ?: $sizeBytes,
+                        'uploaded_at' => $nowStr,
+                        'uploaded_by' => $actor,
+                    ];
+                    $uploadedFilesCount++;
+                    $createdEntriesCount++;
+                    addLog('PRESET_UPLOAD', $actor, "Upload {$origName} ({$gCat}/{$fCat}) id={$cidHex}" . ($targetBundle ? " bundle={$targetBundle}" : ''));
                 }
             }
+
+            if ($uploadedFilesCount > 0) {
+                saveSettings($settings);
+            }
+        }
+
+        if ($uploadedFilesCount > 0) {
+            if ($isDualFfvnFfth) {
+                $msg = "Đã thêm {$uploadedFilesCount} file cho CẢ 2 FF ({$createdEntriesCount} mục FFVN + FFTH • tự đổi đường dẫn đầu) vào mục " . strtoupper($fCat) . '.';
+            } else {
+                $msg = "Đã thêm {$uploadedFilesCount} file vào danh mục " . strtoupper($gCat) . ' • ' . strtoupper($fCat) . '. App iOS sẽ tự động đồng bộ!';
+            }
+        }
+        if (!empty($fileErrors)) {
+            $error = implode(' | ', array_slice($fileErrors, 0, 5)) . (count($fileErrors) > 5 ? ' (+' . (count($fileErrors) - 5) . ' lỗi khác)' : '');
+        }
+
+        if ($isAjax) {
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode([
+                'ok' => empty($fileErrors),
+                'uploaded_files' => $uploadedFilesCount,
+                'created_entries' => $createdEntriesCount,
+                'errors' => $fileErrors,
+                'message' => $msg,
+                'error' => $error,
+            ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            exit;
         }
     }
 
@@ -2098,17 +2186,18 @@ foreach ($allKeys as $k) {
                     Tải file <code>.3105</code> lên ServerKey và chọn danh mục Game (<strong>FFVN / FFTH / FFMAX</strong>) + Tính năng (<strong>AIM / ESP / MODSKIN</strong>). App iOS sẽ tự động tải về đúng mục đã chọn khi đồng bộ.
                     <span style="opacity:0.75;">(Giới hạn PHP hiện tại: upload_max_filesize=<?= htmlspecialchars((string)ini_get('upload_max_filesize')) ?>, post_max_size=<?= htmlspecialchars((string)ini_get('post_max_size')) ?>)</span>
                 </p>
-                <form method="POST" enctype="multipart/form-data" style="margin-bottom:22px;padding:14px;background:rgba(168,85,247,0.06);border:1px dashed rgba(168,85,247,0.35);border-radius:var(--radius-md);">
+                <form method="POST" id="presetUploadForm" enctype="multipart/form-data" style="margin-bottom:22px;padding:14px;background:rgba(168,85,247,0.06);border:1px dashed rgba(168,85,247,0.35);border-radius:var(--radius-md);">
                     <?= csrfField() ?>
                     <input type="hidden" name="action" value="upload_custom_preset">
                     <div class="form-row">
                         <div>
-                            <label class="form-label">Chọn File (.3105) *</label>
-                            <input type="file" name="preset_file" accept=".3105" class="form-input" required>
+                            <label class="form-label">Chọn 1 Hoặc Nhiều File (.3105) *</label>
+                            <input type="file" id="presetFilesInput" name="preset_files[]" accept=".3105" multiple class="form-input" required onchange="updateSelectedPresetsPreview(this)">
+                            <div id="presetFilesSummary" style="font-size:11.5px;color:#38bdf8;margin-top:5px;display:none;"></div>
                         </div>
                         <div>
-                            <label class="form-label">Tên Hiển Thị Trên App</label>
-                            <input type="text" name="custom_label" class="form-input" placeholder="VD: BẦU TRỜI TỐI VIP / AIM HEAD V2">
+                            <label class="form-label">Tên Hiển Thị (để trống khi up nhiều file để tự lấy tên file)</label>
+                            <input type="text" name="custom_label" class="form-input" placeholder="1 file: đặt tên | Nhiều file: để trống hoặc nhập tiền tố">
                         </div>
                         <div>
                             <label class="form-label">Phiên Bản Game *</label>
@@ -2148,8 +2237,14 @@ foreach ($allKeys as $k) {
                         </label>
                     </div>
                     <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
-                        <button type="submit" name="upload_mode" value="single" class="btn btn-primary btn-sm"><i class="fa-solid fa-upload"></i> Thêm File Vào ServerKey</button>
-                        <button type="submit" name="upload_mode" value="dual_ffvn_ffth" class="btn btn-sm" style="background:linear-gradient(135deg,#06b6d4,#a855f7);color:#fff;border:none;font-weight:700;"><i class="fa-solid fa-clone"></i> 1 File Up 2 FF (FFVN + FFTH • Tự Đổi Đường Dẫn Đầu)</button>
+                        <button type="submit" name="upload_mode" value="single" class="btn btn-primary btn-sm"><i class="fa-solid fa-upload"></i> Tải Lên Danh Mục Đã Chọn</button>
+                        <button type="submit" name="upload_mode" value="dual_ffvn_ffth" class="btn btn-sm" style="background:linear-gradient(135deg,#06b6d4,#a855f7);color:#fff;border:none;font-weight:700;"><i class="fa-solid fa-clone"></i> Up Cho Cả 2 FF (FFVN + FFTH • Tự Đổi Đường Dẫn Đầu)</button>
+                    </div>
+                    <div id="presetUploadProgressBox" style="display:none;margin-top:12px;padding:10px 12px;border-radius:8px;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.3);">
+                        <div id="presetUploadProgressText" style="font-size:12.5px;color:#e0f2fe;font-weight:600;margin-bottom:6px;">Đang tải lên...</div>
+                        <div style="height:8px;background:rgba(255,255,255,0.08);border-radius:99px;overflow:hidden;">
+                            <div id="presetUploadProgressBar" style="height:100%;width:0%;background:linear-gradient(90deg,#06b6d4,#a855f7);transition:width 0.2s ease;"></div>
+                        </div>
                     </div>
                 </form>
 
@@ -3057,6 +3152,119 @@ foreach ($allKeys as $k) {
             document.getElementById('cloneTargetGame').value = targetGame;
             document.getElementById('clonePresetForm').submit();
         }
+
+        function updateSelectedPresetsPreview(input) {
+            var box = document.getElementById('presetFilesSummary');
+            if (!box || !input || !input.files || input.files.length === 0) {
+                if (box) box.style.display = 'none';
+                return;
+            }
+            var totalBytes = 0;
+            for (var i = 0; i < input.files.length; i++) {
+                totalBytes += input.files[i].size || 0;
+            }
+            var mb = (totalBytes / 1048576).toFixed(2);
+            box.textContent = 'Đã chọn ' + input.files.length + ' file (' + mb + ' MB) — sẵn sàng tải lên hàng loạt.';
+            box.style.display = 'block';
+        }
+
+        (function initMultiPresetUploader() {
+            var form = document.getElementById('presetUploadForm');
+            var input = document.getElementById('presetFilesInput');
+            if (!form || !input) return;
+
+            var clickedMode = 'single';
+            form.querySelectorAll('button[type="submit"][name="upload_mode"]').forEach(function(btn) {
+                btn.addEventListener('click', function() {
+                    clickedMode = btn.value || 'single';
+                });
+            });
+
+            form.addEventListener('submit', async function(e) {
+                var files = Array.from(input.files || []);
+                if (files.length <= 1) {
+                    return; // 1 file uploads cleanly via normal form POST
+                }
+                e.preventDefault();
+
+                var progressBox = document.getElementById('presetUploadProgressBox');
+                var progressText = document.getElementById('presetUploadProgressText');
+                var progressBar = document.getElementById('presetUploadProgressBar');
+                var buttons = form.querySelectorAll('button[type="submit"]');
+                buttons.forEach(function(b) { b.disabled = true; });
+                if (progressBox) progressBox.style.display = 'block';
+
+                var batches = [];
+                var currentBatch = [];
+                var currentBytes = 0;
+                var maxBatchFiles = 4;
+                var maxBatchBytes = 24 * 1024 * 1024;
+                for (var i = 0; i < files.length; i++) {
+                    var f = files[i];
+                    if (currentBatch.length > 0 && (currentBatch.length >= maxBatchFiles || currentBytes + f.size > maxBatchBytes)) {
+                        batches.push(currentBatch);
+                        currentBatch = [];
+                        currentBytes = 0;
+                    }
+                    currentBatch.push(f);
+                    currentBytes += (f.size || 0);
+                }
+                if (currentBatch.length > 0) batches.push(currentBatch);
+
+                var baseFields = new FormData(form);
+                baseFields.delete('preset_files[]');
+                baseFields.set('upload_mode', clickedMode);
+                baseFields.set('total_selected_files', String(files.length));
+                baseFields.set('ajax', '1');
+
+                var doneFiles = 0;
+                var totalUploaded = 0;
+                var totalEntries = 0;
+                var allErrors = [];
+
+                for (var bIdx = 0; bIdx < batches.length; bIdx++) {
+                    var batch = batches[bIdx];
+                    if (progressText) {
+                        progressText.textContent = 'Đang tải lên đợt ' + (bIdx + 1) + '/' + batches.length + ' (' + doneFiles + '/' + files.length + ' file)...';
+                    }
+                    var fd = new FormData();
+                    baseFields.forEach(function(v, k) { fd.append(k, v); });
+                    batch.forEach(function(fileObj) { fd.append('preset_files[]', fileObj, fileObj.name); });
+
+                    try {
+                        var resp = await fetch(form.getAttribute('action') || window.location.pathname, {
+                            method: 'POST',
+                            body: fd,
+                            credentials: 'same-origin'
+                        });
+                        var data = await resp.json();
+                        totalUploaded += (data.uploaded_files || 0);
+                        totalEntries += (data.created_entries || 0);
+                        if (Array.isArray(data.errors) && data.errors.length > 0) {
+                            allErrors = allErrors.concat(data.errors);
+                        }
+                    } catch (err) {
+                        allErrors.push('Đợt ' + (bIdx + 1) + ' gặp lỗi mạng/server.');
+                    }
+
+                    doneFiles += batch.length;
+                    if (progressBar) {
+                        progressBar.style.width = Math.round((doneFiles / files.length) * 100) + '%';
+                    }
+                }
+
+                if (progressText) {
+                    var summaryMsg = 'Hoàn tất: đã thêm ' + totalUploaded + '/' + files.length + ' file (' + totalEntries + ' mục trên App).';
+                    if (allErrors.length > 0) {
+                        summaryMsg += ' Lỗi (' + allErrors.length + '): ' + allErrors.slice(0, 3).join(' | ');
+                    }
+                    progressText.textContent = summaryMsg;
+                }
+                setTimeout(function() {
+                    window.location.href = 'admin.php?tab=securityTab';
+                }, allErrors.length > 0 ? 1800 : 700);
+            });
+        })();
 
         function filterPresetFeature(feat, btn) {
             document.querySelectorAll('.preset-feat-btn').forEach(function(el) {
