@@ -269,21 +269,14 @@ final class PatchProjectStore: ObservableObject {
         }
     }
 
-    func setEnabled(
-        _ enabled: Bool,
-        for item: PatchLibraryItem,
-        targetGame: PatchGameCategory? = nil
-    ) {
-        let projectID = targetGame.map {
-            DevicePatchService.scopedProjectID(for: item, targetGame: $0)
-        } ?? item.id
-        guard !togglingProjectIDs.contains(projectID),
+    func setEnabled(_ enabled: Bool, for item: PatchLibraryItem) {
+        guard !togglingProjectIDs.contains(item.id),
               let baseProject = item.project else {
             return
         }
-        togglingProjectIDs.insert(projectID)
+        togglingProjectIDs.insert(item.id)
+        let projectID = item.id
         let projectName = item.displayName(fallback: baseProject.name)
-        let rawGameCategory = item.gameCategory
         let isPrivate = baseProject.isPrivate
         let isAuthorCopy = item.isAuthorCopy
         let shouldSyncWorkspace = item.isWorkspaceSchema && item.canInspectContents
@@ -294,11 +287,7 @@ final class PatchProjectStore: ObservableObject {
                     let project = shouldSyncWorkspace
                         ? try PatchProjectLibrary.synchronizeWorkspace(item: item)
                         : baseProject
-                    _ = try DevicePatchService.apply(
-                        project: project,
-                        targetGame: targetGame,
-                        rawGameCategory: rawGameCategory
-                    )
+                    _ = try DevicePatchService.apply(project: project)
                     let refreshedItems = shouldSyncWorkspace ? PatchProjectLibrary.load() : nil
                     await self?.finishToggleApply(
                         projectID: projectID,
@@ -892,20 +881,8 @@ final class PatchProjectStore: ObservableObject {
         from items: [PatchLibraryItem]
     ) -> Set<UUID> {
         var active = Set<UUID>()
-        for item in items {
-            if DevicePatchService.latestReceipt(projectID: item.id) != nil {
-                active.insert(item.id)
-            }
-            if item.gameCategory == .ffvn || item.gameCategory == .ffth {
-                let vnID = DevicePatchService.scopedProjectID(for: item, targetGame: .ffvn)
-                if vnID != item.id, DevicePatchService.latestReceipt(projectID: vnID) != nil {
-                    active.insert(vnID)
-                }
-                let thID = DevicePatchService.scopedProjectID(for: item, targetGame: .ffth)
-                if thID != item.id, DevicePatchService.latestReceipt(projectID: thID) != nil {
-                    active.insert(thID)
-                }
-            }
+        for item in items where DevicePatchService.latestReceipt(projectID: item.id) != nil {
+            active.insert(item.id)
         }
         return active
     }
