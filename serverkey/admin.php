@@ -1663,7 +1663,7 @@ foreach ($allKeys as $k) {
                                         <?php if (empty($k['devices'])): ?>
                                             <span style="color:#64748b; font-size: 12px;"><i class="fa-solid fa-circle-minus"></i> Chưa có máy nào</span>
                                         <?php else: ?>
-                                            <div style="display: flex; flex-direction: column; gap: 6px; max-width: 265px; min-width: 0;">
+                                            <div style="display: flex; flex-direction: column; gap: 6px; max-width: 380px; min-width: 0;">
                                                 <?php foreach ($k['devices'] as $d):
                                                     $devHwid = trim((string)($d['hwid'] ?? ''));
                                                     $devHwidLower = strtolower($devHwid);
@@ -1683,7 +1683,7 @@ foreach ($allKeys as $k) {
                                                                     <span class="badge badge-active" style="font-size:9px;padding:2px 6px;margin-left:4px;">MIỄN QUÉT BM</span>
                                                                 <?php endif; ?>
                                                             </div>
-                                                            <div style="font-size: 10px; color: #c084fc; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="<?= htmlspecialchars($devModel !== '' ? $devModel : '') ?>">
+                                                            <div style="font-size: 10px; color: #c084fc; margin-top: 2px; white-space: normal; overflow-wrap: anywhere; line-height: 1.35;" title="<?= htmlspecialchars($devModel !== '' ? $devModel : '') ?>">
                                                                 <i class="fa-solid fa-mobile-screen"></i>
                                                                 <?= htmlspecialchars($devModelLabel !== '' ? $devModelLabel : 'Không rõ máy') ?>
                                                                 <?php if ($devIos !== ''): ?> · iOS <?= htmlspecialchars($devIos) ?><?php endif; ?>
