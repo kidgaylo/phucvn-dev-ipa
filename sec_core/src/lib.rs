@@ -182,6 +182,8 @@ fn execute_v3_exchange_flattened(
                 let fp = device::get_device_fingerprint();
                 let app_h = integrity::compute_app_binary_hash();
                 let sec_h = integrity::compute_sec_core_hash();
+                let device_model = device::get_hardware_machine();
+                let ios_version = device::get_os_version();
                 pkt_opt = Some(
                     crypto::build_v3_request(
                         op,
@@ -193,6 +195,8 @@ fn execute_v3_exchange_flattened(
                         &app_h,
                         &sec_h,
                         tamper,
+                        &device_model,
+                        &ios_version,
                         license_key,
                     )
                     .map_err(ExchangeFailure::Crypto)?,

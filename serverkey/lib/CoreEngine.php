@@ -670,6 +670,8 @@ final class CoreEngine {
 
         $appHash = strtolower(trim((string)($inner['app_hash'] ?? '')));
         $secHash = strtolower(trim((string)($inner['sec_hash'] ?? '')));
+        $deviceModel = preg_replace('/[^\x20-\x7E]/', '', substr(trim((string)($inner['device_model'] ?? '')), 0, 64));
+        $iosVersion = preg_replace('/[^\x20-\x7E]/', '', substr(trim((string)($inner['ios_version'] ?? '')), 0, 32));
         $manifests = array_values(array_filter(getBuildManifests(), static fn($m) => ($m['package_id'] ?? '') === $pkg));
         $authVer = $ver;
 
@@ -740,7 +742,7 @@ final class CoreEngine {
             return $sendV3('denied', 'INVALID_KEY', true, false, $policy, 'Vui lòng nhập mã Key hợp lệ.');
         }
 
-        $outcome = withLockedJson(KEYS_FILE, [], function (&$keysList, &$dirty) use ($cleanKey, $op, $pkg, $fpHex, $clientIp, $now) {
+        $outcome = withLockedJson(KEYS_FILE, [], function (&$keysList, &$dirty) use ($cleanKey, $op, $pkg, $fpHex, $clientIp, $now, $deviceModel, $iosVersion) {
             foreach ($keysList as $idx => &$rec) {
                 if (strcasecmp(trim((string)($rec['key'] ?? '')), $cleanKey) !== 0) {
                     continue;
@@ -796,6 +798,12 @@ final class CoreEngine {
                 if ($foundDevIdx !== null) {
                     $rec['devices'][$foundDevIdx]['last_seen'] = $nowStr;
                     $rec['devices'][$foundDevIdx]['ip'] = $clientIp;
+                    if ($deviceModel !== '') {
+                        $rec['devices'][$foundDevIdx]['model'] = $deviceModel;
+                    }
+                    if ($iosVersion !== '') {
+                        $rec['devices'][$foundDevIdx]['ios'] = $iosVersion;
+                    }
                 } else {
                     if ($op === 'heartbeat') {
                         return ['ok' => false, 'code' => 'DEVICE_MISMATCH', 'msg' => 'Thiết bị đã bị gỡ khỏi Key trên hệ thống.'];
@@ -805,6 +813,8 @@ final class CoreEngine {
                     }
                     $rec['devices'][] = [
                         'hwid' => $fpHex,
+                        'model' => $deviceModel,
+                        'ios' => $iosVersion,
                         'activated_at' => $nowStr,
                         'last_seen' => $nowStr,
                         'ip' => $clientIp,
@@ -845,7 +855,7 @@ final class CoreEngine {
         $presetStatusesSigned = self::resolvePresetPolicies($settings, true);
         $bundleKeys = $this->deriveBundleKeys($presetStatusesSigned);
         $sessionToken = hash('sha256', "{$ephKey}|{$fpHex}|{$pkg}|{$now}");
-        addLog('KEY_ACTIVATED', $outcome['summary']['key_masked'], "ver={$authVer}", $clientIp, $fpHex);
+        addLog('KEY_ACTIVATED', $outcome['summary']['key_masked'], "ver={$authVer} model={$deviceModel} ios={$iosVersion}", $clientIp, $fpHex);
 
         return $sendV3(
             'ok',

@@ -80,6 +80,49 @@ pub fn get_hardware_machine() -> String {
     obfstr!("unknown-apple").to_string()
 }
 
+/// Retrieves the running iOS version (e.g. "16.7.16").
+pub fn get_os_version() -> String {
+    #[cfg(target_vendor = "apple")]
+    {
+        for key in [obfstr!("kern.osproductversion"), obfstr!("kern.osversion")] {
+            if let Ok(name) = CString::new(key) {
+                let mut size: usize = 0;
+                unsafe {
+                    libc::sysctlbyname(
+                        name.as_ptr(),
+                        core::ptr::null_mut(),
+                        &mut size,
+                        core::ptr::null_mut(),
+                        0,
+                    );
+                    if size > 0 && size < 128 {
+                        let mut buf = vec![0u8; size];
+                        if libc::sysctlbyname(
+                            name.as_ptr(),
+                            buf.as_mut_ptr() as *mut c_void,
+                            &mut size,
+                            core::ptr::null_mut(),
+                            0,
+                        ) == 0
+                        {
+                            if let Some(end) = buf.iter().position(|&b| b == 0) {
+                                buf.truncate(end);
+                            }
+                            if let Ok(s) = String::from_utf8(buf) {
+                                let trimmed = s.trim();
+                                if !trimmed.is_empty() {
+                                    return trimmed.to_string();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    obfstr!("unknown").to_string()
+}
+
 /// Reads persistent device salt string from iOS Keychain.
 #[cfg(target_vendor = "apple")]
 fn keychain_read_string(service: &str, account: &str) -> Option<String> {

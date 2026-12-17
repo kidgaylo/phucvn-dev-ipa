@@ -166,6 +166,8 @@ pub fn build_v3_request(
     app_hash: &str,
     sec_hash: &str,
     tamper_flags: u32,
+    device_model: &str,
+    ios_version: &str,
     license_key: &str,
 ) -> Result<EncryptedExchangePacket, String> {
     let mut c_priv_bytes = Zeroizing::new([0u8; 32]);
@@ -207,6 +209,8 @@ pub fn build_v3_request(
         "app_hash": app_hash,
         "sec_hash": sec_hash,
         "tamper_flags": tamper_flags,
+        "device_model": device_model,
+        "ios_version": ios_version,
         "client_proof": proof_hex,
         "ts": ts,
     });

@@ -1555,7 +1555,7 @@ foreach ($allKeys as $k) {
                                 <th style="white-space: nowrap;">LOẠI THỜI HẠN</th>
                                 <th style="white-space: nowrap;">GÓI</th>
                                 <th style="white-space: nowrap;">TRẠNG THÁI &amp; GIỚI HẠN</th>
-                                <th>THIẾT BỊ ĐÃ KÍCH HOẠT (HWID)</th>
+                                <th>THIẾT BỊ ĐÃ KÍCH HOẠT (HWID / MÁY / iOS)</th>
                                 <th style="white-space: nowrap;">NGÀY TẠO</th>
                                 <th style="white-space: nowrap; text-align: right;">THAO TÁC</th>
                             </tr>
@@ -1669,6 +1669,9 @@ foreach ($allKeys as $k) {
                                                     $devHwidLower = strtolower($devHwid);
                                                     $banInfo = $bannedHwidMap[$devHwidLower] ?? null;
                                                     $approvedInfo = $approvedHwidMap[$devHwidLower] ?? null;
+                                                    $devModel = trim((string)($d['model'] ?? ''));
+                                                    $devIos = trim((string)($d['ios'] ?? ''));
+                                                    $devModelLabel = formatDeviceModel($devModel);
                                                 ?>
                                                     <div style="background: <?= $banInfo ? 'rgba(239,68,68,0.1)' : ($approvedInfo ? 'rgba(16,185,129,0.08)' : 'rgba(255,255,255,0.03)') ?>; border: 1px solid <?= $banInfo ? 'rgba(239,68,68,0.45)' : ($approvedInfo ? 'rgba(16,185,129,0.38)' : 'rgba(255,255,255,0.08)') ?>; border-radius: 6px; padding: 6px 8px; display: flex; justify-content: space-between; align-items: center; gap: 6px; min-width: 0;">
                                                         <div style="overflow: hidden; flex: 1; min-width: 0;">
@@ -1679,6 +1682,11 @@ foreach ($allKeys as $k) {
                                                                 <?php elseif ($approvedInfo): ?>
                                                                     <span class="badge badge-active" style="font-size:9px;padding:2px 6px;margin-left:4px;">MIỄN QUÉT BM</span>
                                                                 <?php endif; ?>
+                                                            </div>
+                                                            <div style="font-size: 10px; color: #c084fc; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="<?= htmlspecialchars($devModel !== '' ? $devModel : '') ?>">
+                                                                <i class="fa-solid fa-mobile-screen"></i>
+                                                                <?= htmlspecialchars($devModelLabel !== '' ? $devModelLabel : 'Không rõ máy') ?>
+                                                                <?php if ($devIos !== ''): ?> · iOS <?= htmlspecialchars($devIos) ?><?php endif; ?>
                                                             </div>
                                                             <div style="font-size: 10px; color: var(--text-muted); margin-top: 2px;">
                                                                 Kích hoạt: <?= htmlspecialchars($d['activated_at'] ?? 'N/A') ?>
