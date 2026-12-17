@@ -22,20 +22,21 @@ enum PatchGameCategory: String, CaseIterable, Identifiable, Hashable {
     case ffth
     case ffmax
 
+    /// Unified game tabs shown in the UI: FFVN and FFTH share identical assets (differing only by leading bundle ID).
+    static var allCases: [PatchGameCategory] { [.ffvn, .ffmax] }
+
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .ffvn: return "FFVN"
-        case .ffth: return "FFTH"
+        case .ffvn, .ffth: return "FFVN • FFTH"
         case .ffmax: return "FFMAX"
         }
     }
 
     var systemImage: String {
         switch self {
-        case .ffvn: return "gamecontroller.fill"
-        case .ffth: return "globe.asia.australia.fill"
+        case .ffvn, .ffth: return "gamecontroller.fill"
         case .ffmax: return "bolt.shield.fill"
         }
     }
@@ -45,6 +46,13 @@ enum PatchGameCategory: String, CaseIterable, Identifiable, Hashable {
         case .ffvn: return "com.garena.ffvn"
         case .ffth: return "com.dts.freefireth"
         case .ffmax: return "com.dts.freefiremax"
+        }
+    }
+
+    var targetBundleIDs: [String] {
+        switch self {
+        case .ffvn, .ffth: return ["com.garena.ffvn", "com.dts.freefireth"]
+        case .ffmax: return ["com.dts.freefiremax"]
         }
     }
 
@@ -233,13 +241,15 @@ enum BundledPatchCatalog {
     private static let bundledCounts: [PatchGameCategory: Int] = {
         var counts: [PatchGameCategory: Int] = [:]
         for spec in specs {
-            counts[spec.1, default: 0] += 1
+            let normalized: PatchGameCategory = (spec.1 == .ffth) ? .ffvn : spec.1
+            counts[normalized, default: 0] += 1
         }
         return counts
     }()
 
     static func bundledCount(for gameCategory: PatchGameCategory) -> Int {
-        bundledCounts[gameCategory] ?? 0
+        let normalized: PatchGameCategory = (gameCategory == .ffth) ? .ffvn : gameCategory
+        return bundledCounts[normalized] ?? 0
     }
 
     static func entry(for packageID: UUID) -> Entry? {
@@ -248,29 +258,27 @@ enum BundledPatchCatalog {
 
     static func gameCategory(for item: PatchLibraryItem) -> PatchGameCategory {
         if let override = PatchProjectLibrary.serverOverride(for: item),
-           let raw = override.gameCategory,
-           let gc = PatchGameCategory(rawValue: raw) {
-            return gc
+           let raw = override.gameCategory {
+            if raw == "ffvn" || raw == "ffth" || raw == "ffvn_ffth" {
+                return .ffvn
+            }
+            if raw == "ffmax" {
+                return .ffmax
+            }
         }
         if let entry = entriesByID[item.id] {
-            return entry.gameCategory
+            return entry.gameCategory == .ffth ? .ffvn : entry.gameCategory
         }
         if let bundleIDs = item.project?.allBundleIdentifiers {
-            if bundleIDs.contains("com.dts.freefireth") {
-                return .ffth
-            }
             if bundleIDs.contains("com.dts.freefiremax") {
                 return .ffmax
             }
-            if bundleIDs.contains("com.garena.ffvn") {
+            if bundleIDs.contains("com.garena.ffvn") || bundleIDs.contains("com.dts.freefireth") {
                 return .ffvn
             }
         }
         let haystack = (item.packageURL.deletingPathExtension().lastPathComponent + " " + (item.project?.name ?? ""))
             .lowercased()
-        if haystack.contains("ff_thuong") || haystack.contains("ff thường") || haystack.contains("ffth") {
-            return .ffth
-        }
         if haystack.contains("ff_max") || haystack.contains("ff max") || haystack.contains("ffmax") {
             return .ffmax
         }
@@ -756,15 +764,17 @@ enum PatchProjectLibrary {
 
         let bundledURLs: [URL]
         switch gameCategory {
-        case .ffvn:
+        case .ffvn, .ffth:
             bundledURLs = (
                 Bundle.main.urls(forResourcesWithExtension: "3105", subdirectory: bundledPatchesSubdirectory) ?? []
             ) + (
                 Bundle.main.urls(forResourcesWithExtension: "3105", subdirectory: "BundledPatches/FFVN") ?? []
             ) + (
+                Bundle.main.urls(forResourcesWithExtension: "3105", subdirectory: "BundledPatches/FFTH") ?? []
+            ) + (
                 Bundle.main.urls(forResourcesWithExtension: "3105", subdirectory: nil) ?? []
             )
-        case .ffth, .ffmax:
+        case .ffmax:
             bundledURLs = Bundle.main.urls(
                 forResourcesWithExtension: "3105",
                 subdirectory: gameCategory.bundledSubdirectory

@@ -652,7 +652,7 @@ struct PatchProjectsView: View {
                     .minimumScaleFactor(0.8)
                     .multilineTextAlignment(.leading)
 
-                Text("\(file.bundleID) · \(sizeText)")
+                Text("\(file.displayBundleLabel) · \(sizeText)")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(AppTheme.subduedText)
                     .lineLimit(1)
