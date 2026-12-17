@@ -173,6 +173,7 @@ enum ModSkin3DLoader {
 
             var elements: [SCNGeometryElement] = []
             var materials: [SCNMaterial] = []
+            let usesAlphaCutout = (part.category == .hair || part.category == .accessory) && part.minY >= 1.30
             let needsDoubleSided = (part.category == .hair || part.category == .accessory || part.category == .top)
 
             for sub in validSubmeshes {
@@ -203,8 +204,12 @@ enum ModSkin3DLoader {
                     material.diffuse.magnificationFilter = .linear
                     material.diffuse.minificationFilter = .linear
                     material.diffuse.mipFilter = .linear
-                    if part.category == .hair || part.category == .accessory {
+                    if usesAlphaCutout {
                         material.transparencyMode = .aOne
+                    } else {
+                        // Opaque clothing/body bundles often pack specular/mask data in Texture2D.A;
+                        // force opaque blending so zero-alpha mask pixels do not punch holes through garments.
+                        material.blendMode = .replace
                     }
                 } else {
                     material.diffuse.contents = fallbackTint(for: part.category, isSkin: sub.isSkinSurface)
@@ -256,6 +261,7 @@ enum ModSkin3DLoader {
         // 1. Parse all Material / UMAMaterial metadata
         var umaMaterials: [Int64: (name: String, useSkin: Bool)] = [:]
         var overlaysByName: [String: Int64] = [:]
+        var overlaysByPathID: [Int64: Int64] = [:]
         var slots: [SlotDescriptor] = []
 
         for obj in serialized.objects.values where obj.classID == 114 {
@@ -265,8 +271,11 @@ enum ModSkin3DLoader {
                     let name = fields["overlayName"]?.stringValue ?? ""
                     let texList = fields["textureList"]?.arrayValue ?? []
                     let firstTexPID = texList.first?.dictValue?["m_PathID"]?.int64Value ?? 0
-                    if !name.isEmpty, firstTexPID != 0 {
-                        overlaysByName[name] = firstTexPID
+                    if firstTexPID != 0 {
+                        overlaysByPathID[obj.pathID] = firstTexPID
+                        if !name.isEmpty {
+                            overlaysByName[name] = firstTexPID
+                        }
                     }
                 }
             } else if rootFieldNames.contains("useSkin") {
@@ -358,8 +367,8 @@ enum ModSkin3DLoader {
         for category in ModSkinSlotKind.allCases {
             let matching = slots.filter { slot in
                 guard slotCategory(for: slot.slotName) == category else { return false }
-                let matName = umaMaterials[slot.materialPathID]?.name ?? ""
-                if matName.contains("Dissolve") || matName.contains("Effect") {
+                let matName = (umaMaterials[slot.materialPathID]?.name ?? "").lowercased()
+                if matName.contains("dissolve") || matName.contains("effect") || matName.contains("outline") || matName.contains("vfx") {
                     return false
                 }
                 return true
@@ -369,9 +378,18 @@ enum ModSkin3DLoader {
             let candidates = preferredSlots.isEmpty ? matching : preferredSlots
             guard !candidates.isEmpty else { continue }
 
-            // Collect candidate meshes ordered by vertex density and specificity
+            // Prefer mesh assets with explicit slot textures/overlays or higher geometric detail over dummy stubs
             let groupedByMesh = Dictionary(grouping: candidates, by: \.meshPathID)
-            let orderedMeshIDs = groupedByMesh.keys.sorted()
+            let orderedMeshIDs = groupedByMesh.keys.sorted { lhs, rhs in
+                let lhsObj = serialized.objects[lhs]
+                let rhsObj = serialized.objects[rhs]
+                let lhsSize = lhsObj?.size ?? 0
+                let rhsSize = rhsObj?.size ?? 0
+                if lhsSize != rhsSize {
+                    return lhsSize > rhsSize
+                }
+                return lhs < rhs
+            }
 
             for meshPID in orderedMeshIDs {
                 guard let meshObj = serialized.objects[meshPID],
@@ -400,7 +418,11 @@ enum ModSkin3DLoader {
                 guard !nonEmptySubIndices.isEmpty else { continue }
 
                 var resolvedSubmeshes: [ModSkinSubMesh] = []
-                let clothTex = textureForCategory(category, forceSkin: false)
+                let slotClothTex = meshSlots.lazy
+                    .compactMap { overlaysByPathID[$0.overlayPathID] }
+                    .compactMap { textureForPID($0) }
+                    .first
+                let clothTex = slotClothTex ?? textureForCategory(category, forceSkin: false)
                 let skinTex = textureForCategory(category, forceSkin: true)
 
                 for (subIdx, indices) in nonEmptySubIndices {
@@ -478,37 +500,7 @@ enum ModSkin3DLoader {
             }
         }
 
-        // Suppress dummy Alok base meshes when a modder replaces the full character or full suit inside another slot
-        // (e.g. full-body Spider-Man/Captain inside Hair, or full-body suit inside Accessory).
-        if let fullCharPart = builtParts.first(where: { part in
-            (part.category == .hair || part.category == .accessory)
-                && part.minY <= 0.15
-                && part.maxY >= 1.45
-                && part.maxAbsX >= 0.72
-                && part.positions.count >= 2500
-        }) {
-            builtParts.removeAll { $0.id != fullCharPart.id }
-        } else if let fullSuitPart = builtParts.first(where: { part in
-            part.category == .accessory
-                && part.minY <= 0.15
-                && part.maxY >= 1.25
-                && part.maxAbsX >= 0.72
-                && part.positions.count >= 2500
-        }) {
-            builtParts.removeAll { part in
-                part.id != fullSuitPart.id && (part.category == .top || part.category == .bottom || part.category == .shoe)
-            }
-        }
-
-        let hasCustomHeadCover = builtParts.contains { part in
-            (part.category == .hair || part.category == .accessory)
-                && part.positions.count >= 2000
-                && part.minY <= 1.40
-                && part.maxY >= 1.55
-        }
-        if hasCustomHeadCover {
-            builtParts.removeAll { $0.category == .head && $0.usedHeadFallback }
-        }
+        suppressOverlappingParts(&builtParts)
 
         guard !builtParts.isEmpty else {
             throw ModSkin3DLoaderError.noGeometryFound
@@ -554,6 +546,173 @@ enum ModSkin3DLoader {
         if lower.contains("_shoe_") { return .shoe }
         if lower.contains("_accessory_") { return .accessory }
         return nil
+    }
+
+    private struct PartZoneMetrics {
+        let headVerts: Int
+        let torsoVerts: Int
+        let legVerts: Int
+        let feetVerts: Int
+    }
+
+    private static func zoneMetrics(for part: ModSkin3DPart) -> PartZoneMetrics {
+        var head = 0
+        var torso = 0
+        var legs = 0
+        var feet = 0
+        for p in part.positions {
+            let ax = abs(p.x)
+            if p.y >= 1.45 && p.y <= 1.80 && ax <= 0.28 {
+                head += 1
+            } else if p.y >= 0.85 && p.y <= 1.40 && ax <= 0.48 {
+                torso += 1
+            } else if p.y >= 0.20 && p.y <= 0.78 && ax <= 0.36 {
+                legs += 1
+            }
+            if p.y <= 0.16 && ax <= 0.32 {
+                feet += 1
+            }
+        }
+        return PartZoneMetrics(headVerts: head, torsoVerts: torso, legVerts: legs, feetVerts: feet)
+    }
+
+    private static func hasCoplanarOverlap(_ a: ModSkin3DPart, _ b: ModSkin3DPart) -> Bool {
+        guard !a.positions.isEmpty, !b.positions.isEmpty else { return false }
+        let maxYOverlap = min(a.maxY, b.maxY) - max(a.minY, b.minY)
+        guard maxYOverlap > 0.12 else { return false }
+
+        let (smaller, larger) = a.positions.count <= b.positions.count ? (a, b) : (b, a)
+        let cellSize: Float = 0.022
+        func packCell(_ p: SIMD3<Float>) -> SIMD3<Int32> {
+            SIMD3<Int32>(
+                Int32(floor(p.x / cellSize)),
+                Int32(floor(p.y / cellSize)),
+                Int32(floor(p.z / cellSize))
+            )
+        }
+
+        var occupied = Set<SIMD3<Int32>>()
+        occupied.reserveCapacity(larger.positions.count)
+        for p in larger.positions {
+            occupied.insert(packCell(p))
+        }
+
+        var hits = 0
+        let sampleStride = max(1, smaller.positions.count / 1200)
+        var sampled = 0
+        for i in stride(from: 0, to: smaller.positions.count, by: sampleStride) {
+            let p = smaller.positions[i]
+            guard p.y >= max(a.minY, b.minY), p.y <= min(a.maxY, b.maxY) else { continue }
+            sampled += 1
+            let base = packCell(p)
+            var found = false
+            outer: for dx in Int32(-1)...Int32(1) {
+                for dy in Int32(-1)...Int32(1) {
+                    for dz in Int32(-1)...Int32(1) {
+                        if occupied.contains(SIMD3<Int32>(base.x + dx, base.y + dy, base.z + dz)) {
+                            found = true
+                            break outer
+                        }
+                    }
+                }
+            }
+            if found { hits += 1 }
+        }
+        guard sampled >= 40 else { return false }
+        return Double(hits) / Double(sampled) >= 0.42
+    }
+
+    private static func suppressOverlappingParts(_ builtParts: inout [ModSkin3DPart]) {
+        guard builtParts.count > 1 else { return }
+
+        var metricsByID: [String: PartZoneMetrics] = [:]
+        for part in builtParts {
+            metricsByID[part.id] = zoneMetrics(for: part)
+        }
+
+        // 1. Suppress base slots when a single mod slot spans across torso + legs (full costume/character).
+        let fullCostumes = builtParts.filter { part in
+            guard part.category == .hair || part.category == .accessory else { return false }
+            guard let m = metricsByID[part.id] else { return false }
+            return m.torsoVerts >= 120 && m.legVerts >= 120 && part.positions.count >= 1000
+        }
+        if let dominantFull = fullCostumes.max(by: { $0.triangleCount < $1.triangleCount }),
+           let m = metricsByID[dominantFull.id] {
+            builtParts.removeAll { part in
+                if part.id == dominantFull.id { return false }
+                if part.category == .top || part.category == .bottom { return true }
+                if part.category == .shoe && m.feetVerts >= 30 { return true }
+                if part.category == .head && (m.headVerts >= 120 || part.usedHeadFallback) { return true }
+                if (part.category == .hair || part.category == .accessory) && hasCoplanarOverlap(part, dominantFull) {
+                    return true
+                }
+                return false
+            }
+        }
+
+        // 2. Suppress Bottom (and Shoe if included) when Top already models a combined jumpsuit/robe down to legs.
+        if let topPart = builtParts.first(where: { $0.category == .top }),
+           let m = metricsByID[topPart.id],
+           m.torsoVerts >= 120, m.legVerts >= 100, topPart.minY <= 0.48 {
+            builtParts.removeAll { part in
+                if part.category == .bottom { return true }
+                if part.category == .shoe && m.feetVerts >= 30 { return true }
+                return false
+            }
+        }
+
+        // 3. Suppress Top when Bottom spans full torso + legs.
+        if let bottomPart = builtParts.first(where: { $0.category == .bottom }),
+           let m = metricsByID[bottomPart.id],
+           m.torsoVerts >= 120, m.legVerts >= 120, bottomPart.maxY >= 1.25 {
+            builtParts.removeAll { $0.category == .top }
+        }
+
+        // 4. Suppress head fallback/underlying head when covered by custom Hair/Accessory helmets or masks.
+        let hasCustomHeadCover = builtParts.contains { part in
+            guard part.category == .hair || part.category == .accessory else { return false }
+            let m = metricsByID[part.id]
+            return ((m?.headVerts ?? 0) >= 150 || (part.positions.count >= 1600 && part.minY <= 1.42 && part.maxY >= 1.55))
+        }
+        if hasCustomHeadCover {
+            builtParts.removeAll { $0.category == .head && $0.usedHeadFallback }
+        }
+
+        // 5. Pairwise coplanar z-fighting elimination across remaining slots (e.g. modded Accessory over base Top/Bottom).
+        var suppressedIDs = Set<String>()
+        for i in 0..<builtParts.count {
+            let a = builtParts[i]
+            guard !suppressedIDs.contains(a.id) else { continue }
+            for j in (i + 1)..<builtParts.count {
+                let b = builtParts[j]
+                guard !suppressedIDs.contains(b.id) else { continue }
+                guard hasCoplanarOverlap(a, b) else { continue }
+                let aPriority = slotKeepScore(a, metrics: metricsByID[a.id])
+                let bPriority = slotKeepScore(b, metrics: metricsByID[b.id])
+                if aPriority >= bPriority {
+                    suppressedIDs.insert(b.id)
+                } else {
+                    suppressedIDs.insert(a.id)
+                    break
+                }
+            }
+        }
+        if !suppressedIDs.isEmpty {
+            builtParts.removeAll { suppressedIDs.contains($0.id) }
+        }
+    }
+
+    private static func slotKeepScore(_ part: ModSkin3DPart, metrics: PartZoneMetrics?) -> Int {
+        // Higher score wins when two slots occupy identical 3D surfaces:
+        // prefer non-fallback meshes, larger triangle detail, and custom Hair/Accessory overrides over base Alok slots.
+        var score = part.triangleCount
+        if !part.usedHeadFallback { score += 50_000 }
+        if part.category == .hair || part.category == .accessory {
+            if let m = metrics, (m.torsoVerts >= 100 || m.legVerts >= 100) {
+                score += 20_000
+            }
+        }
+        return score
     }
 
     private static func boundsForIndices(_ indices: [UInt16], in positions: [SIMD3<Float>]) -> (minX: Float, maxX: Float, minY: Float, maxY: Float) {
