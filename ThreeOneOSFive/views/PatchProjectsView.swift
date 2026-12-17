@@ -47,11 +47,15 @@ struct PatchProjectsView: View {
     ]
 
     private var gameProjectItems: [PatchLibraryItem] {
-        allProjectItems.filter { $0.gameCategory == selectedGameCategory }
+        BundledPatchCatalog.items(for: selectedGameCategory, from: allProjectItems)
+    }
+
+    private func effectiveProjectID(for item: PatchLibraryItem) -> UUID {
+        DevicePatchService.scopedProjectID(for: item, targetGame: selectedGameCategory)
     }
 
     private var activeGameProjectCount: Int {
-        gameProjectItems.filter { store.isApplied($0.id) }.count
+        gameProjectItems.filter { store.isApplied(effectiveProjectID(for: $0)) }.count
     }
 
     private var trimmedSearchQuery: String {
@@ -65,7 +69,7 @@ struct PatchProjectsView: View {
     private var quickFilteredItems: [PatchLibraryItem] {
         let query = trimmedSearchQuery
         return gameProjectItems.filter { item in
-            if showActiveOnly && !store.isApplied(item.id) {
+            if showActiveOnly && !store.isApplied(effectiveProjectID(for: item)) {
                 return false
             }
             if !query.isEmpty {
@@ -91,7 +95,9 @@ struct PatchProjectsView: View {
     private var visibleFeatureCategories: [PatchLibraryCategory] {
         PatchLibraryCategory.allCases.filter { category in
             if category == .modskin {
-                return selectedGameCategory == .ffvn || !projectItems(for: .modskin).isEmpty
+                return selectedGameCategory == .ffvn
+                    || selectedGameCategory == .ffth
+                    || !projectItems(for: .modskin).isEmpty
             }
             return true
         }
@@ -652,7 +658,7 @@ struct PatchProjectsView: View {
                     .minimumScaleFactor(0.8)
                     .multilineTextAlignment(.leading)
 
-                Text("\(file.displayBundleLabel) · \(sizeText)")
+                Text("\(file.bundleID) · \(sizeText)")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(AppTheme.subduedText)
                     .lineLimit(1)
@@ -840,7 +846,7 @@ struct PatchProjectsView: View {
     private var gameCategoryFilterBar: some View {
         HStack(spacing: 6) {
             ForEach(PatchGameCategory.allCases) { gameCategory in
-                let loadedCount = allProjectItems.filter { $0.gameCategory == gameCategory }.count
+                let loadedCount = BundledPatchCatalog.items(for: gameCategory, from: allProjectItems).count
                 let displayCount = store.loadedGameCategories.contains(gameCategory)
                     ? loadedCount
                     : max(loadedCount, BundledPatchCatalog.bundledCount(for: gameCategory))
@@ -913,9 +919,9 @@ struct PatchProjectsView: View {
         if selectedGameCategory != gameCategory {
             withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84)) {
                 selectedGameCategory = gameCategory
-                if gameCategory != .ffvn && selectedCategory == .modskin {
-                    let hasCustomModskin = allProjectItems.contains {
-                        $0.gameCategory == gameCategory && $0.category == .modskin
+                if gameCategory != .ffvn && gameCategory != .ffth && selectedCategory == .modskin {
+                    let hasCustomModskin = BundledPatchCatalog.items(for: gameCategory, from: allProjectItems).contains {
+                        $0.category == .modskin
                     }
                     if !hasCustomModskin {
                         selectedCategory = .aim
@@ -1051,13 +1057,20 @@ struct PatchProjectsView: View {
                 }
             }
         } else {
+            let scopedID = effectiveProjectID(for: item)
+            let applied = store.isApplied(scopedID)
+            let toggling = store.isToggling(scopedID)
             ZStack(alignment: .topTrailing) {
                 NavigationLink {
-                    PatchProjectDetailView(store: store, projectID: item.id)
+                    PatchProjectDetailView(
+                        store: store,
+                        projectID: item.id,
+                        targetGameCategory: selectedGameCategory
+                    )
                 } label: {
                 PatchProjectGridCard(
                     item: item,
-                    isApplied: store.isApplied(item.id),
+                    isApplied: applied,
                     isMaintenance: isMaintenance,
                     language: language
                 )
@@ -1065,11 +1078,11 @@ struct PatchProjectsView: View {
                 .buttonStyle(AppPressableStyle())
 
                 PatchPowerSwitch(
-                    isOn: store.isApplied(item.id),
-                    isLoading: store.isToggling(item.id),
+                    isOn: applied,
+                    isLoading: toggling,
                     isMaintenance: isMaintenance,
                     accessibilityLabel: language.text(
-                        store.isApplied(item.id)
+                        applied
                             ? "projects.toggle_disable_hint"
                             : "projects.toggle_enable_hint"
                     )
@@ -1081,7 +1094,7 @@ struct PatchProjectsView: View {
                             message: maintenanceMsg
                         ))
                     } else {
-                        store.setEnabled(enabled, for: item)
+                        store.setEnabled(enabled, for: item, targetGame: selectedGameCategory)
                     }
                 }
                 .padding(6)
@@ -1403,6 +1416,7 @@ private struct PatchProjectDetailView: View {
     @EnvironmentObject private var keyAuthManager: KeyAuthManager
     @ObservedObject var store: PatchProjectStore
     let projectID: UUID
+    var targetGameCategory: PatchGameCategory = .ffvn
     @State private var showEditor = false
     @State private var editingRule: PatchRule?
     @State private var showApplyConfirmation = false
@@ -1418,12 +1432,16 @@ private struct PatchProjectDetailView: View {
         store.items.first(where: { $0.id == projectID })
     }
 
+    private var effectiveProjectID: UUID {
+        item.map { DevicePatchService.scopedProjectID(for: $0, targetGame: targetGameCategory) } ?? projectID
+    }
+
     private var receipt: PatchTransactionReceipt? {
-        DevicePatchService.latestReceipt(projectID: projectID)
+        DevicePatchService.latestReceipt(projectID: effectiveProjectID)
     }
 
     private var isApplied: Bool {
-        store.isApplied(projectID) || receipt != nil
+        store.isApplied(effectiveProjectID) || receipt != nil
     }
 
     private var maintenanceInfo: (isMaintenance: Bool, message: String) {
@@ -1435,7 +1453,7 @@ private struct PatchProjectDetailView: View {
     }
 
     private var isBusyAny: Bool {
-        isWorking || store.isToggling(projectID)
+        isWorking || store.isToggling(effectiveProjectID)
     }
 
     private var isWorkspaceProject: Bool {
@@ -1492,7 +1510,7 @@ private struct PatchProjectDetailView: View {
                         Spacer(minLength: 8)
                         PatchPowerSwitch(
                             isOn: isApplied,
-                            isLoading: store.isToggling(item.id),
+                            isLoading: store.isToggling(effectiveProjectID),
                             isMaintenance: maint.isMaintenance,
                             accessibilityLabel: language.text(
                                 isApplied
@@ -1507,7 +1525,7 @@ private struct PatchProjectDetailView: View {
                                     rawMessage: maint.message
                                 )
                             } else {
-                                store.setEnabled(enabled, for: item)
+                                store.setEnabled(enabled, for: item, targetGame: targetGameCategory)
                             }
                         }
                     }
@@ -1852,7 +1870,11 @@ private struct PatchProjectDetailView: View {
                 let project = item.isWorkspaceSchema && item.canInspectContents
                     ? try PatchProjectLibrary.synchronizeWorkspace(item: item)
                     : baseProject
-                _ = try DevicePatchService.apply(project: project)
+                _ = try DevicePatchService.apply(
+                    project: project,
+                    targetGame: targetGameCategory,
+                    rawGameCategory: item.gameCategory
+                )
                 await MainActor.run {
                     store.reload()
                     store.refreshActivationStates()
@@ -2012,7 +2034,9 @@ private struct PatchProjectDetailView: View {
             do {
                 try DevicePatchService.resetToAppliedState(
                     receipt: receipt,
-                    project: project
+                    project: project,
+                    targetGame: targetGameCategory,
+                    rawGameCategory: item?.gameCategory
                 )
                 await MainActor.run {
                     isWorking = false

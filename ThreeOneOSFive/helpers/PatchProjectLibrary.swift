@@ -22,21 +22,20 @@ enum PatchGameCategory: String, CaseIterable, Identifiable, Hashable {
     case ffth
     case ffmax
 
-    /// Unified game tabs shown in the UI: FFVN and FFTH share identical assets (differing only by leading bundle ID).
-    static var allCases: [PatchGameCategory] { [.ffvn, .ffmax] }
-
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .ffvn, .ffth: return "FFVN • FFTH"
+        case .ffvn: return "FFVN"
+        case .ffth: return "FFTH"
         case .ffmax: return "FFMAX"
         }
     }
 
     var systemImage: String {
         switch self {
-        case .ffvn, .ffth: return "gamecontroller.fill"
+        case .ffvn: return "gamecontroller.fill"
+        case .ffth: return "globe.asia.australia.fill"
         case .ffmax: return "bolt.shield.fill"
         }
     }
@@ -240,45 +239,105 @@ enum BundledPatchCatalog {
 
     private static let bundledCounts: [PatchGameCategory: Int] = {
         var counts: [PatchGameCategory: Int] = [:]
+        var sharedKeys = Set<String>()
         for spec in specs {
-            let normalized: PatchGameCategory = (spec.1 == .ffth) ? .ffvn : spec.1
-            counts[normalized, default: 0] += 1
+            if spec.1 == .ffvn || spec.1 == .ffth {
+                sharedKeys.insert(spec.2.rawValue + "|" + normalizedSharedModName(spec.3))
+            } else {
+                counts[spec.1, default: 0] += 1
+            }
         }
+        counts[.ffvn] = sharedKeys.count
+        counts[.ffth] = sharedKeys.count
         return counts
     }()
 
     static func bundledCount(for gameCategory: PatchGameCategory) -> Int {
-        let normalized: PatchGameCategory = (gameCategory == .ffth) ? .ffvn : gameCategory
-        return bundledCounts[normalized] ?? 0
+        bundledCounts[gameCategory] ?? 0
     }
 
     static func entry(for packageID: UUID) -> Entry? {
         entriesByID[packageID]
     }
 
+    private static func normalizedSharedModName(_ raw: String) -> String {
+        var lower = raw.lowercased()
+        for token in ["ff_thuong", "ff thường", "ff thuong", "ffvn", "ffth"] {
+            lower = lower.replacingOccurrences(of: token, with: " ")
+        }
+        return lower
+            .components(separatedBy: CharacterSet.whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
+    /// Returns items visible under the given app tab.
+    /// `FFVN` and `FFTH` remain distinct tabs while sharing identical `.3105` packages uploaded once on ServerKey.
+    static func items(for targetGame: PatchGameCategory, from allItems: [PatchLibraryItem]) -> [PatchLibraryItem] {
+        guard targetGame == .ffvn || targetGame == .ffth else {
+            return allItems.filter { $0.gameCategory == targetGame }
+        }
+        let sibling: PatchGameCategory = (targetGame == .ffvn) ? .ffth : .ffvn
+        let primaryItems = allItems.filter { $0.gameCategory == targetGame }
+        let siblingItems = allItems.filter { $0.gameCategory == sibling }
+
+        var seenSHAs = Set<String>()
+        var seenNames = Set<String>()
+        for item in primaryItems {
+            let featKey = item.category?.rawValue ?? "none"
+            if let sha = PatchProjectLibrary.remoteSHA256(for: item), !sha.isEmpty {
+                seenSHAs.insert(featKey + "|" + sha.lowercased())
+            }
+            let rawTitle = item.displayName(fallback: item.packageURL.deletingPathExtension().lastPathComponent)
+            seenNames.insert(featKey + "|" + normalizedSharedModName(rawTitle))
+        }
+
+        var combined = primaryItems
+        for item in siblingItems {
+            let featKey = item.category?.rawValue ?? "none"
+            if let sha = PatchProjectLibrary.remoteSHA256(for: item), !sha.isEmpty {
+                let shaKey = featKey + "|" + sha.lowercased()
+                if seenSHAs.contains(shaKey) { continue }
+                seenSHAs.insert(shaKey)
+            }
+            let rawTitle = item.displayName(fallback: item.packageURL.deletingPathExtension().lastPathComponent)
+            let nameKey = featKey + "|" + normalizedSharedModName(rawTitle)
+            if seenNames.contains(nameKey) { continue }
+            seenNames.insert(nameKey)
+            combined.append(item)
+        }
+        return combined
+    }
+
     static func gameCategory(for item: PatchLibraryItem) -> PatchGameCategory {
         if let override = PatchProjectLibrary.serverOverride(for: item),
-           let raw = override.gameCategory {
-            if raw == "ffvn" || raw == "ffth" || raw == "ffvn_ffth" {
-                return .ffvn
-            }
-            if raw == "ffmax" {
-                return .ffmax
-            }
+           let raw = override.gameCategory,
+           let gc = PatchGameCategory(rawValue: raw) {
+            return gc
+        }
+        if let override = PatchProjectLibrary.serverOverride(for: item),
+           override.gameCategory == "ffvn_ffth" {
+            return .ffvn
         }
         if let entry = entriesByID[item.id] {
-            return entry.gameCategory == .ffth ? .ffvn : entry.gameCategory
+            return entry.gameCategory
         }
         if let bundleIDs = item.project?.allBundleIdentifiers {
+            if bundleIDs.contains("com.dts.freefireth") {
+                return .ffth
+            }
             if bundleIDs.contains("com.dts.freefiremax") {
                 return .ffmax
             }
-            if bundleIDs.contains("com.garena.ffvn") || bundleIDs.contains("com.dts.freefireth") {
+            if bundleIDs.contains("com.garena.ffvn") {
                 return .ffvn
             }
         }
         let haystack = (item.packageURL.deletingPathExtension().lastPathComponent + " " + (item.project?.name ?? ""))
             .lowercased()
+        if haystack.contains("ff_thuong") || haystack.contains("ff thường") || haystack.contains("ffth") {
+            return .ffth
+        }
         if haystack.contains("ff_max") || haystack.contains("ff max") || haystack.contains("ffmax") {
             return .ffmax
         }
@@ -1042,6 +1101,14 @@ enum PatchProjectLibrary {
             return rec.serverBundleID
         }
         return bundledServerBundleID(forFileName: item.packageURL.lastPathComponent)
+    }
+
+    static func remoteSHA256(for item: PatchLibraryItem, fileManager: FileManager = .default) -> String? {
+        let st = currentSyncState(fileManager: fileManager)
+        let pidStr = item.id.uuidString
+        return st.remoteRecords.values.first(where: {
+            $0.packageIDString == pidStr || $0.localFilename == item.packageURL.lastPathComponent
+        })?.sha256
     }
 
     static func serverOverride(for item: PatchLibraryItem, fileManager: FileManager = .default) -> ServerOverrideInfo? {

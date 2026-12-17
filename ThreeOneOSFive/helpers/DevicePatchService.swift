@@ -10,13 +10,6 @@ struct BundledOriginalFile: Identifiable, Equatable {
 
     var id: String { "\(bundleID)|\(filename)" }
 
-    var displayBundleLabel: String {
-        if DevicePatchService.sharedFFBundleIDs.contains(bundleID) {
-            return "FFVN • FFTH"
-        }
-        return bundleID
-    }
-
     var bundleURL: URL? {
         Bundle.main.url(forResource: filename, withExtension: nil, subdirectory: subdirectory)
             ?? (subdirectory == "OriginalFiles"
@@ -195,8 +188,118 @@ enum DevicePatchService {
         return UUID(uuid: tuple)
     }
 
-    static func apply(project: PatchProject) throws -> PatchTransactionReceipt {
-        let adapted = adaptiveProjectForInstalledTargets(project)
+    static func scopedProjectID(
+        baseID: UUID,
+        rawGameCategory: PatchGameCategory,
+        targetGame: PatchGameCategory
+    ) -> UUID {
+        guard (targetGame == .ffvn || targetGame == .ffth),
+              rawGameCategory != targetGame else {
+            return baseID
+        }
+        return deterministicTargetUUID(base: baseID, bundleID: targetGame.targetBundleID)
+    }
+
+    static func scopedProjectID(
+        for item: PatchLibraryItem,
+        targetGame: PatchGameCategory
+    ) -> UUID {
+        scopedProjectID(
+            baseID: item.id,
+            rawGameCategory: item.gameCategory,
+            targetGame: targetGame
+        )
+    }
+
+    static func scopedProject(
+        _ project: PatchProject,
+        rawGameCategory: PatchGameCategory,
+        targetGame: PatchGameCategory
+    ) -> PatchProject {
+        guard targetGame == .ffvn || targetGame == .ffth else {
+            return project
+        }
+        let targetBundleID = targetGame.targetBundleID
+        let scopedID = scopedProjectID(
+            baseID: project.id,
+            rawGameCategory: rawGameCategory,
+            targetGame: targetGame
+        )
+
+        var updatedBundleIDs: [String] = []
+        var seenBundles = Set<String>()
+        for bid in project.bundleIdentifiers {
+            let mapped = sharedFFBundleSet.contains(bid) ? targetBundleID : bid
+            if seenBundles.insert(mapped).inserted {
+                updatedBundleIDs.append(mapped)
+            }
+        }
+        if project.allBundleIdentifiers.contains(where: { sharedFFBundleSet.contains($0) }),
+           seenBundles.insert(targetBundleID).inserted {
+            updatedBundleIDs.append(targetBundleID)
+        }
+
+        var seenDirs = Set<String>()
+        var updatedDirs: [PatchDirectory] = []
+        for dir in project.directories {
+            let mappedBundle = sharedFFBundleSet.contains(dir.bundleID) ? targetBundleID : dir.bundleID
+            let key = mappedBundle + "\0" + dir.relativePath
+            guard seenDirs.insert(key).inserted else { continue }
+            let dirID = (mappedBundle == dir.bundleID)
+                ? dir.id
+                : deterministicTargetUUID(base: dir.id, bundleID: mappedBundle)
+            updatedDirs.append(PatchDirectory(id: dirID, bundleID: mappedBundle, relativePath: dir.relativePath))
+        }
+
+        var seenRules = Set<String>()
+        var updatedRules: [PatchRule] = []
+        for rule in project.rules {
+            let mappedBundle = sharedFFBundleSet.contains(rule.bundleID) ? targetBundleID : rule.bundleID
+            let key = mappedBundle + "\0" + rule.relativePath
+            guard seenRules.insert(key).inserted else { continue }
+            let ruleID = (mappedBundle == rule.bundleID)
+                ? rule.id
+                : deterministicTargetUUID(base: rule.id, bundleID: mappedBundle)
+            updatedRules.append(PatchRule(
+                id: ruleID,
+                bundleID: mappedBundle,
+                relativePath: rule.relativePath,
+                replacementFilename: rule.replacementFilename,
+                replacementData: rule.replacementData
+            ))
+        }
+
+        return PatchProject(
+            id: scopedID,
+            name: project.name,
+            author: project.author,
+            isPrivate: project.isPrivate,
+            createdAt: project.createdAt,
+            updatedAt: project.updatedAt,
+            bundleIdentifiers: updatedBundleIDs,
+            directories: updatedDirs,
+            rules: updatedRules
+        )
+    }
+
+    static func apply(
+        project: PatchProject,
+        targetGame: PatchGameCategory? = nil,
+        rawGameCategory: PatchGameCategory? = nil
+    ) throws -> PatchTransactionReceipt {
+        let adapted: PatchProject
+        if let targetGame, targetGame == .ffvn || targetGame == .ffth {
+            let fallbackRaw: PatchGameCategory = project.allBundleIdentifiers.contains("com.dts.freefireth") ? .ffth : .ffvn
+            adapted = scopedProject(
+                project,
+                rawGameCategory: rawGameCategory ?? fallbackRaw,
+                targetGame: targetGame
+            )
+        } else if targetGame == nil {
+            adapted = adaptiveProjectForInstalledTargets(project)
+        } else {
+            adapted = project
+        }
         let bundleIDs = orderedBundleIdentifiers(in: adapted)
         return try withResolvedContainers(bundleIDs: bundleIDs) { roots in
             try PatchTransaction.apply(
@@ -248,10 +351,22 @@ enum DevicePatchService {
 
     static func resetToAppliedState(
         receipt: PatchTransactionReceipt,
-        project: PatchProject
+        project: PatchProject,
+        targetGame: PatchGameCategory? = nil,
+        rawGameCategory: PatchGameCategory? = nil
     ) throws {
         let bundleIDs = try PatchTransaction.requiredBundleIdentifiers(for: receipt)
-        let adaptedFallback = adaptiveProjectForInstalledTargets(project)
+        let adaptedFallback: PatchProject
+        if let targetGame, targetGame == .ffvn || targetGame == .ffth {
+            let fallbackRaw: PatchGameCategory = project.allBundleIdentifiers.contains("com.dts.freefireth") ? .ffth : .ffvn
+            adaptedFallback = scopedProject(
+                project,
+                rawGameCategory: rawGameCategory ?? fallbackRaw,
+                targetGame: targetGame
+            )
+        } else {
+            adaptedFallback = adaptiveProjectForInstalledTargets(project)
+        }
         try withResolvedContainers(bundleIDs: bundleIDs) { roots in
             try PatchTransaction.resetToAppliedState(
                 receipt: receipt,
@@ -315,31 +430,13 @@ enum DevicePatchService {
     ) throws {
         guard !files.isEmpty else { return }
 
-        let needsSharedFF = files.contains { sharedFFBundleSet.contains($0.bundleID) }
-        let installedFF = needsSharedFF ? installedSharedFFBundleIDs() : []
-        if needsSharedFF && installedFF.isEmpty {
-            throw PatchPackageError.targetAppUnavailable("com.garena.ffvn / com.dts.freefireth")
-        }
-
         var payloads: [(file: BundledOriginalFile, data: Data)] = []
         for file in files {
             guard let url = file.bundleURL,
                   let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
                 throw PatchPackageError.invalidProject
             }
-            if sharedFFBundleSet.contains(file.bundleID) {
-                for targetBundle in installedFF {
-                    let adaptedFile = BundledOriginalFile(
-                        filename: file.filename,
-                        bundleID: targetBundle,
-                        relativePath: file.relativePath,
-                        subdirectory: file.subdirectory
-                    )
-                    payloads.append((adaptedFile, data))
-                }
-            } else {
-                payloads.append((file, data))
-            }
+            payloads.append((file, data))
         }
 
         let bundleIDs = Array(Set(payloads.map(\.file.bundleID)))
