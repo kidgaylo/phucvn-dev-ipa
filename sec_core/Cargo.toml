@@ -28,8 +28,9 @@ obfstr = "0.4"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
-# Embedded TLS with SPKI Certificate Pinning (no system proxy reliance)
+# Embedded TLS with SPKI Certificate Pinning + WebPKI Root Verification (blocks user-installed MITM proxy CAs, survives SSL renewals)
 rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+webpki-roots = "1.0"
 
 # Native FFI libc helpers
 libc = "0.2"

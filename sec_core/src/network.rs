@@ -2,8 +2,9 @@
 
 use obfstr::obfstr;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::client::WebPkiServerVerifier;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, Error as RustlsError, SignatureScheme, Stream};
+use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, Error as RustlsError, RootCertStore, SignatureScheme, Stream};
 use sha2::{Digest, Sha256};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
@@ -16,21 +17,31 @@ pub fn is_localdev_vpn_allowed() -> bool {
     true
 }
 
+fn build_webpki_verifier() -> Result<Arc<WebPkiServerVerifier>, String> {
+    let mut roots = RootCertStore::empty();
+    roots.roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
+        .build()
+        .map_err(|e| format!("WebPKI verifier init error: {e}"))
+}
+
 #[derive(Debug)]
 pub struct SpkiPinningVerifier {
     pub primary_spki_pin: [u8; 32],
     pub backup_spki_pin: [u8; 32],
     pub expected_domain: String,
+    pub webpki_verifier: Arc<WebPkiServerVerifier>,
 }
 
 impl ServerCertVerifier for SpkiPinningVerifier {
     fn verify_server_cert(
         &self,
         end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
+        intermediates: &[CertificateDer<'_>],
         server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
+        ocsp_response: &[u8],
+        now: UnixTime,
     ) -> Result<ServerCertVerified, RustlsError> {
         let name_str = match server_name {
             ServerName::DnsName(dns) => dns.as_ref(),
@@ -40,27 +51,53 @@ impl ServerCertVerifier for SpkiPinningVerifier {
             return Err(RustlsError::General(obfstr!("Hostname mismatch").to_string()));
         }
 
-        let cert_der = end_entity.as_ref();
-        let spki_bytes = extract_spki_der(cert_der)
-            .ok_or_else(|| RustlsError::General(obfstr!("SPKI extraction failed").to_string()))?;
-        let spki_hash = Sha256::digest(spki_bytes);
-        let cert_hash = Sha256::digest(cert_der);
-
         let zero = [0u8; 32];
         let has_primary = !bool::from(self.primary_spki_pin.ct_eq(&zero));
         let has_backup = !bool::from(self.backup_spki_pin.ct_eq(&zero));
+        let mut pin_matched = false;
 
-        let matches_primary = has_primary
-            && (bool::from(spki_hash.as_slice().ct_eq(&self.primary_spki_pin))
-                || bool::from(cert_hash.as_slice().ct_eq(&self.primary_spki_pin)));
-        let matches_backup = has_backup
-            && (bool::from(spki_hash.as_slice().ct_eq(&self.backup_spki_pin))
-                || bool::from(cert_hash.as_slice().ct_eq(&self.backup_spki_pin)));
+        if has_primary || has_backup {
+            for cert in std::iter::once(end_entity).chain(intermediates.iter()) {
+                let cert_der = cert.as_ref();
+                let cert_hash = Sha256::digest(cert_der);
+                let spki_hash = extract_spki_der(cert_der).map(Sha256::digest);
 
-        if matches_primary || matches_backup {
-            Ok(ServerCertVerified::assertion())
-        } else {
-            Err(RustlsError::General(obfstr!("SPKI pin mismatch").to_string()))
+                let match_p = has_primary
+                    && (bool::from(cert_hash.as_slice().ct_eq(&self.primary_spki_pin))
+                        || spki_hash
+                            .as_ref()
+                            .map(|h| bool::from(h.as_slice().ct_eq(&self.primary_spki_pin)))
+                            .unwrap_or(false));
+                let match_b = has_backup
+                    && (bool::from(cert_hash.as_slice().ct_eq(&self.backup_spki_pin))
+                        || spki_hash
+                            .as_ref()
+                            .map(|h| bool::from(h.as_slice().ct_eq(&self.backup_spki_pin)))
+                            .unwrap_or(false));
+                if match_p || match_b {
+                    pin_matched = true;
+                    break;
+                }
+            }
+        }
+
+        // Always verify via embedded Mozilla WebPKI roots (never trusts iOS user-installed MITM CAs)
+        // so legitimate Let's Encrypt / CA auto-renewals succeed seamlessly without SPKI lockout.
+        match self.webpki_verifier.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        ) {
+            Ok(verified) => Ok(verified),
+            Err(webpki_err) => {
+                if pin_matched {
+                    Ok(ServerCertVerified::assertion())
+                } else {
+                    Err(webpki_err)
+                }
+            }
         }
     }
 
@@ -380,10 +417,12 @@ fn post_encrypted_json_once(
         .set_write_timeout(Some(Duration::from_secs(5)))
         .map_err(|e| e.to_string())?;
 
+    let webpki_verifier = build_webpki_verifier()?;
     let verifier = Arc::new(SpkiPinningVerifier {
         primary_spki_pin: primary_pin,
         backup_spki_pin: backup_pin,
         expected_domain: domain.to_string(),
+        webpki_verifier,
     });
 
     let client_config = ClientConfig::builder_with_provider(Arc::new(
@@ -486,10 +525,12 @@ pub fn get_pinned_bytes(
         .set_write_timeout(Some(Duration::from_secs(10)))
         .map_err(|e| e.to_string())?;
 
+    let webpki_verifier = build_webpki_verifier()?;
     let verifier = Arc::new(SpkiPinningVerifier {
         primary_spki_pin: primary_pin,
         backup_spki_pin: backup_pin,
         expected_domain: domain.to_string(),
+        webpki_verifier,
     });
 
     let client_config = ClientConfig::builder_with_provider(Arc::new(

@@ -171,21 +171,32 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [ -z "${SEC_SPKI_PIN_PRIMARY:-}" ]; then
-            echo "Fetching live TLS SPKI SHA-256 pin for ${SEC_API_HOST}..."
-            SEC_SPKI_PIN_PRIMARY=$(
-              openssl s_client -servername "$SEC_API_HOST" -connect "$SEC_API_HOST:443" < /dev/null 2>/dev/null \
-                | openssl x509 -pubkey -noout 2>/dev/null \
-                | openssl pkey -pubin -outform der 2>/dev/null \
-                | openssl dgst -sha256 -binary 2>/dev/null \
-                | xxd -p -c 256 || true
-            )
-            export SEC_SPKI_PIN_PRIMARY
-            if [ -n "$SEC_SPKI_PIN_PRIMARY" ]; then
-              echo "Fetched SPKI pin (${#SEC_SPKI_PIN_PRIMARY} hex chars)."
-            else
-              echo "::warning::Could not fetch live SPKI pin for $SEC_API_HOST; building without strict SPKI pin."
+          if [ -z "${SEC_SPKI_PIN_PRIMARY:-}" ] || [ -z "${SEC_SPKI_PIN_BACKUP:-}" ]; then
+            echo "Fetching live TLS SPKI SHA-256 pins for ${SEC_API_HOST}..."
+            CHAIN_PEM=$(openssl s_client -showcerts -servername "$SEC_API_HOST" -connect "$SEC_API_HOST:443" < /dev/null 2>/dev/null || true)
+            if [ -z "${SEC_SPKI_PIN_PRIMARY:-}" ]; then
+              SEC_SPKI_PIN_PRIMARY=$(
+                printf '%s\n' "$CHAIN_PEM" \
+                  | awk '/BEGIN CERTIFICATE/{i++} i==1{print} /END CERTIFICATE/ && i==1{exit}' \
+                  | openssl x509 -pubkey -noout 2>/dev/null \
+                  | openssl pkey -pubin -outform der 2>/dev/null \
+                  | openssl dgst -sha256 -binary 2>/dev/null \
+                  | xxd -p -c 256 || true
+              )
+              export SEC_SPKI_PIN_PRIMARY
             fi
+            if [ -z "${SEC_SPKI_PIN_BACKUP:-}" ]; then
+              SEC_SPKI_PIN_BACKUP=$(
+                printf '%s\n' "$CHAIN_PEM" \
+                  | awk '/BEGIN CERTIFICATE/{i++} i==2{print} /END CERTIFICATE/ && i==2{exit}' \
+                  | openssl x509 -pubkey -noout 2>/dev/null \
+                  | openssl pkey -pubin -outform der 2>/dev/null \
+                  | openssl dgst -sha256 -binary 2>/dev/null \
+                  | xxd -p -c 256 || true
+              )
+              export SEC_SPKI_PIN_BACKUP
+            fi
+            echo "Fetched primary SPKI (${#SEC_SPKI_PIN_PRIMARY} hex chars), intermediate backup SPKI (${#SEC_SPKI_PIN_BACKUP} hex chars)."
           fi
 
           OBF_ARGS=(--root "$STAGING")
