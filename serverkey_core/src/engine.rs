@@ -640,6 +640,7 @@ pub fn handle_v3_request(
 
     enum KeyCheckOutcome {
         Ok(LicenseSummary),
+        PendingApproval(String),
         Fail(&'static str, String),
     }
 
@@ -671,6 +672,18 @@ pub fn handle_v3_request(
                     "Mã Key này không hợp lệ cho gói ứng dụng hiện tại.".to_string(),
                 ));
             }
+
+            if !rec.download_approved {
+                rec.pending_attempt = Some(json!({
+                    "hwid": req.fp,
+                    "ip": req.client_ip,
+                    "at": format_vn_time(now),
+                }));
+                return Ok(KeyCheckOutcome::PendingApproval(
+                    "Key vừa tạo đang chờ Admin duyệt trên ServerKey. Sau khi Admin duyệt, bấm Thử lại để vào App và tải file AIM / Định vị / ModSkin.".to_string(),
+                ));
+            }
+            rec.pending_attempt = None;
 
             // Compute or activate expiry_ts cleanly (fixes bug in old api_v2.php!)
             let mut exp_ts = rec
@@ -805,6 +818,33 @@ pub fn handle_v3_request(
         .map_err(|_| (500, json!({"error": "License database error"})))?;
 
     match outcome {
+        KeyCheckOutcome::PendingApproval(msg) => {
+            if req.op == "activate" {
+                storage.append_log(
+                    "KEY_PENDING_APPROVAL",
+                    &mask_key(&clean_key),
+                    &req.fp,
+                    &req.client_ip,
+                    &msg,
+                );
+            }
+            send_v3(
+                "pending_approval",
+                "KEY_PENDING_APPROVAL",
+                true,
+                false,
+                security_approved,
+                &policy.min_required_version,
+                &policy.latest_version,
+                &policy.download_url,
+                &msg,
+                None,
+                None,
+                Default::default(),
+                Default::default(),
+                LicenseSummary::default(),
+            )
+        }
         KeyCheckOutcome::Fail(code, msg) => {
             let _ = storage.check_rate_limit(&key_bucket, 300, 12, 600, now);
             let _ = storage.check_rate_limit(&ip_kf_bucket, 300, 25, 600, now);

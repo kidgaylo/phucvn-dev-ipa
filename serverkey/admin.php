@@ -427,6 +427,9 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                 'is_used' => false,
                 'used_by' => null,
                 'used_at' => null,
+                'download_approved' => false,
+                'download_approved_at' => null,
+                'download_approved_by' => null,
                 'created_at' => date('Y-m-d H:i:s')
             ];
             $createdKeys[] = $keyCode;
@@ -435,8 +438,8 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $durName = formatDurationLabel($duration);
         $devName = ($maxDevices === 0) ? 'Không giới hạn thiết bị' : "{$maxDevices} thiết bị";
         $roleLabel = strtoupper($role);
-        addLog('admin', $actor, "Tạo {$qty} Key bản quyền mới loại {$durName} (Giới hạn: {$devName})");
-        $msg = "Đã tạo thành công {$qty} Key bản quyền loại {$durName} (Giới hạn: {$devName})!";
+        addLog('admin', $actor, "Tạo {$qty} Key bản quyền mới loại {$durName} (Giới hạn: {$devName} • Chờ duyệt tải file)");
+        $msg = "Đã tạo thành công {$qty} Key bản quyền loại {$durName} ({$devName}) — đang ở trạng thái CHỜ DUYỆT. Hãy bấm Duyệt Key khi cấp cho khách để app tải được AIM / Định vị / ModSkin!";
         $_SESSION['newly_created_keys'] = $createdKeys;
         $_SESSION['newly_created_meta'] = [
             'duration' => $durName,
@@ -476,6 +479,66 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         }
         unset($k);
         saveKeys($keys);
+    }
+
+    // 7a2. Duyệt / Hủy duyệt cho phép Key tải file AIM / Định vị / ModSkin xuống App
+    elseif ($act === 'approve_key_download' || $act === 'revoke_key_download') {
+        $keyCode = strtoupper(trim((string)($_POST['key'] ?? '')));
+        $approve = ($act === 'approve_key_download');
+        $keys = getKeys();
+        foreach ($keys as &$k) {
+            if (strtoupper((string)($k['key'] ?? '')) === $keyCode) {
+                $k['download_approved'] = $approve;
+                if ($approve) {
+                    $k['download_approved_at'] = date('Y-m-d H:i:s');
+                    $k['download_approved_by'] = $actor;
+                    unset($k['pending_attempt']);
+                    addLog('APPROVE_KEY_DL', $actor, "Đã duyệt Key {$keyCode} tải file AIM / Định vị / ModSkin");
+                    $msg = "Đã duyệt Key {$keyCode}! App iOS bây giờ có thể kích hoạt và tải file AIM / Định vị / ModSkin.";
+                } else {
+                    $k['download_approved_at'] = null;
+                    $k['download_approved_by'] = null;
+                    addLog('REVOKE_KEY_DL', $actor, "Đã hủy duyệt tải file cho Key {$keyCode}");
+                    $msg = "Đã thu hồi quyền tải file của Key {$keyCode} (App sẽ khóa lại về màn hình chờ duyệt).";
+                }
+                break;
+            }
+        }
+        unset($k);
+        saveKeys($keys);
+    }
+
+    elseif ($act === 'approve_pending_keys_batch') {
+        $targetRaw = trim((string)($_POST['target_keys'] ?? ''));
+        $targetSet = [];
+        if ($targetRaw !== '') {
+            foreach (preg_split('/[\r\n,]+/', $targetRaw) as $line) {
+                $u = strtoupper(trim($line));
+                if ($u !== '') {
+                    $targetSet[$u] = true;
+                }
+            }
+        }
+        $keys = getKeys();
+        $approvedCount = 0;
+        $nowStr = date('Y-m-d H:i:s');
+        foreach ($keys as &$k) {
+            $uKey = strtoupper(trim((string)($k['key'] ?? '')));
+            if (!empty($targetSet) && empty($targetSet[$uKey])) {
+                continue;
+            }
+            if (!isKeyDownloadApproved($k)) {
+                $k['download_approved'] = true;
+                $k['download_approved_at'] = $nowStr;
+                $k['download_approved_by'] = $actor;
+                unset($k['pending_attempt']);
+                $approvedCount++;
+            }
+        }
+        unset($k);
+        saveKeys($keys);
+        addLog('APPROVE_KEY_DL_BATCH', $actor, "Đã duyệt hàng loạt {$approvedCount} key tải file AIM / Định vị / ModSkin");
+        $msg = "Đã duyệt {$approvedCount} Key! Các máy dùng những key này đã được phép vào App & tải file mod.";
     }
 
     // 7b. Reset toàn bộ Key (xóa thiết bị, làm mới thời hạn, cho phép đổi máy)
@@ -1343,9 +1406,13 @@ $totalKeys = count($allKeys);
 $unusedKeys = count(array_filter($allKeys, function($k) { return empty($k['is_used']); }));
 $nowTs = time();
 $activeRunningKeysCount = 0;
+$pendingApprovalKeysCount = 0;
 foreach ($allKeys as $k) {
     if (isKeyActiveNow($k, $nowTs)) {
         $activeRunningKeysCount++;
+    }
+    if (!isKeyDownloadApproved($k)) {
+        $pendingApprovalKeysCount++;
     }
 }
 $totalConnectedDevices = 0;
@@ -1575,7 +1642,12 @@ foreach ($allKeys as $k) {
 
         <!-- Navigation Tabs -->
         <div class="tabs">
-            <button class="tab-btn active" onclick="switchTab('keysTab', this)"><i class="fa-solid fa-key"></i> Tạo & Quản Lý 5 Loại Key</button>
+            <button class="tab-btn active" onclick="switchTab('keysTab', this)">
+                <i class="fa-solid fa-key"></i> Tạo & Quản Lý 5 Loại Key
+                <?php if ($pendingApprovalKeysCount > 0): ?>
+                    <span class="badge" style="background:rgba(245,158,11,0.22);color:#fbbf24;border:1px solid rgba(245,158,11,0.45);margin-left:4px;"><?= $pendingApprovalKeysCount ?> chờ duyệt</span>
+                <?php endif; ?>
+            </button>
             <button class="tab-btn" onclick="switchTab('securityTab', this)">
                 <i class="fa-solid fa-shield-halved"></i> Server & Cập Nhật
                 <?php if (!$isServerOpenGlobal): ?>
@@ -1655,6 +1727,17 @@ foreach ($allKeys as $k) {
                         </div>
 
                         <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                            <!-- NÚT DUYỆT NGAY CÁC KEY VỪA TẠO -->
+                            <form method="POST" style="margin:0;">
+                                <?= csrfField() ?>
+                                <input type="hidden" name="action" value="approve_pending_keys_batch">
+                                <input type="hidden" name="return_tab" value="keysTab">
+                                <input type="hidden" name="target_keys" value="<?= htmlspecialchars($allKeysText) ?>">
+                                <button type="submit" class="btn btn-success" style="padding: 9px 16px; font-size: 13px; font-weight: 700;">
+                                    <i class="fa-solid fa-circle-check"></i> Duyệt Ngay <?= count($newlyCreatedKeys) ?> Key Này
+                                </button>
+                            </form>
+
                             <!-- NÚT SAO CHÉP TẤT CẢ KEY VỪA TẠO -->
                             <button type="button" class="btn btn-primary" id="copyAllKeysBtn" onclick="copyAllCreatedKeys()" style="background: linear-gradient(135deg, #9333ea, #06b6d4); font-weight: 700; padding: 9px 18px; font-size: 13.5px; box-shadow: 0 4px 15px rgba(147, 51, 234, 0.45); cursor: pointer;">
                                 <i class="fa-solid fa-copy"></i> Sao Chép Tất Cả Key Vừa Tạo (<?= count($newlyCreatedKeys) ?>)
@@ -1824,13 +1907,25 @@ foreach ($allKeys as $k) {
                             <?= count($allKeys) ?> key
                         </span>
                     </span>
-                    <form method="POST" style="display:inline;" onsubmit="return confirm('CẢNH BÁO: Reset toàn bộ thiết bị của TẤT CẢ các key trong hệ thống? Khách hàng sẽ được phép kích hoạt lại trên máy mới.');">
-                        <?= csrfField() ?>
-                        <input type="hidden" name="action" value="reset_all_keys">
-                        <button type="submit" class="btn btn-warning btn-sm" title="Reset tất cả thiết bị của mọi key">
-                            <i class="fa-solid fa-arrows-rotate"></i> Reset Tất Cả Thiết Bị
-                        </button>
-                    </form>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                        <?php if ($pendingApprovalKeysCount > 0): ?>
+                            <form method="POST" style="display:inline;" onsubmit="return confirm('Duyệt cho phép tải file AIM / Định vị / ModSkin cho toàn bộ <?= (int)$pendingApprovalKeysCount ?> key đang chờ?');">
+                                <?= csrfField() ?>
+                                <input type="hidden" name="action" value="approve_pending_keys_batch">
+                                <input type="hidden" name="return_tab" value="keysTab">
+                                <button type="submit" class="btn btn-success btn-sm">
+                                    <i class="fa-solid fa-check-double"></i> Duyệt Tất Cả Key Chờ (<?= (int)$pendingApprovalKeysCount ?>)
+                                </button>
+                            </form>
+                        <?php endif; ?>
+                        <form method="POST" style="display:inline;" onsubmit="return confirm('CẢNH BÁO: Reset toàn bộ thiết bị của TẤT CẢ các key trong hệ thống? Khách hàng sẽ được phép kích hoạt lại trên máy mới.');">
+                            <?= csrfField() ?>
+                            <input type="hidden" name="action" value="reset_all_keys">
+                            <button type="submit" class="btn btn-warning btn-sm" title="Reset tất cả thiết bị của mọi key">
+                                <i class="fa-solid fa-arrows-rotate"></i> Reset Tất Cả Thiết Bị
+                            </button>
+                        </form>
+                    </div>
                 </div>
 
                 <!-- THANH TÌM KIẾM VÀ BỘ LỌC KEY THÔNG MINH -->
@@ -1847,6 +1942,8 @@ foreach ($allKeys as $k) {
                         <!-- Lọc trạng thái -->
                         <select id="filterKeyStatus" class="form-select" style="width: auto; height: 38px; font-size: 12.5px; padding: 0 12px;" onchange="filterKeys()">
                             <option value="all">⚡ Tất cả trạng thái</option>
+                            <option value="pending_approval">⏳ Chờ Admin duyệt tải file</option>
+                            <option value="download_approved">✅ Đã duyệt tải file</option>
                             <option value="running">🟢 Đang hoạt động (còn hạn)</option>
                             <option value="unused">✨ Chưa dùng (0 máy)</option>
                             <option value="in_use">📱 Đang dùng</option>
@@ -1911,6 +2008,11 @@ foreach ($allKeys as $k) {
                                     $statusSlug = 'full';
                                 }
                                 $expInfo = formatKeyExpiryInfo($k, $nowTs);
+                                $isDownloadApproved = isKeyDownloadApproved($k);
+                                $pendingAttempt = is_array($k['pending_attempt'] ?? null) ? $k['pending_attempt'] : null;
+                                if ($pendingAttempt && !empty($pendingAttempt['hwid'])) {
+                                    $hwidsJoined = trim($hwidsJoined . ' ' . $pendingAttempt['hwid']);
+                                }
                             ?>
                                 <tr class="key-row" 
                                     data-key="<?= strtolower(htmlspecialchars($k['key'])) ?>"
@@ -1918,6 +2020,7 @@ foreach ($allKeys as $k) {
                                     data-role="<?= strtolower(htmlspecialchars($k['role'] ?? 'vip')) ?>"
                                     data-status="<?= $statusSlug ?>"
                                     data-life="<?= htmlspecialchars($expInfo['state']) ?>"
+                                    data-approved="<?= $isDownloadApproved ? '1' : '0' ?>"
                                     data-hwids="<?= strtolower(htmlspecialchars($hwidsJoined)) ?>"
                                 >
                                     <td style="white-space: nowrap;">
@@ -1973,6 +2076,18 @@ foreach ($allKeys as $k) {
                                             </span>
                                         <?php endif; ?>
 
+                                        <div style="margin-top: 6px;">
+                                            <?php if ($isDownloadApproved): ?>
+                                                <span class="badge badge-active" style="font-size: 10px; background: rgba(16,185,129,0.16); color: #34d399; border: 1px solid rgba(16,185,129,0.35);">
+                                                    <i class="fa-solid fa-cloud-arrow-down"></i> Đã duyệt tải AIM/ESP/ModSkin
+                                                </span>
+                                            <?php else: ?>
+                                                <span class="badge" style="font-size: 10px; background: rgba(245,158,11,0.18); color: #fbbf24; border: 1px solid rgba(245,158,11,0.45);">
+                                                    <i class="fa-solid fa-hourglass-half"></i> Chờ duyệt mới được tải file
+                                                </span>
+                                            <?php endif; ?>
+                                        </div>
+
                                         <!-- Điều chỉnh số thiết bị tối đa trực tiếp -->
                                         <div style="margin-top: 8px;">
                                             <form method="POST" style="display:inline-flex; align-items:center; gap: 4px;" title="Đổi giới hạn thiết bị cho key này">
@@ -1992,6 +2107,21 @@ foreach ($allKeys as $k) {
                                         </div>
                                     </td>
                                     <td>
+                                        <?php if (!$isDownloadApproved && $pendingAttempt && !empty($pendingAttempt['hwid'])): ?>
+                                            <div style="background: rgba(245,158,11,0.10); border: 1px dashed rgba(245,158,11,0.45); border-radius: 6px; padding: 6px 8px; margin-bottom: 6px; font-size: 11px;">
+                                                <div style="color: #fbbf24; font-weight: 700; margin-bottom: 2px;">
+                                                    <i class="fa-solid fa-bell"></i> Máy đang chờ Admin duyệt:
+                                                </div>
+                                                <div style="font-family: monospace; color: #fde68a; word-break: break-all;">
+                                                    <?= htmlspecialchars((string)$pendingAttempt['hwid']) ?>
+                                                </div>
+                                                <div style="color: var(--text-muted); font-size: 10px; margin-top: 2px;">
+                                                    <?= htmlspecialchars(formatDeviceModel((string)($pendingAttempt['model'] ?? ''))) ?>
+                                                    <?php if (!empty($pendingAttempt['ios'])): ?> · iOS <?= htmlspecialchars((string)$pendingAttempt['ios']) ?><?php endif; ?>
+                                                    <?php if (!empty($pendingAttempt['at'])): ?> · <?= htmlspecialchars((string)$pendingAttempt['at']) ?><?php endif; ?>
+                                                </div>
+                                            </div>
+                                        <?php endif; ?>
                                         <?php if (empty($k['devices'])): ?>
                                             <span style="color:#64748b; font-size: 12px;"><i class="fa-solid fa-circle-minus"></i> Chưa có máy nào</span>
                                         <?php else: ?>
@@ -2093,6 +2223,21 @@ foreach ($allKeys as $k) {
                                     </td>
                                     <td style="white-space: nowrap; text-align: right;">
                                         <div style="display: inline-flex; align-items: center; gap: 4px; flex-wrap: nowrap;">
+                                            <form method="POST" style="margin: 0;">
+                                                <?= csrfField() ?>
+                                                <input type="hidden" name="action" value="<?= $isDownloadApproved ? 'revoke_key_download' : 'approve_key_download' ?>">
+                                                <input type="hidden" name="return_tab" value="keysTab">
+                                                <input type="hidden" name="key" value="<?= htmlspecialchars($k['key']) ?>">
+                                                <?php if ($isDownloadApproved): ?>
+                                                    <button type="submit" class="btn btn-sm" style="padding: 5px 8px; background: rgba(148,163,184,0.16); color: #cbd5e1;" title="Hủy duyệt quyền tải file của Key này">
+                                                        <i class="fa-solid fa-lock"></i> Khóa tải
+                                                    </button>
+                                                <?php else: ?>
+                                                    <button type="submit" class="btn btn-success btn-sm" style="padding: 5px 10px; font-weight: 700;" title="Duyệt Key này để App được phép tải AIM / Định vị / ModSkin">
+                                                        <i class="fa-solid fa-circle-check"></i> Duyệt Key
+                                                    </button>
+                                                <?php endif; ?>
+                                            </form>
                                             <?php $isKeyRevoked = in_array(strtolower((string)($k['status'] ?? 'active')), ['revoked', 'banned', 'disabled'], true); ?>
                                             <form method="POST" style="margin: 0;">
                                                 <?= csrfField() ?>
@@ -3119,10 +3264,13 @@ foreach ($allKeys as $k) {
                 var role = row.getAttribute('data-role') || '';
                 var status = row.getAttribute('data-status') || '';
                 var life = row.getAttribute('data-life') || '';
+                var approved = row.getAttribute('data-approved') || '1';
                 var textContent = row.textContent.toLowerCase();
 
                 var matchesQuery = !query || key.includes(query) || hwids.includes(query) || textContent.includes(query);
                 var matchesStatus = (statusFilter === 'all')
+                    || (statusFilter === 'pending_approval' && approved === '0')
+                    || (statusFilter === 'download_approved' && approved === '1')
                     || ((statusFilter === 'running' || statusFilter === 'expired' || statusFilter === 'revoked')
                         ? (life === statusFilter)
                         : (status === statusFilter));

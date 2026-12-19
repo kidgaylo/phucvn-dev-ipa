@@ -90,6 +90,10 @@ struct ThreeOneOSFiveApp: App {
     }
 
     private func syncServerPresetCatalog(force: Bool) {
+        guard case .unlocked(let ticket) = keyAuthManager.phase,
+              SecCoreBridge.shared.isActiveTicketValid(ticket) else {
+            return
+        }
         let rawStatuses = keyAuthManager.presetStatuses
         guard !rawStatuses.isEmpty else { return }
         var converted: [String: ServerPresetCatalogEntry] = [:]

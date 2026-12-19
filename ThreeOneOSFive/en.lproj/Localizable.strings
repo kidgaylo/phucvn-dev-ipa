@@ -687,6 +687,10 @@
 "gate.tampered_title" = "Build Integrity Blocked";
 "gate.tampered_message" = "This build has been revoked, modified, or tampered with.";
 "gate.tampered_hwid_hint" = "Copy your HWID below and ask Admin to approve security on ServerKey, then tap Retry.";
+"gate.pending_approval_title" = "Waiting for Admin Approval";
+"gate.pending_approval_message" = "Newly created keys must be approved by Admin on ServerKey before the app unlocks and downloads AIM / ESP / ModSkin files.";
+"gate.check_approval_button" = "Check Approval Again";
+"gate.use_other_key_button" = "Enter Another Key";
 "gate.force_update_title" = "Update Required";
 "gate.force_update_message" = "Please install the latest version to continue.";
 "gate.download_update" = "Download Update";

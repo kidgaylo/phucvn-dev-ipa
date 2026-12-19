@@ -84,6 +84,7 @@ enum SecurityGatePhase: Equatable {
     case deviceBanned(String)
     case forceUpdate(message: String, minVersion: String, latestVersion: String, downloadURL: String)
     case tampered(String)
+    case pendingApproval(String)
     case requiresKey(message: String?)
     case unlocked(ticket: String)
 }
@@ -225,7 +226,7 @@ final class KeyAuthManager: ObservableObject {
         }.value
 
         if !resp.ok {
-            handleNonOkResponse(resp, isAuto: isAuto)
+            handleNonOkResponse(resp, isAuto: isAuto, submittedKey: key)
             return
         }
 
@@ -295,6 +296,11 @@ final class KeyAuthManager: ObservableObject {
         lastForegroundHeartbeatAt = Date()
 
         if !resp.ok {
+            if resp.status == "pending_approval" || resp.code == "KEY_PENDING_APPROVAL" {
+                lockSessionOnly()
+                phase = .pendingApproval(resp.message)
+                return
+            }
             if resp.status == "tampered" || resp.code == "TAMPER_DETECTED" {
                 SecCoreBridge.shared.applyServerSecurityBypass(false)
                 lockWithSessionWipe(tamperMessage: resp.message)
@@ -368,10 +374,21 @@ final class KeyAuthManager: ObservableObject {
                 downloadURL: resp.downloadURL
             )
         }
+        if resp.status == "pending_approval" || resp.code == "KEY_PENDING_APPROVAL" {
+            return .pendingApproval(resp.message)
+        }
         return nil
     }
 
-    private func handleNonOkResponse(_ resp: SecAuthResponse, isAuto: Bool) {
+    private func handleNonOkResponse(_ resp: SecAuthResponse, isAuto: Bool, submittedKey: String? = nil) {
+        if resp.status == "pending_approval" || resp.code == "KEY_PENDING_APPROVAL" {
+            if let submittedKey, !submittedKey.isEmpty {
+                KeychainLicenseVault.saveLicenseKey(submittedKey)
+            }
+            lockSessionOnly()
+            phase = .pendingApproval(resp.message)
+            return
+        }
         if resp.status == "tampered" || resp.code == "TAMPER_DETECTED" {
             SecCoreBridge.shared.applyServerSecurityBypass(false)
             lockWithSessionWipe(tamperMessage: resp.message)
@@ -590,6 +607,38 @@ struct KeyGatekeeperView: View {
                 ) {
                     manager.retry()
                 }
+
+            case .pendingApproval(let detail):
+                VStack(spacing: 14) {
+                    AppRowIcon(systemName: "clock.badge.checkmark.fill", tint: AppTheme.warning, symbolSize: 22, frameSize: 52)
+                    Text(language.text("gate.pending_approval_title"))
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(.white)
+                    Text(detail.isEmpty ? language.text("gate.pending_approval_message") : detail)
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.subduedText)
+                        .multilineTextAlignment(.center)
+                    Button {
+                        manager.retry()
+                    } label: {
+                        Text(language.text("gate.check_approval_button"))
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(AppTheme.pageBackground)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .background(AppTheme.goldGradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(AppPressableStyle())
+                    Button {
+                        manager.logout()
+                    } label: {
+                        Text(language.text("gate.use_other_key_button"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentSoft)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .frame(maxWidth: .infinity)
 
             case .forceUpdate(let message, let minVersion, let latestVersion, let downloadURL):
                 VStack(spacing: 14) {

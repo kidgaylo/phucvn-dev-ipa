@@ -731,6 +731,11 @@ function normalizeKey(&$k) {
     if (!isset($k['status']) || $k['status'] === '') {
         $k['status'] = 'active';
     }
+    if (!array_key_exists('download_approved', $k)) {
+        $k['download_approved'] = true;
+    } else {
+        $k['download_approved'] = !empty($k['download_approved']);
+    }
     $k['bonus_seconds'] = max(0, intval($k['bonus_seconds'] ?? 0));
     if (!isset($k['devices']) || !is_array($k['devices'])) {
         $k['devices'] = [];
@@ -748,6 +753,13 @@ function normalizeKey(&$k) {
         }
     }
     return $k;
+}
+
+function isKeyDownloadApproved(array $k): bool {
+    if (!array_key_exists('download_approved', $k)) {
+        return true;
+    }
+    return !empty($k['download_approved']);
 }
 
 function keyDurationSeconds($dur): ?int {

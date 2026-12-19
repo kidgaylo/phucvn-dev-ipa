@@ -374,6 +374,10 @@ pub struct LicenseKeyRecord {
     pub role: String,
     #[serde(default = "default_status")]
     pub status: String,
+    #[serde(default = "default_true")]
+    pub download_approved: bool,
+    #[serde(default)]
+    pub pending_attempt: Option<Value>,
     #[serde(default)]
     pub bound_packages: Vec<String>,
     #[serde(flatten)]

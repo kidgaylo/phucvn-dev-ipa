@@ -236,20 +236,35 @@ final class CoreEngine {
         return hash('sha256', '3105-PRESET-DL-FB|' . $fallback, true);
     }
 
-    public static function signPresetDownloadPath(string $idHex, string $sha256, int $exp): string {
-        $sig = hash_hmac('sha256', "PDL|{$idHex}|{$sha256}|{$exp}", self::downloadHmacKey());
-        return '/preset_dl.php?id=' . rawurlencode($idHex) . '&exp=' . $exp . '&sig=' . $sig;
+    public static function signPresetDownloadPath(string $idHex, string $sha256, int $exp, string $keyHash = ''): string {
+        $kh = strtolower(trim($keyHash));
+        $payload = $kh !== ''
+            ? "PDL|{$idHex}|{$sha256}|{$exp}|{$kh}"
+            : "PDL|{$idHex}|{$sha256}|{$exp}";
+        $sig = hash_hmac('sha256', $payload, self::downloadHmacKey());
+        $url = '/preset_dl.php?id=' . rawurlencode($idHex) . '&exp=' . $exp;
+        if ($kh !== '') {
+            $url .= '&kh=' . rawurlencode($kh);
+        }
+        return $url . '&sig=' . $sig;
     }
 
-    public static function verifyPresetDownloadSig(string $idHex, string $sha256, int $exp, string $sig): bool {
+    public static function verifyPresetDownloadSig(string $idHex, string $sha256, int $exp, string $sig, string $keyHash = ''): bool {
+        $kh = strtolower(trim($keyHash));
         if ($exp < time() || !preg_match('/^[0-9a-f]{32}$/i', $idHex) || !preg_match('/^[0-9a-f]{64}$/i', $sha256) || !preg_match('/^[0-9a-f]{64}$/i', $sig)) {
             return false;
         }
-        $expected = hash_hmac('sha256', 'PDL|' . strtolower($idHex) . '|' . strtolower($sha256) . '|' . $exp, self::downloadHmacKey());
+        if ($kh !== '' && !preg_match('/^[0-9a-f]{16}$/', $kh)) {
+            return false;
+        }
+        $payload = $kh !== ''
+            ? 'PDL|' . strtolower($idHex) . '|' . strtolower($sha256) . '|' . $exp . '|' . $kh
+            : 'PDL|' . strtolower($idHex) . '|' . strtolower($sha256) . '|' . $exp;
+        $expected = hash_hmac('sha256', $payload, self::downloadHmacKey());
         return hash_equals($expected, strtolower($sig));
     }
 
-    public static function resolvePresetPolicies(array $settings, bool $includeDownloadUrls = false): array {
+    public static function resolvePresetPolicies(array $settings, bool $includeDownloadUrls = false, string $keyHash = ''): array {
         $raw = (isset($settings['preset_policies']) && is_array($settings['preset_policies']))
             ? $settings['preset_policies']
             : [];
@@ -339,7 +354,7 @@ final class CoreEngine {
                 'size_bytes' => max(0, intval($cp['size_bytes'] ?? 0)),
             ];
             if ($includeDownloadUrls) {
-                $entry['download_path'] = self::signPresetDownloadPath($cidHex, $sha, $expTs);
+                $entry['download_path'] = self::signPresetDownloadPath($cidHex, $sha, $expTs, $keyHash);
             }
             $out[$cidHex] = $entry;
         }
@@ -758,6 +773,27 @@ final class CoreEngine {
                     return ['ok' => false, 'code' => 'PACKAGE_DENIED', 'msg' => 'Mã Key không hợp lệ cho gói ứng dụng này.'];
                 }
 
+                if (!isKeyDownloadApproved($rec)) {
+                    $rec['pending_attempt'] = [
+                        'hwid' => $fpHex,
+                        'model' => $deviceModel,
+                        'ios' => $iosVersion,
+                        'ip' => $clientIp,
+                        'at' => date('Y-m-d H:i:s', $now),
+                    ];
+                    $dirty = true;
+                    return [
+                        'ok' => false,
+                        'status' => 'pending_approval',
+                        'code' => 'KEY_PENDING_APPROVAL',
+                        'msg' => 'Key vừa tạo đang chờ Admin duyệt trên ServerKey. Sau khi Admin duyệt, bấm Thử lại để vào App và tải file AIM / Định vị / ModSkin.',
+                    ];
+                }
+                if (isset($rec['pending_attempt'])) {
+                    unset($rec['pending_attempt']);
+                    $dirty = true;
+                }
+
                 $durSecs = self::durationSeconds((string)($rec['duration'] ?? '30d'));
                 $isPerm = ($durSecs === null);
                 $bonusSecs = max(0, intval($rec['bonus_seconds'] ?? 0));
@@ -829,6 +865,7 @@ final class CoreEngine {
                 $remSecs = $isPerm ? PHP_INT_MAX : max(0, $expTs - $now);
                 return [
                     'ok' => true,
+                    'key_hash' => substr(hash('sha256', strtoupper(trim((string)$rec['key']))), 0, 16),
                     'summary' => [
                         'valid' => true,
                         'key_masked' => self::maskKey((string)$rec['key']),
@@ -846,14 +883,19 @@ final class CoreEngine {
         });
 
         if (empty($outcome['ok'])) {
-            self::checkRateLimit($keyBucket, 300, 12, 600, $now);
-            self::checkRateLimit("ip_kf:$clientIp", 300, 25, 600, $now);
-            addLog($outcome['code'], self::maskKey($cleanKey), $outcome['msg'], $clientIp, $fpHex);
-            return $sendV3('denied', $outcome['code'], true, false, $policy, $outcome['msg']);
+            $denialStatus = (string)($outcome['status'] ?? 'denied');
+            if ($outcome['code'] !== 'KEY_PENDING_APPROVAL') {
+                self::checkRateLimit($keyBucket, 300, 12, 600, $now);
+                self::checkRateLimit("ip_kf:$clientIp", 300, 25, 600, $now);
+            }
+            if ($outcome['code'] !== 'KEY_PENDING_APPROVAL' || $op === 'activate') {
+                addLog($outcome['code'], self::maskKey($cleanKey), $outcome['msg'], $clientIp, $fpHex);
+            }
+            return $sendV3($denialStatus, $outcome['code'], true, false, $policy, $outcome['msg']);
         }
 
         $ephKey = bin2hex(random_bytes(32));
-        $presetStatusesSigned = self::resolvePresetPolicies($settings, true);
+        $presetStatusesSigned = self::resolvePresetPolicies($settings, true, (string)($outcome['key_hash'] ?? ''));
         $bundleKeys = $this->deriveBundleKeys($presetStatusesSigned);
         $sessionToken = hash('sha256', "{$ephKey}|{$fpHex}|{$pkg}|{$now}");
         addLog('KEY_ACTIVATED', $outcome['summary']['key_masked'], "ver={$authVer} model={$deviceModel} ios={$iosVersion}", $clientIp, $fpHex);

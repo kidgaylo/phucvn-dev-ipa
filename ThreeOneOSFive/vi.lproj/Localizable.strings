@@ -692,6 +692,10 @@
 "gate.tampered_title" = "Bản dựng không hợp lệ";
 "gate.tampered_message" = "Bản dựng này đã bị thu hồi hoặc phát hiện chỉnh sửa.";
 "gate.tampered_hwid_hint" = "Sao chép mã HWID bên dưới và gửi Admin duyệt bảo mật trên ServerKey, sau đó bấm Thử lại.";
+"gate.pending_approval_title" = "Chờ Admin duyệt Key";
+"gate.pending_approval_message" = "Key vừa tạo cần được Admin bấm Duyệt trên ServerKey thì App mới mở khóa và tải file AIM / Định vị / ModSkin xuống.";
+"gate.check_approval_button" = "Kiểm tra lại trạng thái duyệt";
+"gate.use_other_key_button" = "Nhập mã Key khác";
 "gate.force_update_title" = "Bắt buộc cập nhật";
 "gate.force_update_message" = "Phiên bản này đã cũ hoặc bị thu hồi. Vui lòng tải bản mới nhất để tiếp tục.";
 "gate.download_update" = "Tải bản cập nhật";

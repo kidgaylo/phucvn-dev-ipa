@@ -687,6 +687,10 @@
 "gate.tampered_title" = "빌드 무결성 차단";
 "gate.tampered_message" = "이 빌드는 폐기되었거나 변조가 감지되었습니다.";
 "gate.tampered_hwid_hint" = "아래 HWID를 복사하여 관리자에게 ServerKey 보안 승인을 요청한 뒤 다시 시도를 누르세요.";
+"gate.pending_approval_title" = "관리자 승인 대기 중";
+"gate.pending_approval_message" = "새로 생성된 키는 ServerKey에서 관리자가 승인해야 앱 잠금이 해제되고 AIM / ESP / ModSkin 파일을 다운로드할 수 있습니다.";
+"gate.check_approval_button" = "승인 상태 다시 확인";
+"gate.use_other_key_button" = "다른 키 입력";
 "gate.force_update_title" = "업데이트 필요";
 "gate.force_update_message" = "계속하려면 최신 버전을 설치하세요.";
 "gate.download_update" = "업데이트 다운로드";
