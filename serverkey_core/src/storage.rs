@@ -1,5 +1,13 @@
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use chacha20poly1305::{
+    aead::{Aead, KeyInit, Payload},
+    XChaCha20Poly1305, XNonce,
+};
+use rand::rngs::OsRng;
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -452,11 +460,23 @@ pub struct RateBucket {
 
 pub struct Storage {
     pub data_dir: PathBuf,
+    pub keys_vault_key: Option<[u8; 32]>,
 }
 
 impl Storage {
     pub fn new(data_dir: PathBuf) -> Self {
-        Self { data_dir }
+        Self {
+            data_dir,
+            keys_vault_key: None,
+        }
+    }
+
+    pub fn new_with_vault(data_dir: PathBuf, env_map: &HashMap<String, String>) -> Self {
+        let vault_key = resolve_keys_vault_key(env_map, &data_dir);
+        Self {
+            data_dir,
+            keys_vault_key: vault_key,
+        }
     }
 
     pub fn load_settings(&self) -> Result<ServerSettings, String> {
@@ -596,9 +616,13 @@ impl Storage {
         F: FnOnce(&mut Vec<LicenseKeyRecord>) -> Result<T, String>,
     {
         with_locked_file(&self.data_dir, "keys.json", |p| {
-            let mut keys: Vec<LicenseKeyRecord> = read_json_or_default(p)?;
+            let mut keys: Vec<LicenseKeyRecord> = read_keys_vault(p, self.keys_vault_key.as_ref())?;
             let res = mutator(&mut keys)?;
-            write_json_atomic(p, &keys)?;
+            if let Some(vault_key) = self.keys_vault_key.as_ref() {
+                write_keys_vault(p, &keys, vault_key)?;
+            } else {
+                write_json_atomic(p, &keys)?;
+            }
             Ok(res)
         })
     }
@@ -624,4 +648,139 @@ impl Storage {
             write_json_atomic(p, &logs)
         });
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct EncryptedKeysEnvelope {
+    enc_v: u32,
+    #[serde(default)]
+    alg: String,
+    #[serde(default)]
+    nonce: String,
+    ct: String,
+}
+
+pub fn resolve_keys_vault_key(
+    env_map: &HashMap<String, String>,
+    data_dir: &Path,
+) -> Option<[u8; 32]> {
+    if let Some(explicit) = env_map.get("KEYS_VAULT_KEY_HEX") {
+        let trimmed = explicit.trim();
+        if trimmed.len() == 64 {
+            if let Ok(bytes) = hex::decode(trimmed) {
+                if bytes.len() == 32 {
+                    let mut out = [0u8; 32];
+                    out.copy_from_slice(&bytes);
+                    return Some(out);
+                }
+            }
+        }
+    }
+
+    let mut parts = Vec::new();
+    for env_name in [
+        "SERVER_X25519_PRIV_HEX",
+        "SERVER_ED25519_PRIV_HEX",
+        "BUNDLE_PATCH_MASTER_KEY_HEX",
+        "PRE_SHARED_PEPPER",
+        "CI_SYNC_SECRET",
+    ] {
+        if let Some(v) = env_map.get(env_name) {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with("REPLACE_WITH_") {
+                parts.push(format!("{env_name}={trimmed}"));
+            }
+        }
+    }
+    if !parts.is_empty() {
+        let joined = format!("3105-KEYS-VAULT-V1|{}", parts.join("|"));
+        let digest = Sha256::digest(joined.as_bytes());
+        let mut out = [0u8; 32];
+        out.copy_from_slice(digest.as_slice());
+        return Some(out);
+    }
+
+    let key_file = data_dir.join(".keys_vault.key");
+    if let Ok(raw) = fs::read_to_string(&key_file) {
+        let trimmed = raw.trim();
+        if trimmed.len() == 64 {
+            if let Ok(bytes) = hex::decode(trimmed) {
+                if bytes.len() == 32 {
+                    let mut out = [0u8; 32];
+                    out.copy_from_slice(&bytes);
+                    return Some(out);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn read_keys_vault(
+    path: &Path,
+    vault_key: Option<&[u8; 32]>,
+) -> Result<Vec<LicenseKeyRecord>, String> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let raw = fs::read_to_string(path).map_err(|e| format!("Read failed: {e}"))?;
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    if let Ok(env) = serde_json::from_str::<EncryptedKeysEnvelope>(&raw) {
+        if env.enc_v == 1 && !env.ct.is_empty() {
+            if !env.alg.is_empty() && !env.alg.eq_ignore_ascii_case("xchacha20poly1305") {
+                return Err(format!("Unsupported keys vault alg: {}", env.alg));
+            }
+            let key = vault_key.ok_or_else(|| "Missing keys vault decryption key".to_string())?;
+            let nonce_bytes =
+                hex::decode(env.nonce.trim()).map_err(|_| "Invalid vault nonce".to_string())?;
+            if nonce_bytes.len() != 24 {
+                return Err("Invalid vault nonce length".to_string());
+            }
+            let ct = B64
+                .decode(env.ct.trim())
+                .map_err(|_| "Invalid vault base64 ciphertext".to_string())?;
+            let cipher = XChaCha20Poly1305::new(key.into());
+            let pt = cipher
+                .decrypt(
+                    XNonce::from_slice(&nonce_bytes),
+                    Payload {
+                        msg: &ct,
+                        aad: b"3105-KEYS-VAULT-V1",
+                    },
+                )
+                .map_err(|_| "Failed to decrypt keys vault".to_string())?;
+            return serde_json::from_slice(&pt)
+                .map_err(|e| format!("Invalid decrypted keys JSON: {e}"));
+        }
+    }
+    serde_json::from_str(&raw).map_err(|e| format!("Invalid keys JSON: {e}"))
+}
+
+fn write_keys_vault(
+    path: &Path,
+    keys: &[LicenseKeyRecord],
+    vault_key: &[u8; 32],
+) -> Result<(), String> {
+    let plain = serde_json::to_vec(keys).map_err(|e| format!("Serialize keys error: {e}"))?;
+    let mut nonce = [0u8; 24];
+    OsRng.fill_bytes(&mut nonce);
+    let cipher = XChaCha20Poly1305::new(vault_key.into());
+    let ct = cipher
+        .encrypt(
+            XNonce::from_slice(&nonce),
+            Payload {
+                msg: &plain,
+                aad: b"3105-KEYS-VAULT-V1",
+            },
+        )
+        .map_err(|_| "Encrypt keys vault error".to_string())?;
+    let envelope = EncryptedKeysEnvelope {
+        enc_v: 1,
+        alg: "xchacha20poly1305".to_string(),
+        nonce: hex::encode(nonce),
+        ct: B64.encode(ct),
+    };
+    write_json_atomic(path, &envelope)
 }

@@ -1906,6 +1906,11 @@ foreach ($allKeys as $k) {
                         <span id="keyCountBadge" class="badge badge-member" style="font-size: 11.5px; margin-left: 8px;">
                             <?= count($allKeys) ?> key
                         </span>
+                        <?php if (isKeysVaultEncryptedOnDisk()): ?>
+                            <span class="badge badge-active" style="font-size: 10.5px; margin-left: 6px; background: rgba(16,185,129,0.16); color: #34d399; border: 1px solid rgba(16,185,129,0.38);" title="File keys.json trên máy chủ đã được mã hóa XChaCha20-Poly1305 để chống lộ khi bị dump">
+                                <i class="fa-solid fa-shield-halved"></i> Mã hóa XChaCha20
+                            </span>
+                        <?php endif; ?>
                     </span>
                     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
                         <?php if ($pendingApprovalKeysCount > 0): ?>

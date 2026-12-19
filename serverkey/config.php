@@ -71,6 +71,10 @@ function loadServerEnv(): array {
 }
 
 function envValue(string $key, string $default = ''): string {
+    $ev = getenv($key);
+    if ($ev !== false) {
+        return (string)$ev;
+    }
     $env = loadServerEnv();
     return isset($env[$key]) ? (string)$env[$key] : $default;
 }
@@ -98,9 +102,159 @@ define('CUSTOM_PRESETS_DIR', DATA_DIR . '/custom_presets');
 if (!file_exists(DATA_DIR)) {
     @mkdir(DATA_DIR, 0750, true);
 }
+if (!file_exists(DATA_DIR . '/.htaccess')) {
+    @file_put_contents(
+        DATA_DIR . '/.htaccess',
+        "<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Order allow,deny\n    Deny from all\n</IfModule>\n"
+    );
+}
 if (!file_exists(CUSTOM_PRESETS_DIR)) {
     @mkdir(CUSTOM_PRESETS_DIR, 0750, true);
     @file_put_contents(CUSTOM_PRESETS_DIR . '/.htaccess', "Deny from all\n");
+}
+
+/**
+ * Derives the 32-byte key used to encrypt keys.json at rest in PHP RAM/disk.
+ * Never depends on mutable admin passwords and never writes plaintext keys into data/keys.json.
+ */
+function resolveKeysVaultCipherKey(): string {
+    static $cached = null;
+    if (is_string($cached) && strlen($cached) === 32) {
+        return $cached;
+    }
+    $explicitHex = strtolower(trim(envValue('KEYS_VAULT_KEY_HEX', '')));
+    if (preg_match('/^[0-9a-f]{64}$/', $explicitHex)) {
+        $bin = @hex2bin($explicitHex);
+        if (is_string($bin) && strlen($bin) === 32) {
+            $cached = $bin;
+            return $cached;
+        }
+    }
+    $parts = [];
+    foreach (['SERVER_X25519_PRIV_HEX', 'SERVER_ED25519_PRIV_HEX', 'BUNDLE_PATCH_MASTER_KEY_HEX', 'PRE_SHARED_PEPPER', 'CI_SYNC_SECRET'] as $envName) {
+        $v = trim(envValue($envName, ''));
+        if ($v !== '' && !str_starts_with($v, 'REPLACE_WITH_')) {
+            $parts[] = $envName . '=' . $v;
+        }
+    }
+    if (!empty($parts)) {
+        $cached = hash('sha256', '3105-KEYS-VAULT-V1|' . implode('|', $parts), true);
+        return $cached;
+    }
+    $keyFile = DATA_DIR . '/.keys_vault.key';
+    if (@is_file($keyFile)) {
+        $rawHex = strtolower(trim((string)@file_get_contents($keyFile)));
+        if (preg_match('/^[0-9a-f]{64}$/', $rawHex)) {
+            $bin = @hex2bin($rawHex);
+            if (is_string($bin) && strlen($bin) === 32) {
+                $cached = $bin;
+                return $cached;
+            }
+        }
+    }
+    if (!file_exists(DATA_DIR)) {
+        @mkdir(DATA_DIR, 0750, true);
+    }
+    $newHex = bin2hex(random_bytes(32));
+    @file_put_contents($keyFile, $newHex, LOCK_EX);
+    @chmod($keyFile, 0600);
+    $cached = hex2bin($newHex);
+    return $cached;
+}
+
+function isEncryptedKeysVaultEnvelope($decoded): bool {
+    return is_array($decoded)
+        && isset($decoded['enc_v'], $decoded['ct'])
+        && intval($decoded['enc_v']) === 1
+        && is_string($decoded['ct']);
+}
+
+function encryptKeysVaultPayload(array $keysList): string {
+    $plainJson = json_encode(array_values($keysList), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    if (!is_string($plainJson)) {
+        $plainJson = '[]';
+    }
+    $key32 = resolveKeysVaultCipherKey();
+    $aad = '3105-KEYS-VAULT-V1';
+
+    if (function_exists('sodium_crypto_aead_xchacha20poly1305_ietf_encrypt')) {
+        $nonce = random_bytes(24);
+        $ct = sodium_crypto_aead_xchacha20poly1305_ietf_encrypt($plainJson, $aad, $nonce, $key32);
+        $envelope = [
+            'enc_v' => 1,
+            'alg' => 'xchacha20poly1305',
+            'nonce' => bin2hex($nonce),
+            'ct' => base64_encode($ct),
+        ];
+        return json_encode($envelope, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+    }
+
+    if (function_exists('openssl_encrypt')) {
+        $iv = random_bytes(12);
+        $tag = '';
+        $ct = openssl_encrypt($plainJson, 'aes-256-gcm', $key32, OPENSSL_RAW_DATA, $iv, $tag, $aad);
+        if (is_string($ct)) {
+            $envelope = [
+                'enc_v' => 1,
+                'alg' => 'aes-256-gcm',
+                'nonce' => bin2hex($iv),
+                'tag' => bin2hex($tag),
+                'ct' => base64_encode($ct),
+            ];
+            return json_encode($envelope, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        }
+    }
+
+    throw new RuntimeException('No authenticated cipher (sodium/openssl) available to encrypt keys vault.');
+}
+
+function decryptKeysVaultEnvelope(array $envelope): array {
+    $alg = strtolower(trim((string)($envelope['alg'] ?? 'xchacha20poly1305')));
+    $nonceHex = strtolower(trim((string)($envelope['nonce'] ?? '')));
+    $ctB64 = (string)($envelope['ct'] ?? '');
+    $ctRaw = base64_decode($ctB64, true);
+    if ($ctRaw === false || $ctRaw === '') {
+        throw new RuntimeException('Corrupted encrypted keys vault ciphertext.');
+    }
+    $key32 = resolveKeysVaultCipherKey();
+    $aad = '3105-KEYS-VAULT-V1';
+
+    $pt = false;
+    if ($alg === 'xchacha20poly1305' && function_exists('sodium_crypto_aead_xchacha20poly1305_ietf_decrypt')) {
+        if (!preg_match('/^[0-9a-f]{48}$/', $nonceHex)) {
+            throw new RuntimeException('Invalid keys vault nonce.');
+        }
+        $pt = sodium_crypto_aead_xchacha20poly1305_ietf_decrypt($ctRaw, $aad, hex2bin($nonceHex), $key32);
+    } elseif ($alg === 'aes-256-gcm' && function_exists('openssl_decrypt')) {
+        $tagHex = strtolower(trim((string)($envelope['tag'] ?? '')));
+        if (!preg_match('/^[0-9a-f]{24}$/', $nonceHex) || !preg_match('/^[0-9a-f]{32}$/', $tagHex)) {
+            throw new RuntimeException('Invalid keys vault GCM parameters.');
+        }
+        $pt = openssl_decrypt($ctRaw, 'aes-256-gcm', $key32, OPENSSL_RAW_DATA, hex2bin($nonceHex), hex2bin($tagHex), $aad);
+    } else {
+        throw new RuntimeException('Unsupported keys vault encryption algorithm: ' . $alg);
+    }
+
+    if (!is_string($pt)) {
+        throw new RuntimeException('Failed to decrypt keys vault with current server key.');
+    }
+    $parsed = json_decode($pt, true);
+    if (!is_array($parsed)) {
+        throw new RuntimeException('Decrypted keys vault JSON is invalid.');
+    }
+    return $parsed;
+}
+
+function isKeysVaultEncryptedOnDisk(): bool {
+    if (!@is_file(KEYS_FILE)) {
+        return false;
+    }
+    $raw = @file_get_contents(KEYS_FILE);
+    if (!is_string($raw) || trim($raw) === '') {
+        return false;
+    }
+    $decoded = json_decode($raw, true);
+    return isEncryptedKeysVaultEnvelope($decoded);
 }
 
 /**
@@ -111,6 +265,7 @@ function withLockedJson(string $path, $default, callable $mutator) {
     if (!file_exists($dir)) {
         @mkdir($dir, 0750, true);
     }
+    $isKeysVault = ($path === KEYS_FILE);
     $lockPath = $dir . '/.' . basename($path) . '.lock';
     $lockFp = @fopen($lockPath, 'c+');
     if ($lockFp) {
@@ -118,20 +273,32 @@ function withLockedJson(string $path, $default, callable $mutator) {
     }
     try {
         $current = $default;
+        $needsPlaintextUpgrade = false;
         if (@is_file($path)) {
             $raw = @file_get_contents($path);
             if ($raw !== false && trim($raw) !== '') {
                 $decoded = json_decode($raw, true);
                 if (is_array($decoded)) {
-                    $current = $decoded;
+                    if ($isKeysVault) {
+                        if (isEncryptedKeysVaultEnvelope($decoded)) {
+                            $current = decryptKeysVaultEnvelope($decoded);
+                        } else {
+                            $current = $decoded;
+                            $needsPlaintextUpgrade = true;
+                        }
+                    } else {
+                        $current = $decoded;
+                    }
                 }
             }
         }
         $dirty = false;
         $result = $mutator($current, $dirty);
-        if ($dirty) {
+        if ($dirty || ($isKeysVault && $needsPlaintextUpgrade)) {
             $tmp = $path . '.tmp.' . getmypid();
-            $json = json_encode($current, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            $json = $isKeysVault
+                ? encryptKeysVaultPayload(is_array($current) ? $current : [])
+                : json_encode($current, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             if (@file_put_contents($tmp, $json, LOCK_EX) !== false) {
                 @chmod($tmp, 0640);
                 @rename($tmp, $path);

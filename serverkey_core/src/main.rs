@@ -68,7 +68,7 @@ fn load_runtime_config() -> Result<(ServerKeyMaterial, Storage), String> {
         .get("SERVERKEY_DATA_DIR")
         .cloned()
         .unwrap_or_else(|| "data".to_string());
-    Ok((keys, Storage::new(PathBuf::from(data_dir))))
+    Ok((keys, Storage::new_with_vault(PathBuf::from(data_dir), &env_map)))
 }
 
 fn dispatch_action(
