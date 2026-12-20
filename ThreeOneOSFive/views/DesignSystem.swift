@@ -283,7 +283,6 @@ struct AppPageBackground: View {
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
         }
-        .drawingGroup()
         .ignoresSafeArea()
         .accessibilityHidden(true)
     }

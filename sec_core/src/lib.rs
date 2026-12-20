@@ -330,7 +330,8 @@ fn heartbeat_for_slot(slot: sabotage::VaultSlot) -> *mut c_char {
 
 unsafe fn verify_ticket_for_slot(slot: sabotage::VaultSlot, ticket_cstr: *const c_char) -> i32 {
     if perform_flattened_tamper_scan(false) != 0 {
-        sabotage::mark_tampered_and_terminate();
+        sabotage::wipe_vault_slot(slot, true);
+        return 0;
     }
     if ticket_cstr.is_null() {
         return 0;

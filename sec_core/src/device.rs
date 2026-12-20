@@ -9,6 +9,8 @@ use std::ffi::{c_void, CString};
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
     static kCFBooleanTrue: *const c_void;
+    static kCFTypeDictionaryKeyCallBacks: u8;
+    static kCFTypeDictionaryValueCallBacks: u8;
 
     fn CFDictionaryCreateMutable(
         allocator: *const c_void,
@@ -131,7 +133,12 @@ fn keychain_read_string(service: &str, account: &str) -> Option<String> {
     unsafe {
         let cf_svc = CFStringCreateWithCString(kCFAllocatorDefault, svc_c.as_ptr(), K_CF_STRING_ENCODING_UTF8);
         let cf_acc = CFStringCreateWithCString(kCFAllocatorDefault, acc_c.as_ptr(), K_CF_STRING_ENCODING_UTF8);
-        let dict = CFDictionaryCreateMutable(kCFAllocatorDefault, 6, core::ptr::null(), core::ptr::null());
+        let dict = CFDictionaryCreateMutable(
+            kCFAllocatorDefault,
+            6,
+            &kCFTypeDictionaryKeyCallBacks as *const u8 as *const c_void,
+            &kCFTypeDictionaryValueCallBacks as *const u8 as *const c_void,
+        );
         if dict.is_null() || cf_svc.is_null() || cf_acc.is_null() {
             if !cf_svc.is_null() { CFRelease(cf_svc); }
             if !cf_acc.is_null() { CFRelease(cf_acc); }
@@ -175,7 +182,12 @@ fn keychain_write_string(service: &str, account: &str, val: &str) -> bool {
         let cf_svc = CFStringCreateWithCString(kCFAllocatorDefault, svc_c.as_ptr(), K_CF_STRING_ENCODING_UTF8);
         let cf_acc = CFStringCreateWithCString(kCFAllocatorDefault, acc_c.as_ptr(), K_CF_STRING_ENCODING_UTF8);
         let cf_data = CFDataCreate(kCFAllocatorDefault, val.as_ptr(), val.len() as isize);
-        let dict = CFDictionaryCreateMutable(kCFAllocatorDefault, 6, core::ptr::null(), core::ptr::null());
+        let dict = CFDictionaryCreateMutable(
+            kCFAllocatorDefault,
+            6,
+            &kCFTypeDictionaryKeyCallBacks as *const u8 as *const c_void,
+            &kCFTypeDictionaryValueCallBacks as *const u8 as *const c_void,
+        );
         if dict.is_null() || cf_svc.is_null() || cf_acc.is_null() || cf_data.is_null() {
             if !cf_svc.is_null() { CFRelease(cf_svc); }
             if !cf_acc.is_null() { CFRelease(cf_acc); }

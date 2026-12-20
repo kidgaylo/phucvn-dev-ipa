@@ -107,19 +107,39 @@ inline int64_t rawSyscall6(
 }
 
 // ---------------------------------------------------------------------------
-// 2. Safe Pointer Authentication Strip Helper (iOS 16+ arm64 / arm64e)
+// 2. Safe Pointer Authentication Strip & VM Read Helper (iOS 16+ arm64 / arm64e)
 // ---------------------------------------------------------------------------
 __attribute__((always_inline, visibility("hidden")))
-inline const void* stripCodePointer(const void* fnPtr) noexcept {
-    if (!fnPtr) return nullptr;
+inline bool safeReadCodeWords(const void* fnPtr, uint32_t outWords[4]) noexcept {
+    if (!fnPtr) return false;
+    const uintptr_t raw = reinterpret_cast<uintptr_t>(fnPtr);
 #if defined(__aarch64__) && __has_feature(ptrauth_calls)
-    fnPtr = ptrauth_strip(fnPtr, ptrauth_key_asia);
+    const uintptr_t stripped = reinterpret_cast<uintptr_t>(ptrauth_strip(fnPtr, ptrauth_key_asia));
+#else
+    const uintptr_t stripped = raw;
 #endif
-    const uintptr_t addr = reinterpret_cast<uintptr_t>(fnPtr) & 0x0000FFFFFFFFFFFFULL;
-    if (addr < 0x100000000ULL || (addr & 3u) != 0u) {
-        return nullptr;
+    const uintptr_t candidates[3] = {
+        stripped,
+        raw & 0x0000FFFFFFFFFFFFULL,
+        raw & 0x0000007FFFFFFFFFULL
+    };
+    for (uintptr_t addr : candidates) {
+        if (addr < 0x100000000ULL || (addr & 3u) != 0u) {
+            continue;
+        }
+        vm_size_t outSize = 0;
+        const kern_return_t kr = vm_read_overwrite(
+            mach_task_self(),
+            static_cast<vm_address_t>(addr),
+            sizeof(uint32_t) * 4u,
+            reinterpret_cast<vm_address_t>(outWords),
+            &outSize
+        );
+        if (kr == KERN_SUCCESS && outSize == sizeof(uint32_t) * 4u) {
+            return true;
+        }
     }
-    return reinterpret_cast<const void*>(addr);
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -206,27 +226,31 @@ inline bool checkHardwareDebugRegisters() noexcept {
     }
 
     bool detected = false;
+    const thread_t selfThread = mach_thread_self();
     for (mach_msg_type_number_t t = 0; t < threadCount; ++t) {
-        arm_debug_state64_t dbg{};
-        mach_msg_type_number_t stateCount = ARM_DEBUG_STATE64_COUNT;
-        if (thread_get_state(
-                threads[t],
-                ARM_DEBUG_STATE64,
-                reinterpret_cast<thread_state_t>(&dbg),
-                &stateCount
-            ) == KERN_SUCCESS) {
-            for (int i = 0; i < 16; ++i) {
-                if ((dbg.__bcr[i] & 0x1ULL) != 0ULL || (dbg.__wcr[i] & 0x1ULL) != 0ULL) {
-                    detected = true;
-                    break;
+        if (threads[t] != selfThread) {
+            arm_debug_state64_t dbg{};
+            mach_msg_type_number_t stateCount = ARM_DEBUG_STATE64_COUNT;
+            if (thread_get_state(
+                    threads[t],
+                    ARM_DEBUG_STATE64,
+                    reinterpret_cast<thread_state_t>(&dbg),
+                    &stateCount
+                ) == KERN_SUCCESS) {
+                for (int i = 0; i < 16; ++i) {
+                    if ((dbg.__bcr[i] & 0x1ULL) != 0ULL || (dbg.__wcr[i] & 0x1ULL) != 0ULL) {
+                        detected = true;
+                        break;
+                    }
                 }
-            }
-            if ((dbg.__mdscr_el1 & 0x1ULL) != 0ULL) {
-                detected = true;
+                if ((dbg.__mdscr_el1 & 0x1ULL) != 0ULL) {
+                    detected = true;
+                }
             }
         }
         mach_port_deallocate(mach_task_self(), threads[t]);
     }
+    mach_port_deallocate(mach_task_self(), selfThread);
     vm_deallocate(
         mach_task_self(),
         reinterpret_cast<vm_address_t>(threads),
@@ -309,9 +333,8 @@ inline bool isPacOrBtiPrologue(uint32_t insn) noexcept {
 __attribute__((always_inline, visibility("hidden")))
 inline bool isHookedArm64Prologue(const void* fnPtr) noexcept {
 #if defined(__aarch64__) && !TARGET_OS_SIMULATOR
-    const void* cleanPtr = stripCodePointer(fnPtr);
-    if (!cleanPtr) return false;
-    const uint32_t* insns = reinterpret_cast<const uint32_t*>(cleanPtr);
+    uint32_t insns[4]{};
+    if (!safeReadCodeWords(fnPtr, insns)) return false;
     const size_t start = isPacOrBtiPrologue(insns[0]) ? 1u : 0u;
 
     // Only flag genuine inline hook trampolines (BRK or LDR X16/X17 + BR X16/X17).

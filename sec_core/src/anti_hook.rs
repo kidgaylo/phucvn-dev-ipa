@@ -66,29 +66,62 @@ pub fn check_dyld_insert_env() -> bool {
 }
 
 /// Checks ARM64 first two instructions at target pointer for common inline hook trampolines (`LDR X16/X17 + BR`).
+/// Uses `vm_read_overwrite` so PAC-tagged pointers or unmapped stubs on iOS 16 arm64/arm64e never cause `EXC_BAD_ACCESS`.
 ///
 /// # Safety
-/// Caller must guarantee `fn_ptr` is null or points to readable executable instructions (at least 12 bytes).
+/// Safe against invalid/PAC-tagged pointers when running on Darwin ARM64.
 #[inline(always)]
 pub unsafe fn is_trampoline_hooked(fn_ptr: *const u8) -> bool {
     if fn_ptr.is_null() {
         return false;
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", target_vendor = "apple"))]
     {
-        let raw_addr = (fn_ptr as usize) & 0x0000_FFFF_FFFF_FFFFusize;
-        if raw_addr < 0x1_0000_0000usize || (raw_addr & 3) != 0 {
-            return false;
+        extern "C" {
+            static mach_task_self_: u32;
+            fn vm_read_overwrite(
+                target_task: u32,
+                address: usize,
+                size: usize,
+                data: usize,
+                outsize: *mut usize,
+            ) -> i32;
         }
-        let clean_ptr = raw_addr as *const u8;
-        let insn0 = core::ptr::read_unaligned(clean_ptr as *const u32);
-        let insn1 = core::ptr::read_unaligned(clean_ptr.add(4) as *const u32);
-        // LDR X16, #... (0x58000010) / LDR X17, #... (0x58000011) followed by BR X16/X17.
-        // Note: unconditional `B imm26` and `ADRP+ADD+BR` are legitimate dyld shared-cache stubs/tail calls on iOS ARM64/ARM64e.
-        let is_ldr_scratch = (insn0 & 0xFF00_001E) == 0x5800_0010;
-        let is_br_scratch = insn1 == 0xD61F_0200 || insn1 == 0xD61F_0220;
-        if is_ldr_scratch && is_br_scratch {
-            return true;
+        let ptr_val = fn_ptr as usize;
+        let candidates = [
+            ptr_val & 0x0000_FFFF_FFFF_FFFFusize,
+            ptr_val & 0x0000_007F_FFFF_FFFFusize,
+        ];
+        for raw_addr in candidates {
+            if raw_addr < 0x1_0000_0000usize || (raw_addr & 3) != 0 {
+                continue;
+            }
+            let mut insns = [0u32; 4];
+            let mut out_size: usize = 0;
+            let kr = vm_read_overwrite(
+                mach_task_self_,
+                raw_addr,
+                core::mem::size_of::<[u32; 4]>(),
+                insns.as_mut_ptr() as usize,
+                &mut out_size,
+            );
+            if kr == 0 && out_size >= 8 {
+                let start = if insns[0] == 0xD503_237F || insns[0] == 0xD503_233F || (insns[0] & 0xFFFF_FF3F) == 0xD503_241F {
+                    1usize
+                } else {
+                    0usize
+                };
+                for i in start..3usize {
+                    let insn0 = insns[i];
+                    let insn1 = insns[i + 1];
+                    let is_ldr_scratch = (insn0 & 0xFF00_001E) == 0x5800_0010;
+                    let is_br_scratch = insn1 == 0xD61F_0200 || insn1 == 0xD61F_0220;
+                    if is_ldr_scratch && is_br_scratch {
+                        return true;
+                    }
+                }
+                return false;
+            }
         }
     }
     false
