@@ -1872,6 +1872,7 @@ $unusedKeys = 0;
 $nowTs = time();
 $activeRunningKeysCount = 0;
 $pendingApprovalKeysCount = 0;
+$enteredPendingApprovalCount = 0;
 $totalConnectedDevices = 0;
 
 if ($isLoggedIn) {
@@ -1937,11 +1938,17 @@ if ($isLoggedIn) {
         if (isKeyActiveNow($k, $nowTs)) {
             $activeRunningKeysCount++;
         }
-        if (!isKeyDownloadApproved($k)) {
+        $isKeyDlApproved = isKeyDownloadApproved($k);
+        $keyDevCount = isset($k['devices']) && is_array($k['devices']) ? count($k['devices']) : 0;
+        $hasKeyPendingAttempt = !$isKeyDlApproved && is_array($k['pending_attempt'] ?? null) && !empty($k['pending_attempt']['hwid']);
+        if (!$isKeyDlApproved) {
             $pendingApprovalKeysCount++;
+            if ($hasKeyPendingAttempt || $keyDevCount > 0) {
+                $enteredPendingApprovalCount++;
+            }
         }
-        if (!empty($k['devices']) && is_array($k['devices'])) {
-            $totalConnectedDevices += count($k['devices']);
+        if ($keyDevCount > 0) {
+            $totalConnectedDevices += $keyDevCount;
         }
     }
 }
@@ -2168,6 +2175,9 @@ if ($isLoggedIn) {
         <div class="tabs">
             <button class="tab-btn active" onclick="switchTab('keysTab', this)">
                 <i class="fa-solid fa-key"></i> Tạo & Quản Lý 5 Loại Key
+                <?php if ($enteredPendingApprovalCount > 0): ?>
+                    <span class="badge" style="background:rgba(249,115,22,0.24);color:#fb923c;border:1px solid rgba(249,115,22,0.55);margin-left:4px;"><?= $enteredPendingApprovalCount ?> đã nhập chờ duyệt</span>
+                <?php endif; ?>
                 <?php if ($pendingApprovalKeysCount > 0): ?>
                     <span class="badge" style="background:rgba(245,158,11,0.22);color:#fbbf24;border:1px solid rgba(245,158,11,0.45);margin-left:4px;"><?= $pendingApprovalKeysCount ?> chờ duyệt</span>
                 <?php endif; ?>
@@ -2437,6 +2447,11 @@ if ($isLoggedIn) {
                         <?php endif; ?>
                     </span>
                     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                        <?php if ($enteredPendingApprovalCount > 0): ?>
+                            <button type="button" class="btn btn-sm" onclick="filterEnteredPendingKeys()" style="background: rgba(249,115,22,0.18); color: #fb923c; border: 1px solid rgba(249,115,22,0.48); font-weight: 700;" title="Lọc ngay các key khách đã nhập trong App và đang chờ Admin duyệt">
+                                <i class="fa-solid fa-bell"></i> Đã nhập · Chờ duyệt (<?= (int)$enteredPendingApprovalCount ?>)
+                            </button>
+                        <?php endif; ?>
                         <?php if ($pendingApprovalKeysCount > 0): ?>
                             <form method="POST" style="display:inline;" onsubmit="return confirm('Duyệt cho phép tải file AIM / Định vị / ModSkin cho toàn bộ <?= (int)$pendingApprovalKeysCount ?> key đang chờ?');">
                                 <?= csrfField() ?>
@@ -2471,6 +2486,7 @@ if ($isLoggedIn) {
                         <!-- Lọc trạng thái -->
                         <select id="filterKeyStatus" class="form-select" style="width: auto; height: 38px; font-size: 12.5px; padding: 0 12px;" onchange="filterKeys()">
                             <option value="all">⚡ Tất cả trạng thái</option>
+                            <option value="entered_pending_approval">🔔 Đã nhập key · Chờ duyệt<?= $enteredPendingApprovalCount > 0 ? ' (' . (int)$enteredPendingApprovalCount . ')' : '' ?></option>
                             <option value="pending_approval">⏳ Chờ Admin duyệt tải file</option>
                             <option value="download_approved">✅ Đã duyệt tải file</option>
                             <option value="running">🟢 Đang hoạt động (còn hạn)</option>
@@ -2539,6 +2555,8 @@ if ($isLoggedIn) {
                                 $expInfo = formatKeyExpiryInfo($k, $nowTs);
                                 $isDownloadApproved = isKeyDownloadApproved($k);
                                 $pendingAttempt = is_array($k['pending_attempt'] ?? null) ? $k['pending_attempt'] : null;
+                                $hasPendingAttempt = !$isDownloadApproved && $pendingAttempt && !empty($pendingAttempt['hwid']);
+                                $isEnteredPendingApproval = !$isDownloadApproved && ($hasPendingAttempt || $devCount > 0);
                                 if ($pendingAttempt && !empty($pendingAttempt['hwid'])) {
                                     $hwidsJoined = trim($hwidsJoined . ' ' . $pendingAttempt['hwid']);
                                 }
@@ -2550,6 +2568,7 @@ if ($isLoggedIn) {
                                     data-status="<?= $statusSlug ?>"
                                     data-life="<?= htmlspecialchars($expInfo['state']) ?>"
                                     data-approved="<?= $isDownloadApproved ? '1' : '0' ?>"
+                                    data-entered-pending="<?= $isEnteredPendingApproval ? '1' : '0' ?>"
                                     data-hwids="<?= strtolower(htmlspecialchars($hwidsJoined)) ?>"
                                 >
                                     <td style="white-space: nowrap;">
@@ -2609,6 +2628,10 @@ if ($isLoggedIn) {
                                             <?php if ($isDownloadApproved): ?>
                                                 <span class="badge badge-active" style="font-size: 10px; background: rgba(16,185,129,0.16); color: #34d399; border: 1px solid rgba(16,185,129,0.35);">
                                                     <i class="fa-solid fa-cloud-arrow-down"></i> Đã duyệt tải AIM/ESP/ModSkin
+                                                </span>
+                                            <?php elseif ($isEnteredPendingApproval): ?>
+                                                <span class="badge" style="font-size: 10px; background: rgba(249,115,22,0.20); color: #fb923c; border: 1px solid rgba(249,115,22,0.50); font-weight: 700;">
+                                                    <i class="fa-solid fa-bell"></i> Đã nhập key · Chờ duyệt
                                                 </span>
                                             <?php else: ?>
                                                 <span class="badge" style="font-size: 10px; background: rgba(245,158,11,0.18); color: #fbbf24; border: 1px solid rgba(245,158,11,0.45);">
@@ -3826,10 +3849,12 @@ if ($isLoggedIn) {
                 var status = row.getAttribute('data-status') || '';
                 var life = row.getAttribute('data-life') || '';
                 var approved = row.getAttribute('data-approved') || '1';
+                var enteredPending = row.getAttribute('data-entered-pending') || '0';
                 var textContent = row.textContent.toLowerCase();
 
                 var matchesQuery = !query || key.includes(query) || hwids.includes(query) || textContent.includes(query);
                 var matchesStatus = (statusFilter === 'all')
+                    || (statusFilter === 'entered_pending_approval' && enteredPending === '1')
                     || (statusFilter === 'pending_approval' && approved === '0')
                     || (statusFilter === 'download_approved' && approved === '1')
                     || ((statusFilter === 'running' || statusFilter === 'expired' || statusFilter === 'revoked')
@@ -3920,6 +3945,21 @@ if ($isLoggedIn) {
             if (roleSelect) roleSelect.value = 'all';
             if (durationSelect) durationSelect.value = 'all';
             filterKeys();
+        }
+
+        function filterEnteredPendingKeys() {
+            var searchInput = document.getElementById('searchKeyInput');
+            var statusSelect = document.getElementById('filterKeyStatus');
+            var roleSelect = document.getElementById('filterKeyRole');
+            var durationSelect = document.getElementById('filterKeyDuration');
+            if (searchInput) searchInput.value = '';
+            if (statusSelect) statusSelect.value = 'entered_pending_approval';
+            if (roleSelect) roleSelect.value = 'all';
+            if (durationSelect) durationSelect.value = 'all';
+            filterKeys();
+            if (statusSelect && statusSelect.scrollIntoView) {
+                statusSelect.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
         }
 
         function setQuickHours(inputId, hrs) {
