@@ -1344,81 +1344,98 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
     exit;
 }
 
-$allUsers = getUsers();
-$allKeys = getKeys();
-$allLogs = readJsonFile(LOGS_FILE, []);
-$allManifests = getBuildManifests();
-$presetPoliciesView = CoreEngine::resolvePresetPolicies($settings);
-$allBannedDevices = getBannedDevices();
+$allUsers = [];
+$allKeys = [];
+$allLogs = [];
+$allManifests = [];
+$presetPoliciesView = [];
+$allBannedDevices = [];
 $bannedHwidMap = [];
-foreach ($allBannedDevices as $bd) {
-    if (!empty($bd['active']) && !empty($bd['hwid'])) {
-        $bannedHwidMap[strtolower(trim((string)$bd['hwid']))] = $bd;
-    }
-}
-$allApprovedDevices = getApprovedDevices();
+$allApprovedDevices = [];
 $approvedHwidMap = [];
-foreach ($allApprovedDevices as $ad) {
-    if (!empty($ad['active']) && !empty($ad['hwid'])) {
-        $approvedHwidMap[strtolower(trim((string)$ad['hwid']))] = $ad;
-    }
-}
 $pendingSecurityHwids = [];
-foreach ($allLogs as $lg) {
-    $lgAct = strtoupper(trim((string)($lg['action'] ?? $lg['type'] ?? '')));
-    if (!in_array($lgAct, ['CLIENT_TAMPER_FLAGS', 'HASH_DENY'], true)) {
-        continue;
-    }
-    $lgHwid = trim((string)($lg['hwid'] ?? ''));
-    $lgKey = strtolower($lgHwid);
-    if ($lgHwid === '' || isset($approvedHwidMap[$lgKey]) || isset($bannedHwidMap[$lgKey]) || isset($pendingSecurityHwids[$lgKey])) {
-        continue;
-    }
-    $pendingSecurityHwids[$lgKey] = [
-        'hwid' => $lgHwid,
-        'action' => $lgAct,
-        'details' => (string)($lg['details'] ?? $lg['message'] ?? ''),
-        'time' => (string)($lg['time'] ?? ''),
-        'ip' => (string)($lg['ip'] ?? ''),
-    ];
-    if (count($pendingSecurityHwids) >= 12) {
-        break;
-    }
-}
 $isServerOpenGlobal = !empty($settings['server_open']) && empty($settings['system_paused']);
-
 $search = strtolower(trim($_GET['q'] ?? ''));
 $keySearch = strtolower(trim($_GET['key_q'] ?? ''));
-if (!empty($search)) {
-    $filteredUsers = [];
-    foreach ($allUsers as $u) {
-        if (strpos(strtolower($u['username']), $search) !== false || strpos(strtolower($u['hwid'] ?? ''), $search) !== false) {
-            $filteredUsers[] = $u;
-        }
-    }
-} else {
-    $filteredUsers = $allUsers;
-}
-
-$totalUsers = count($allUsers);
-$activeUsers = count(array_filter($allUsers, function($u) { return !empty($u['is_active']); }));
-$totalKeys = count($allKeys);
-$unusedKeys = count(array_filter($allKeys, function($k) { return empty($k['is_used']); }));
+$filteredUsers = [];
+$totalUsers = 0;
+$activeUsers = 0;
+$totalKeys = 0;
+$unusedKeys = 0;
 $nowTs = time();
 $activeRunningKeysCount = 0;
 $pendingApprovalKeysCount = 0;
-foreach ($allKeys as $k) {
-    if (isKeyActiveNow($k, $nowTs)) {
-        $activeRunningKeysCount++;
-    }
-    if (!isKeyDownloadApproved($k)) {
-        $pendingApprovalKeysCount++;
-    }
-}
 $totalConnectedDevices = 0;
-foreach ($allKeys as $k) {
-    if (!empty($k['devices']) && is_array($k['devices'])) {
-        $totalConnectedDevices += count($k['devices']);
+
+if ($isLoggedIn) {
+    $allUsers = getUsers();
+    try {
+        $allKeys = getKeys();
+    } catch (\Throwable $keysErr) {
+        $error = ($error !== '' ? $error . ' | ' : '') . 'Lỗi giải mã kho Key (keys.json): ' . $keysErr->getMessage();
+        $allKeys = [];
+    }
+    $allLogs = readJsonFile(LOGS_FILE, []);
+    $allManifests = getBuildManifests();
+    $presetPoliciesView = CoreEngine::resolvePresetPolicies($settings);
+    $allBannedDevices = getBannedDevices();
+    foreach ($allBannedDevices as $bd) {
+        if (!empty($bd['active']) && !empty($bd['hwid'])) {
+            $bannedHwidMap[strtolower(trim((string)$bd['hwid']))] = $bd;
+        }
+    }
+    $allApprovedDevices = getApprovedDevices();
+    foreach ($allApprovedDevices as $ad) {
+        if (!empty($ad['active']) && !empty($ad['hwid'])) {
+            $approvedHwidMap[strtolower(trim((string)$ad['hwid']))] = $ad;
+        }
+    }
+    foreach ($allLogs as $lg) {
+        $lgAct = strtoupper(trim((string)($lg['action'] ?? $lg['type'] ?? '')));
+        if (!in_array($lgAct, ['CLIENT_TAMPER_FLAGS', 'HASH_DENY'], true)) {
+            continue;
+        }
+        $lgHwid = trim((string)($lg['hwid'] ?? ''));
+        $lgKey = strtolower($lgHwid);
+        if ($lgHwid === '' || isset($approvedHwidMap[$lgKey]) || isset($bannedHwidMap[$lgKey]) || isset($pendingSecurityHwids[$lgKey])) {
+            continue;
+        }
+        $pendingSecurityHwids[$lgKey] = [
+            'hwid' => $lgHwid,
+            'action' => $lgAct,
+            'details' => (string)($lg['details'] ?? $lg['message'] ?? ''),
+            'time' => (string)($lg['time'] ?? ''),
+            'ip' => (string)($lg['ip'] ?? ''),
+        ];
+        if (count($pendingSecurityHwids) >= 12) {
+            break;
+        }
+    }
+
+    if (!empty($search)) {
+        foreach ($allUsers as $u) {
+            if (strpos(strtolower($u['username']), $search) !== false || strpos(strtolower($u['hwid'] ?? ''), $search) !== false) {
+                $filteredUsers[] = $u;
+            }
+        }
+    } else {
+        $filteredUsers = $allUsers;
+    }
+
+    $totalUsers = count($allUsers);
+    $activeUsers = count(array_filter($allUsers, function($u) { return !empty($u['is_active']); }));
+    $totalKeys = count($allKeys);
+    $unusedKeys = count(array_filter($allKeys, function($k) { return empty($k['is_used']); }));
+    foreach ($allKeys as $k) {
+        if (isKeyActiveNow($k, $nowTs)) {
+            $activeRunningKeysCount++;
+        }
+        if (!isKeyDownloadApproved($k)) {
+            $pendingApprovalKeysCount++;
+        }
+        if (!empty($k['devices']) && is_array($k['devices'])) {
+            $totalConnectedDevices += count($k['devices']);
+        }
     }
 }
 ?>

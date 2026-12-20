@@ -208,7 +208,26 @@ function encryptKeysVaultPayload(array $keysList): string {
     throw new RuntimeException('No authenticated cipher (sodium/openssl) available to encrypt keys vault.');
 }
 
-function decryptKeysVaultEnvelope(array $envelope): array {
+function resolveKeysVaultCandidateKeys(): array {
+    $candidates = [];
+    $primary = resolveKeysVaultCipherKey();
+    $candidates[] = $primary;
+
+    $keyFile = DATA_DIR . '/.keys_vault.key';
+    if (@is_file($keyFile)) {
+        $rawHex = strtolower(trim((string)@file_get_contents($keyFile)));
+        if (preg_match('/^[0-9a-f]{64}$/', $rawHex)) {
+            $bin = @hex2bin($rawHex);
+            if (is_string($bin) && strlen($bin) === 32 && !hash_equals($primary, $bin)) {
+                $candidates[] = $bin;
+            }
+        }
+    }
+    return $candidates;
+}
+
+function decryptKeysVaultEnvelope(array $envelope, ?bool &$usedFallback = null): array {
+    $usedFallback = false;
     $alg = strtolower(trim((string)($envelope['alg'] ?? 'xchacha20poly1305')));
     $nonceHex = strtolower(trim((string)($envelope['nonce'] ?? '')));
     $ctB64 = (string)($envelope['ct'] ?? '');
@@ -216,33 +235,36 @@ function decryptKeysVaultEnvelope(array $envelope): array {
     if ($ctRaw === false || $ctRaw === '') {
         throw new RuntimeException('Corrupted encrypted keys vault ciphertext.');
     }
-    $key32 = resolveKeysVaultCipherKey();
     $aad = '3105-KEYS-VAULT-V1';
 
-    $pt = false;
-    if ($alg === 'xchacha20poly1305' && function_exists('sodium_crypto_aead_xchacha20poly1305_ietf_decrypt')) {
-        if (!preg_match('/^[0-9a-f]{48}$/', $nonceHex)) {
-            throw new RuntimeException('Invalid keys vault nonce.');
+    foreach (resolveKeysVaultCandidateKeys() as $idx => $key32) {
+        $pt = false;
+        if ($alg === 'xchacha20poly1305' && function_exists('sodium_crypto_aead_xchacha20poly1305_ietf_decrypt')) {
+            if (!preg_match('/^[0-9a-f]{48}$/', $nonceHex)) {
+                throw new RuntimeException('Invalid keys vault nonce.');
+            }
+            $pt = sodium_crypto_aead_xchacha20poly1305_ietf_decrypt($ctRaw, $aad, hex2bin($nonceHex), $key32);
+        } elseif ($alg === 'aes-256-gcm' && function_exists('openssl_decrypt')) {
+            $tagHex = strtolower(trim((string)($envelope['tag'] ?? '')));
+            if (!preg_match('/^[0-9a-f]{24}$/', $nonceHex) || !preg_match('/^[0-9a-f]{32}$/', $tagHex)) {
+                throw new RuntimeException('Invalid keys vault GCM parameters.');
+            }
+            $pt = openssl_decrypt($ctRaw, 'aes-256-gcm', $key32, OPENSSL_RAW_DATA, hex2bin($nonceHex), hex2bin($tagHex), $aad);
+        } else {
+            throw new RuntimeException('Unsupported keys vault encryption algorithm: ' . $alg);
         }
-        $pt = sodium_crypto_aead_xchacha20poly1305_ietf_decrypt($ctRaw, $aad, hex2bin($nonceHex), $key32);
-    } elseif ($alg === 'aes-256-gcm' && function_exists('openssl_decrypt')) {
-        $tagHex = strtolower(trim((string)($envelope['tag'] ?? '')));
-        if (!preg_match('/^[0-9a-f]{24}$/', $nonceHex) || !preg_match('/^[0-9a-f]{32}$/', $tagHex)) {
-            throw new RuntimeException('Invalid keys vault GCM parameters.');
+
+        if (is_string($pt)) {
+            $parsed = json_decode($pt, true);
+            if (!is_array($parsed)) {
+                throw new RuntimeException('Decrypted keys vault JSON is invalid.');
+            }
+            $usedFallback = ($idx > 0);
+            return $parsed;
         }
-        $pt = openssl_decrypt($ctRaw, 'aes-256-gcm', $key32, OPENSSL_RAW_DATA, hex2bin($nonceHex), hex2bin($tagHex), $aad);
-    } else {
-        throw new RuntimeException('Unsupported keys vault encryption algorithm: ' . $alg);
     }
 
-    if (!is_string($pt)) {
-        throw new RuntimeException('Failed to decrypt keys vault with current server key.');
-    }
-    $parsed = json_decode($pt, true);
-    if (!is_array($parsed)) {
-        throw new RuntimeException('Decrypted keys vault JSON is invalid.');
-    }
-    return $parsed;
+    throw new RuntimeException('Failed to decrypt keys vault with current server key.');
 }
 
 function isKeysVaultEncryptedOnDisk(): bool {
@@ -281,7 +303,11 @@ function withLockedJson(string $path, $default, callable $mutator) {
                 if (is_array($decoded)) {
                     if ($isKeysVault) {
                         if (isEncryptedKeysVaultEnvelope($decoded)) {
-                            $current = decryptKeysVaultEnvelope($decoded);
+                            $usedFallback = false;
+                            $current = decryptKeysVaultEnvelope($decoded, $usedFallback);
+                            if ($usedFallback) {
+                                $needsPlaintextUpgrade = true;
+                            }
                         } else {
                             $current = $decoded;
                             $needsPlaintextUpgrade = true;
