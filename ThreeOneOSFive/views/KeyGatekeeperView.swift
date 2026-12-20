@@ -271,7 +271,7 @@ final class KeyAuthManager: ObservableObject {
             startHeartbeatLoop()
             startCountdownLoop()
         } else {
-            if isAuto {
+            if isAuto && shouldClearSavedKey(for: resp) {
                 KeychainLicenseVault.clearLicenseKey()
             }
             lockWithSessionWipe(message: resp.message.isEmpty ? nil : resp.message)
@@ -351,8 +351,21 @@ final class KeyAuthManager: ObservableObject {
                 phase = .unlocked(ticket: resp.ticket)
             }
         } else {
-            KeychainLicenseVault.clearLicenseKey()
+            if shouldClearSavedKey(for: resp) {
+                KeychainLicenseVault.clearLicenseKey()
+            }
             lockWithSessionWipe(message: resp.message.isEmpty ? nil : resp.message)
+        }
+    }
+
+    private func shouldClearSavedKey(for resp: SecAuthResponse) -> Bool {
+        let code = resp.code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        switch code {
+        case "INVALID_KEY", "KEY_REVOKED", "KEY_EXPIRED", "KEY_BANNED",
+             "DEVICE_LIMIT", "KEY_IN_USE", "PACKAGE_DENIED", "KEY_DISABLED":
+            return true
+        default:
+            return false
         }
     }
 
@@ -404,7 +417,7 @@ final class KeyAuthManager: ObservableObject {
             phase = terminalPhase
             return
         }
-        if isAuto {
+        if isAuto && shouldClearSavedKey(for: resp) {
             KeychainLicenseVault.clearLicenseKey()
         }
         lockWithSessionWipe(message: resp.message.isEmpty ? nil : resp.message)

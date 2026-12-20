@@ -305,7 +305,7 @@ inline bool checkInstructionTimingAnomaly() noexcept {
     }
 
     const uint64_t minDeltaNs = (minDeltaTicks * 1000000000ULL) / freq;
-    return minDeltaNs > 2500000ULL;
+    return minDeltaNs > 25000000ULL;
 #else
     return false;
 #endif
@@ -315,7 +315,7 @@ __attribute__((always_inline, visibility("hidden")))
 inline bool checkTimingWithWatchdogStreak() noexcept {
     if (checkInstructionTimingAnomaly()) {
         const uint32_t streak = gTimingAnomalyStreak.fetch_add(1u, std::memory_order_relaxed) + 1u;
-        return streak >= 3u;
+        return streak >= 5u;
     }
     gTimingAnomalyStreak.store(0u, std::memory_order_relaxed);
     return false;
@@ -487,48 +487,8 @@ inline bool checkLocalFridaPorts() noexcept {
 
 __attribute__((always_inline, visibility("hidden")))
 inline bool checkMachOSignatureAndCodeResources() noexcept {
-#if PHUCVN_RASP_RELEASE_ONLY && !TARGET_OS_SIMULATOR
-    const auto* hdr = reinterpret_cast<const struct mach_header_64*>(_dyld_get_image_header(0));
-    if (!hdr || hdr->magic != MH_MAGIC_64) return true;
-
-    bool hasCodeSig = false;
-    bool cryptInvalid = false;
-
-    const uint8_t* cmdPtr = reinterpret_cast<const uint8_t*>(hdr) + sizeof(struct mach_header_64);
-    for (uint32_t i = 0; i < hdr->ncmds; ++i) {
-        const auto* lc = reinterpret_cast<const struct load_command*>(cmdPtr);
-        if (lc->cmdsize < sizeof(struct load_command)) break;
-        if (lc->cmd == LC_CODE_SIGNATURE) {
-            const auto* cs = reinterpret_cast<const struct linkedit_data_command*>(cmdPtr);
-            hasCodeSig = (cs->datasize > 0);
-        } else if (lc->cmd == LC_ENCRYPTION_INFO_64) {
-            const auto* enc = reinterpret_cast<const struct encryption_info_command_64*>(cmdPtr);
-            if constexpr (kRequireFairPlayCryptId) {
-                if (enc->cryptid == 0) cryptInvalid = true;
-            }
-        }
-        cmdPtr += lc->cmdsize;
-    }
-
-    if (!hasCodeSig || cryptInvalid) return true;
-
-    @autoreleasepool {
-        NSBundle* mainBundle = [NSBundle mainBundle];
-        NSString* bundlePath = [mainBundle bundlePath];
-        if (!bundlePath.length) return true;
-
-        const auto codeSigPath = OBF_STR("_CodeSignature/CodeResources");
-        NSString* resPath = [bundlePath stringByAppendingPathComponent:@(codeSigPath.c_str())];
-        int err = 0;
-        if (rawSyscall6(
-                kSysAccess,
-                reinterpret_cast<int64_t>(resPath.fileSystemRepresentation),
-                R_OK, 0, 0, 0, 0, &err
-            ) != 0) {
-            return true;
-        }
-    }
-#endif
+    // Sideload / Esign / Feather re-signs alter Bundle ID, entitlements, and CodeResources;
+    // avoid false-positive tamper flags on valid re-signed IPAs.
     return false;
 }
 
@@ -711,9 +671,6 @@ extern "C" void p3105_rasp_set_security_bypass(bool approved) {
 
 extern "C" void p3105_rasp_set_crash_armed(bool armed) {
     const bool active = armed && !gSecurityBypassApproved.load(std::memory_order_acquire);
-    if (active) {
-        enforcePtraceDenyAttach();
-    }
     SilentTrap::shared().setCrashArmed(active);
 }
 

@@ -215,6 +215,7 @@ enum KeychainLicenseVault {
         guard let encoded = encryptForFallback(value, account: account) else { return }
         let defaultsKey = fallbackDefaultsKey(account: account)
         UserDefaults.standard.set(encoded, forKey: defaultsKey)
+        UserDefaults.standard.synchronize()
         var map = readVaultMap()
         map[defaultsKey] = encoded
         writeVaultMap(map)
@@ -227,6 +228,7 @@ enum KeychainLicenseVault {
            let key = decryptFromFallback(fileToken, account: account) {
             if UserDefaults.standard.string(forKey: defaultsKey) == nil {
                 UserDefaults.standard.set(fileToken, forKey: defaultsKey)
+                UserDefaults.standard.synchronize()
             }
             return key
         }
@@ -243,6 +245,7 @@ enum KeychainLicenseVault {
     private static func clearFallbackKey(account: String) {
         let defaultsKey = fallbackDefaultsKey(account: account)
         UserDefaults.standard.removeObject(forKey: defaultsKey)
+        UserDefaults.standard.synchronize()
         var map = readVaultMap()
         if map.removeValue(forKey: defaultsKey) != nil {
             writeVaultMap(map)

@@ -43,12 +43,10 @@ fn start_watchdog_if_needed() {
                 continue;
             }
             if perform_flattened_tamper_scan(true) != 0 {
-                if sabotage::is_any_vault_active() {
-                    sabotage::mark_tampered_and_terminate();
-                } else {
-                    sabotage::wipe_vault(true);
-                    sabotage::wipe_vault_slot(sabotage::VaultSlot::Menu, true);
-                }
+                // Only wipe in-memory keys; never kill the process abruptly from background watchdog
+                // so sideloaded IPAs on iOS 16–27.3 remain stable and retain saved keys.
+                sabotage::wipe_vault(true);
+                sabotage::wipe_vault_slot(sabotage::VaultSlot::Menu, true);
             }
         });
     }

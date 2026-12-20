@@ -171,9 +171,6 @@ pub fn anti_hook_bitmask(include_port_scan: bool) -> u32 {
     if check_dyld_insert_env() {
         mask |= 0x20;
     }
-    if scan_critical_trampolines() {
-        mask |= 0x40;
-    }
     if include_port_scan && scan_frida_ports() {
         mask |= 0x80;
     }

@@ -92,19 +92,7 @@ private:
 
     __attribute__((noinline, visibility("hidden")))
     void scheduleDelayedCollapse() noexcept {
-        const std::uint32_t delaySecs = 5u + arc4random_uniform(26u);
-        const dispatch_time_t when = dispatch_time(
-            DISPATCH_TIME_NOW,
-            static_cast<int64_t>(delaySecs) * NSEC_PER_SEC
-        );
-        dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
-        dispatch_after(when, q, ^{
-            if (SilentTrap::shared().securityBypass_.load(std::memory_order_acquire) ||
-                !SilentTrap::shared().crashArmed_.load(std::memory_order_acquire)) {
-                return;
-            }
-            triggerUnrecoverableFault();
-        });
+        // Keep session guarded via violationMask / poisonDelta without abruptly crashing sideloaded apps.
     }
 
     __attribute__((noinline, noreturn, visibility("hidden")))
