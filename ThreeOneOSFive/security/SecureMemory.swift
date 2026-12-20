@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import CryptoKit
 
 func secureWipeData(_ data: inout Data) {
     if !data.isEmpty {
@@ -85,6 +86,9 @@ enum KeychainLicenseVault {
         var mutable = data
         defer { secureWipeData(&mutable) }
 
+        // Persist encrypted sandbox fallback first so sideloaded IPAs without Keychain entitlements still retain keys.
+        saveFallbackKey(trimmed, account: account)
+
         let baseQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -101,7 +105,7 @@ enum KeychainLicenseVault {
             var addQuery = baseQuery
             addQuery[kSecValueData as String] = data
             addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            SecItemAdd(addQuery as CFDictionary, nil)
+            _ = SecItemAdd(addQuery as CFDictionary, nil)
         }
     }
 
@@ -115,18 +119,133 @@ enum KeychainLicenseVault {
         ]
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, var data = result as? Data else { return nil }
-        defer { secureWipeData(&data) }
-        let key = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (key?.isEmpty == false) ? key : nil
+        if status == errSecSuccess, var data = result as? Data {
+            defer { secureWipeData(&data) }
+            if let key = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !key.isEmpty {
+                saveFallbackKey(key, account: account)
+                return key
+            }
+        }
+
+        if let fallback = loadFallbackKey(account: account) {
+            return fallback
+        }
+        return nil
     }
 
     private static func clearKey(account: String) {
+        clearFallbackKey(account: account)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
         SecItemDelete(query as CFDictionary)
+    }
+
+    private static func fallbackSymmetricKey(account: String) -> SymmetricKey {
+        let bundleId = Bundle.main.bundleIdentifier ?? "com.phucvn.3105"
+        let material = "\(bundleId)|\(service)|\(account)|3105-vault-v1"
+        let digest = SHA256.hash(data: Data(material.utf8))
+        return SymmetricKey(data: Data(digest))
+    }
+
+    private static func fallbackDefaultsKey(account: String) -> String {
+        let digest = SHA256.hash(data: Data("ud|\(service)|\(account)".utf8))
+        return "v3105_" + digest.map { String(format: "%02x", $0) }.joined().prefix(24)
+    }
+
+    private static func fallbackVaultURL() -> URL? {
+        guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        if !FileManager.default.fileExists(atPath: appSupport.path) {
+            try? FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
+        }
+        return appSupport.appendingPathComponent(".3105Vault", isDirectory: false)
+    }
+
+    private static func readVaultMap() -> [String: String] {
+        guard let url = fallbackVaultURL(),
+              let data = try? Data(contentsOf: url),
+              let map = try? JSONDecoder().decode([String: String].self, from: data) else {
+            return [:]
+        }
+        return map
+    }
+
+    private static func writeVaultMap(_ map: [String: String]) {
+        guard let url = fallbackVaultURL() else { return }
+        if map.isEmpty {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        if let encoded = try? JSONEncoder().encode(map) {
+            try? encoded.write(to: url, options: [.atomic])
+            var res = URLResourceValues()
+            res.isExcludedFromBackup = true
+            var mutableURL = url
+            try? mutableURL.setResourceValues(res)
+        }
+    }
+
+    private static func encryptForFallback(_ plaintext: String, account: String) -> String? {
+        let key = fallbackSymmetricKey(account: account)
+        guard let sealed = try? AES.GCM.seal(Data(plaintext.utf8), using: key),
+              let combined = sealed.combined else {
+            return nil
+        }
+        return combined.base64EncodedString()
+    }
+
+    private static func decryptFromFallback(_ token: String, account: String) -> String? {
+        guard let raw = Data(base64Encoded: token),
+              let box = try? AES.GCM.SealedBox(combined: raw) else {
+            return nil
+        }
+        let key = fallbackSymmetricKey(account: account)
+        guard var plain = try? AES.GCM.open(box, using: key) else { return nil }
+        defer { secureWipeData(&plain) }
+        let trimmed = String(data: plain, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (trimmed?.isEmpty == false) ? trimmed : nil
+    }
+
+    private static func saveFallbackKey(_ value: String, account: String) {
+        guard let encoded = encryptForFallback(value, account: account) else { return }
+        let defaultsKey = fallbackDefaultsKey(account: account)
+        UserDefaults.standard.set(encoded, forKey: defaultsKey)
+        var map = readVaultMap()
+        map[defaultsKey] = encoded
+        writeVaultMap(map)
+    }
+
+    private static func loadFallbackKey(account: String) -> String? {
+        let defaultsKey = fallbackDefaultsKey(account: account)
+        let map = readVaultMap()
+        if let fileToken = map[defaultsKey],
+           let key = decryptFromFallback(fileToken, account: account) {
+            if UserDefaults.standard.string(forKey: defaultsKey) == nil {
+                UserDefaults.standard.set(fileToken, forKey: defaultsKey)
+            }
+            return key
+        }
+        if let udToken = UserDefaults.standard.string(forKey: defaultsKey),
+           let key = decryptFromFallback(udToken, account: account) {
+            var updated = map
+            updated[defaultsKey] = udToken
+            writeVaultMap(updated)
+            return key
+        }
+        return nil
+    }
+
+    private static func clearFallbackKey(account: String) {
+        let defaultsKey = fallbackDefaultsKey(account: account)
+        UserDefaults.standard.removeObject(forKey: defaultsKey)
+        var map = readVaultMap()
+        if map.removeValue(forKey: defaultsKey) != nil {
+            writeVaultMap(map)
+        }
     }
 }

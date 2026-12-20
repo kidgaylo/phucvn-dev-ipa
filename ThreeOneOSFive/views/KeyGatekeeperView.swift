@@ -399,6 +399,11 @@ final class KeyAuthManager: ObservableObject {
             phase = .connectionError(resp.message)
             return
         }
+        if let terminalPhase = terminalPhase(from: resp) {
+            lockSessionOnly()
+            phase = terminalPhase
+            return
+        }
         if isAuto {
             KeychainLicenseVault.clearLicenseKey()
         }

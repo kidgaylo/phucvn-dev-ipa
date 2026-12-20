@@ -220,6 +220,34 @@ fn keychain_write_string(_service: &str, _account: &str, _val: &str) -> bool {
     false
 }
 
+/// Reads or writes persistent fallback device secret ID inside the app sandbox when Keychain is unavailable.
+fn sandbox_fp_path() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    let mut path = std::path::PathBuf::from(home);
+    path.push("Library");
+    path.push("Application Support");
+    let _ = std::fs::create_dir_all(&path);
+    path.push(".3105_devfp");
+    Some(path)
+}
+
+fn read_sandbox_fp() -> Option<String> {
+    let path = sandbox_fp_path()?;
+    let raw = std::fs::read_to_string(path).ok()?;
+    let trimmed = raw.trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+fn write_sandbox_fp(value: &str) {
+    if let Some(path) = sandbox_fp_path() {
+        let _ = std::fs::write(path, value.as_bytes());
+    }
+}
+
 /// Computes persistent hardware-bound SHA-256 device fingerprint (64 hex chars).
 pub fn get_device_fingerprint() -> String {
     let hw = get_hardware_machine();
@@ -227,13 +255,25 @@ pub fn get_device_fingerprint() -> String {
     let acc = obfstr!("device_secret_id").to_string();
 
     let persistent_id = match keychain_read_string(&svc, &acc) {
-        Some(existing) if !existing.trim().is_empty() => existing,
-        _ => {
-            let mut rnd = [0u8; 16];
-            rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut rnd);
-            let generated = hex::encode(rnd);
-            let _ = keychain_write_string(&svc, &acc, &generated);
-            keychain_read_string(&svc, &acc).unwrap_or(generated)
+        Some(existing) if !existing.trim().is_empty() => {
+            if read_sandbox_fp().is_none() {
+                write_sandbox_fp(&existing);
+            }
+            existing
+        }
+        _ => match read_sandbox_fp() {
+            Some(existing) => {
+                let _ = keychain_write_string(&svc, &acc, &existing);
+                existing
+            }
+            None => {
+                let mut rnd = [0u8; 16];
+                rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut rnd);
+                let generated = hex::encode(rnd);
+                let _ = keychain_write_string(&svc, &acc, &generated);
+                write_sandbox_fp(&generated);
+                keychain_read_string(&svc, &acc).unwrap_or(generated)
+            }
         }
     };
 
