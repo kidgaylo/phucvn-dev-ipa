@@ -98,6 +98,45 @@ function derivePresetVariantFileName(string $origName, string $targetGame): stri
     return $origName;
 }
 
+function findDuplicatePresetInGame(array $settings, string $gameCat, string $sha256, string $fileName): ?string {
+    $normFile = strtolower(trim($fileName));
+    $normSha = strtolower(trim($sha256));
+
+    $customList = is_array($settings['custom_presets'] ?? null) ? $settings['custom_presets'] : [];
+    foreach ($customList as $cp) {
+        if (!is_array($cp)) continue;
+        $cpGame = in_array(($cp['game_category'] ?? ''), ['ffvn', 'ffth', 'ffmax'], true)
+            ? (string)$cp['game_category']
+            : 'ffvn';
+        if ($cpGame !== $gameCat) {
+            continue;
+        }
+        $cpSha = strtolower(trim((string)($cp['sha256'] ?? '')));
+        $cpFile = strtolower(trim((string)($cp['file_name'] ?? '')));
+        if (($normSha !== '' && $cpSha !== '' && hash_equals($cpSha, $normSha))
+            || ($normFile !== '' && $cpFile === $normFile)) {
+            return (string)($cp['label'] ?? $cp['file_name'] ?? 'Đã tồn tại');
+        }
+    }
+
+    $policies = is_array($settings['preset_policies'] ?? null) ? $settings['preset_policies'] : [];
+    foreach (CoreEngine::BUNDLED_PRESETS as $fname) {
+        $pol = is_array($policies[$fname] ?? null) ? $policies[$fname] : [];
+        if (!empty($pol['deleted'])) {
+            continue;
+        }
+        $inferred = CoreEngine::inferPresetCategories($fname);
+        $bGame = in_array(($pol['game_category'] ?? ''), ['ffvn', 'ffth', 'ffmax'], true)
+            ? (string)$pol['game_category']
+            : (string)$inferred['game_category'];
+        if ($bGame === $gameCat && $normFile !== '' && strtolower($fname) === $normFile) {
+            $lbl = trim((string)($pol['label'] ?? ''));
+            return $lbl !== '' ? $lbl : $fname;
+        }
+    }
+    return null;
+}
+
 function normalizeUploadedFilesList($rawMulti, $rawSingle): array {
     $out = [];
     if (is_array($rawMulti) && isset($rawMulti['name'])) {
@@ -841,6 +880,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $filesToProcess = normalizeUploadedFilesList($_FILES['preset_files'] ?? null, $_FILES['preset_file'] ?? null);
         $uploadedFilesCount = 0;
         $createdEntriesCount = 0;
+        $skippedDuplicatesCount = 0;
         $fileErrors = [];
 
         if (empty($filesToProcess)) {
@@ -887,58 +927,84 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                 }
 
                 if ($isDualFfvnFfth) {
+                    $vnName = derivePresetVariantFileName($origName, 'ffvn');
+                    $thName = derivePresetVariantFileName($origName, 'ffth');
+                    $dupVn = findDuplicatePresetInGame($settings, 'ffvn', $sha, $vnName);
+                    $dupTh = findDuplicatePresetInGame($settings, 'ffth', $sha, $thName);
+                    if ($dupVn !== null && $dupTh !== null) {
+                        $skippedDuplicatesCount++;
+                        $fileErrors[] = "{$origName}: File đã tồn tại ở cả FFVN ({$dupVn}) và FFTH ({$dupTh}), bỏ qua trùng lặp.";
+                        continue;
+                    }
+
+                    $needVn = ($dupVn === null);
+                    $needTh = ($dupTh === null);
                     $cidVn = bin2hex(substr(hash('sha256', 'CUSTOM|ffvn|' . $origName . '|' . $sha . '|' . microtime(true) . bin2hex(random_bytes(8)), true), 0, 16));
                     $cidTh = bin2hex(substr(hash('sha256', 'CUSTOM|ffth|' . $origName . '|' . $sha . '|' . microtime(true) . bin2hex(random_bytes(8)), true), 0, 16));
                     $storedVn = $cidVn . '.3105';
                     $storedTh = $cidTh . '.3105';
                     $destVn = CUSTOM_PRESETS_DIR . '/' . $storedVn;
                     $destTh = CUSTOM_PRESETS_DIR . '/' . $storedTh;
-                    if (!@move_uploaded_file($tmpPath, $destVn)) {
+
+                    $primaryDest = $needVn ? $destVn : $destTh;
+                    if (!@move_uploaded_file($tmpPath, $primaryDest)) {
                         $fileErrors[] = "{$origName}: Không thể lưu vào " . CUSTOM_PRESETS_DIR . '.';
                         continue;
                     }
-                    if (!@copy($destVn, $destTh)) {
+                    if ($needVn && $needTh && !@copy($destVn, $destTh)) {
                         @unlink($destVn);
                         $fileErrors[] = "{$origName}: Không thể nhân bản sang FFTH.";
                         continue;
                     }
-                    @chmod($destVn, 0640);
-                    @chmod($destTh, 0640);
-                    $diskSize = filesize($destVn) ?: $sizeBytes;
-                    $settings['custom_presets'][$cidVn] = [
-                        'id' => $cidVn,
-                        'file_name' => derivePresetVariantFileName($origName, 'ffvn'),
-                        'stored_name' => $storedVn,
-                        'label' => $finalLabel,
-                        'game_category' => 'ffvn',
-                        'feature_category' => $fCat,
-                        'target_bundle_id' => 'com.garena.ffvn',
-                        'status' => $st,
-                        'message' => $pMsg,
-                        'sha256' => $sha,
-                        'size_bytes' => $diskSize,
-                        'uploaded_at' => $nowStr,
-                        'uploaded_by' => $actor,
-                    ];
-                    $settings['custom_presets'][$cidTh] = [
-                        'id' => $cidTh,
-                        'file_name' => derivePresetVariantFileName($origName, 'ffth'),
-                        'stored_name' => $storedTh,
-                        'label' => $finalLabel,
-                        'game_category' => 'ffth',
-                        'feature_category' => $fCat,
-                        'target_bundle_id' => 'com.dts.freefireth',
-                        'status' => $st,
-                        'message' => $pMsg,
-                        'sha256' => $sha,
-                        'size_bytes' => $diskSize,
-                        'uploaded_at' => $nowStr,
-                        'uploaded_by' => $actor,
-                    ];
+                    if ($needVn) @chmod($destVn, 0640);
+                    if ($needTh) @chmod($destTh, 0640);
+                    $diskSize = filesize($primaryDest) ?: $sizeBytes;
+
+                    if ($needVn) {
+                        $settings['custom_presets'][$cidVn] = [
+                            'id' => $cidVn,
+                            'file_name' => $vnName,
+                            'stored_name' => $storedVn,
+                            'label' => $finalLabel,
+                            'game_category' => 'ffvn',
+                            'feature_category' => $fCat,
+                            'target_bundle_id' => 'com.garena.ffvn',
+                            'status' => $st,
+                            'message' => $pMsg,
+                            'sha256' => $sha,
+                            'size_bytes' => $diskSize,
+                            'uploaded_at' => $nowStr,
+                            'uploaded_by' => $actor,
+                        ];
+                        $createdEntriesCount++;
+                    }
+                    if ($needTh) {
+                        $settings['custom_presets'][$cidTh] = [
+                            'id' => $cidTh,
+                            'file_name' => $thName,
+                            'stored_name' => $storedTh,
+                            'label' => $finalLabel,
+                            'game_category' => 'ffth',
+                            'feature_category' => $fCat,
+                            'target_bundle_id' => 'com.dts.freefireth',
+                            'status' => $st,
+                            'message' => $pMsg,
+                            'sha256' => $sha,
+                            'size_bytes' => $diskSize,
+                            'uploaded_at' => $nowStr,
+                            'uploaded_by' => $actor,
+                        ];
+                        $createdEntriesCount++;
+                    }
                     $uploadedFilesCount++;
-                    $createdEntriesCount += 2;
-                    addLog('PRESET_UPLOAD_DUAL', $actor, "Upload dual FFVN+FFTH {$origName} ({$fCat}) ids={$cidVn},{$cidTh}");
+                    addLog('PRESET_UPLOAD_DUAL', $actor, "Upload dual {$origName} ({$fCat}) vn=" . ($needVn ? $cidVn : 'skip') . " th=" . ($needTh ? $cidTh : 'skip'));
                 } else {
+                    $dupExisting = findDuplicatePresetInGame($settings, $gCat, $sha, $origName);
+                    if ($dupExisting !== null) {
+                        $skippedDuplicatesCount++;
+                        $fileErrors[] = "{$origName}: File bị trùng với \"{$dupExisting}\" đang có ở " . strtoupper($gCat) . ', không cho phép up trùng.';
+                        continue;
+                    }
                     $cidHex = bin2hex(substr(hash('sha256', 'CUSTOM|' . $origName . '|' . $sha . '|' . microtime(true) . bin2hex(random_bytes(8)), true), 0, 16));
                     $storedName = $cidHex . '.3105';
                     $destPath = CUSTOM_PRESETS_DIR . '/' . $storedName;
@@ -976,13 +1042,13 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
 
         if ($uploadedFilesCount > 0) {
             if ($isDualFfvnFfth) {
-                $msg = "Đã thêm {$uploadedFilesCount} file cho CẢ 2 FF ({$createdEntriesCount} mục FFVN + FFTH • tự đổi đường dẫn đầu) vào mục " . strtoupper($fCat) . '.';
+                $msg = "Đã thêm {$uploadedFilesCount} file cho FFVN/FFTH ({$createdEntriesCount} mục mới) vào " . strtoupper($fCat) . ($skippedDuplicatesCount > 0 ? " (đã bỏ qua {$skippedDuplicatesCount} file trùng)." : '.');
             } else {
-                $msg = "Đã thêm {$uploadedFilesCount} file vào danh mục " . strtoupper($gCat) . ' • ' . strtoupper($fCat) . '. App iOS sẽ tự động đồng bộ!';
+                $msg = "Đã thêm {$uploadedFilesCount} file vào danh mục " . strtoupper($gCat) . ' • ' . strtoupper($fCat) . ($skippedDuplicatesCount > 0 ? " (đã bỏ qua {$skippedDuplicatesCount} file trùng)." : '. App iOS sẽ tự động đồng bộ!');
             }
         }
         if (!empty($fileErrors)) {
-            $error = implode(' | ', array_slice($fileErrors, 0, 5)) . (count($fileErrors) > 5 ? ' (+' . (count($fileErrors) - 5) . ' lỗi khác)' : '');
+            $error = implode(' | ', array_slice($fileErrors, 0, 5)) . (count($fileErrors) > 5 ? ' (+' . (count($fileErrors) - 5) . ' lỗi/trùng khác)' : '');
         }
 
         if ($isAjax) {
@@ -991,6 +1057,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                 'ok' => empty($fileErrors),
                 'uploaded_files' => $uploadedFilesCount,
                 'created_entries' => $createdEntriesCount,
+                'skipped_duplicates' => $skippedDuplicatesCount,
                 'errors' => $fileErrors,
                 'message' => $msg,
                 'error' => $error,
@@ -1010,7 +1077,11 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
             $srcRec = $settings['custom_presets'][$srcCid];
             $srcStored = basename((string)($srcRec['stored_name'] ?? ''));
             $srcPath = CUSTOM_PRESETS_DIR . '/' . $srcStored;
-            if ($srcStored === '' || !is_file($srcPath)) {
+            $newFileName = derivePresetVariantFileName((string)($srcRec['file_name'] ?? 'preset.3105'), $targetGame);
+            $dupTarget = findDuplicatePresetInGame($settings, $targetGame, (string)($srcRec['sha256'] ?? ''), $newFileName);
+            if ($dupTarget !== null) {
+                $error = 'Không thể nhân bản: file "' . $dupTarget . '" đã tồn tại bên ' . strtoupper($targetGame) . ' rồi!';
+            } elseif ($srcStored === '' || !is_file($srcPath)) {
                 $error = 'Thiếu file .3105 gốc trên ổ đĩa để nhân bản.';
             } else {
                 $newCid = bin2hex(substr(hash('sha256', 'CLONE|' . $targetGame . '|' . $srcCid . '|' . microtime(true) . bin2hex(random_bytes(8)), true), 0, 16));
@@ -1021,7 +1092,6 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                 } else {
                     @chmod($newDest, 0640);
                     $targetBundle = presetTargetBundleForGame($targetGame);
-                    $newFileName = derivePresetVariantFileName((string)($srcRec['file_name'] ?? 'preset.3105'), $targetGame);
                     $settings['custom_presets'][$newCid] = [
                         'id' => $newCid,
                         'file_name' => $newFileName,
@@ -3641,6 +3711,7 @@ if ($isLoggedIn) {
                 var doneFiles = 0;
                 var totalUploaded = 0;
                 var totalEntries = 0;
+                var totalSkippedDup = 0;
                 var allErrors = [];
 
                 for (var bIdx = 0; bIdx < batches.length; bIdx++) {
@@ -3661,6 +3732,7 @@ if ($isLoggedIn) {
                         var data = await resp.json();
                         totalUploaded += (data.uploaded_files || 0);
                         totalEntries += (data.created_entries || 0);
+                        totalSkippedDup += (data.skipped_duplicates || 0);
                         if (Array.isArray(data.errors) && data.errors.length > 0) {
                             allErrors = allErrors.concat(data.errors);
                         }
@@ -3676,14 +3748,17 @@ if ($isLoggedIn) {
 
                 if (progressText) {
                     var summaryMsg = 'Hoàn tất: đã thêm ' + totalUploaded + '/' + files.length + ' file (' + totalEntries + ' mục trên App).';
+                    if (totalSkippedDup > 0) {
+                        summaryMsg += ' Bỏ qua ' + totalSkippedDup + ' file trùng.';
+                    }
                     if (allErrors.length > 0) {
-                        summaryMsg += ' Lỗi (' + allErrors.length + '): ' + allErrors.slice(0, 3).join(' | ');
+                        summaryMsg += ' Chi tiết (' + allErrors.length + '): ' + allErrors.slice(0, 3).join(' | ');
                     }
                     progressText.textContent = summaryMsg;
                 }
                 setTimeout(function() {
                     window.location.href = 'admin.php?tab=securityTab';
-                }, allErrors.length > 0 ? 1800 : 700);
+                }, allErrors.length > 0 ? 2200 : 700);
             });
         })();
 
