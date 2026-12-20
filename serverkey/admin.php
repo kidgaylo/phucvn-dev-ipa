@@ -997,25 +997,31 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         saveKeys($keys);
     }
 
-    // 7e. Cộng giờ cho Key lẻ (hỗ trợ key đang chạy, key chưa kích hoạt -> dự phòng, key hết hạn -> gia hạn từ bây giờ)
+    // 7e. Cộng / Trừ giờ cho Key lẻ & Hàng loạt
     elseif ($act === 'extend_key_hours' || $act === 'extend_all_active_keys') {
         $rawHours = str_replace(',', '.', trim((string)($_POST['add_hours'] ?? '0')));
         $hoursVal = is_numeric($rawHours) ? floatval($rawHours) : 0.0;
-        $addSecs = (int)round($hoursVal * 3600);
+        $timeOp = strtolower(trim((string)($_POST['time_op'] ?? 'add'))) === 'sub' ? 'sub' : 'add';
+        $absSecs = (int)round($hoursVal * 3600);
+        $deltaSecs = ($timeOp === 'sub') ? -$absSecs : $absSecs;
+        $opLabel = ($timeOp === 'sub') ? 'trừ' : 'cộng';
 
-        if ($hoursVal <= 0 || $hoursVal > 8760 || $addSecs < 60) {
-            $error = 'Số giờ cộng thêm không hợp lệ (tối thiểu 0.1 giờ, tối đa 8760 giờ).';
+        if ($hoursVal <= 0 || $hoursVal > 8760 || $absSecs < 60) {
+            $error = "Số giờ {$opLabel} không hợp lệ (tối thiểu 0.1 giờ, tối đa 8760 giờ).";
         } elseif ($act === 'extend_key_hours') {
             $keyCode = strtoupper(trim((string)($_POST['key'] ?? '')));
             if ($keyCode === '') {
-                $error = 'Vui lòng nhập hoặc chọn mã Key cần cộng giờ!';
+                $error = "Vui lòng nhập hoặc chọn mã Key cần {$opLabel} giờ!";
             } else {
                 $now = time();
-                $res = withLockedJson(KEYS_FILE, [], function (&$keys, &$dirty) use ($keyCode, $addSecs, $now) {
+                $res = withLockedJson(KEYS_FILE, [], function (&$keys, &$dirty) use ($keyCode, $deltaSecs, $now) {
                     foreach ($keys as &$k) {
                         if (strcasecmp(trim((string)($k['key'] ?? '')), $keyCode) === 0) {
-                            $status = applyHoursToKeyRecord($k, $addSecs, $now, true, true);
-                            if (in_array($status, ['extended_active', 'revived_expired', 'added_unused_bonus'], true)) {
+                            $status = applyHoursToKeyRecord($k, $deltaSecs, $now, true, $deltaSecs > 0);
+                            if (in_array($status, [
+                                'extended_active', 'revived_expired', 'added_unused_bonus',
+                                'deducted_active', 'expired_after_deduct', 'deducted_unused_bonus'
+                            ], true)) {
                                 $dirty = true;
                             }
                             return ['found' => true, 'status' => $status, 'record' => $k];
@@ -1025,7 +1031,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                     return ['found' => false, 'status' => 'not_found', 'record' => null];
                 });
 
-                $addedText = formatSecondsText($addSecs);
+                $amountText = formatSecondsText($absSecs);
                 if (empty($res['found'])) {
                     $error = "Không tìm thấy mã Key: {$keyCode}";
                 } else {
@@ -1033,74 +1039,126 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                     $realKey = (string)($rec['key'] ?? $keyCode);
                     switch ($res['status']) {
                         case 'extended_active':
-                            addLog('EXTEND_KEY_HOURS', $actor, "Cộng +{$addedText} cho key đang chạy {$realKey} -> {$rec['expiry_date']}");
-                            $msg = "Đã cộng +{$addedText} cho Key {$realKey} (Hạn mới: {$rec['expiry_date']}).";
+                            addLog('EXTEND_KEY_HOURS', $actor, "Cộng +{$amountText} cho key đang chạy {$realKey} -> {$rec['expiry_date']}");
+                            $msg = "Đã cộng +{$amountText} cho Key {$realKey} (Hạn mới: {$rec['expiry_date']}).";
+                            break;
+                        case 'deducted_active':
+                            addLog('DEDUCT_KEY_HOURS', $actor, "Trừ -{$amountText} của key đang chạy {$realKey} -> {$rec['expiry_date']}");
+                            $msg = "Đã trừ -{$amountText} của Key {$realKey} (Hạn mới: {$rec['expiry_date']}).";
+                            break;
+                        case 'expired_after_deduct':
+                            addLog('DEDUCT_KEY_HOURS', $actor, "Trừ -{$amountText} làm hết hạn key {$realKey} ({$rec['expiry_date']})");
+                            $msg = "Đã trừ -{$amountText} — Key {$realKey} đã chuyển sang Hết Hạn ({$rec['expiry_date']}).";
                             break;
                         case 'revived_expired':
-                            addLog('EXTEND_KEY_HOURS', $actor, "Gia hạn key hết hạn {$realKey} +{$addedText} -> {$rec['expiry_date']}");
-                            $msg = "Key {$realKey} đã hết hạn trước đó — đã cộng +{$addedText} tính từ hiện tại (Hạn mới: {$rec['expiry_date']}).";
+                            addLog('EXTEND_KEY_HOURS', $actor, "Gia hạn key hết hạn {$realKey} +{$amountText} -> {$rec['expiry_date']}");
+                            $msg = "Key {$realKey} đã hết hạn trước đó — đã cộng +{$amountText} tính từ hiện tại (Hạn mới: {$rec['expiry_date']}).";
                             break;
                         case 'added_unused_bonus':
-                            $bonusTotal = formatSecondsText(intval($rec['bonus_seconds'] ?? $addSecs));
-                            addLog('EXTEND_KEY_HOURS', $actor, "Cộng +{$addedText} dự phòng cho key chưa dùng {$realKey} (tổng dự phòng: {$bonusTotal})");
-                            $msg = "Key {$realKey} chưa kích hoạt — đã cộng +{$addedText} giờ dự phòng (Tổng dự phòng: {$bonusTotal}). Giờ sẽ tự động cộng khi kích hoạt lần đầu.";
+                            $bonusVal = intval($rec['bonus_seconds'] ?? $absSecs);
+                            $bonusText = ($bonusVal >= 0 ? '+' : '-') . formatSecondsText(abs($bonusVal));
+                            addLog('EXTEND_KEY_HOURS', $actor, "Cộng +{$amountText} dự phòng cho key chưa dùng {$realKey} (điều chỉnh: {$bonusText})");
+                            $msg = "Key {$realKey} chưa kích hoạt — đã cộng +{$amountText} giờ dự phòng (Tổng điều chỉnh: {$bonusText}).";
+                            break;
+                        case 'deducted_unused_bonus':
+                            $bonusVal = intval($rec['bonus_seconds'] ?? -$absSecs);
+                            $bonusText = ($bonusVal >= 0 ? '+' : '-') . formatSecondsText(abs($bonusVal));
+                            addLog('DEDUCT_KEY_HOURS', $actor, "Trừ -{$amountText} thời lượng key chưa dùng {$realKey} (điều chỉnh: {$bonusText})");
+                            $msg = "Key {$realKey} chưa kích hoạt — đã trừ -{$amountText} thời lượng ban đầu (Tổng điều chỉnh: {$bonusText}).";
+                            break;
+                        case 'skipped_expired':
+                            $error = "Key {$realKey} đã hết hạn từ trước nên không thể trừ thêm giờ.";
                             break;
                         case 'skipped_permanent':
-                            $error = "Key {$realKey} là gói Vĩnh Viễn nên không cần cộng giờ.";
+                            $error = "Key {$realKey} là gói Vĩnh Viễn nên không thể {$opLabel} giờ.";
                             break;
                         case 'skipped_revoked':
-                            $error = "Key {$realKey} đang bị khóa/thu hồi! Hãy mở khóa Key trước khi cộng giờ.";
+                            $error = "Key {$realKey} đang bị khóa/thu hồi! Hãy mở khóa Key trước khi {$opLabel} giờ.";
                             break;
                         default:
-                            $error = "Không thể cộng giờ cho Key {$realKey}.";
+                            $error = "Không thể {$opLabel} giờ cho Key {$realKey}.";
                             break;
                     }
                 }
             }
         } else {
-            // 7f. Cộng giờ hàng loạt cho TẤT CẢ Key đang hoạt động
+            // 7f. Cộng / Trừ giờ hàng loạt cho TẤT CẢ Key đang hoạt động
             $includeUnused = !empty($_POST['include_unused']);
             $now = time();
-            $stats = withLockedJson(KEYS_FILE, [], function (&$keys, &$dirty) use ($addSecs, $now, $includeUnused) {
+            $stats = withLockedJson(KEYS_FILE, [], function (&$keys, &$dirty) use ($deltaSecs, $now, $includeUnused) {
                 $counts = [
                     'extended_active' => 0,
                     'added_unused_bonus' => 0,
+                    'deducted_active' => 0,
+                    'expired_after_deduct' => 0,
+                    'deducted_unused_bonus' => 0,
                     'skipped_permanent' => 0,
                     'skipped_expired' => 0,
                     'skipped_revoked' => 0,
                     'skipped_unused' => 0,
                 ];
                 foreach ($keys as &$k) {
-                    $st = applyHoursToKeyRecord($k, $addSecs, $now, $includeUnused, false);
+                    $st = applyHoursToKeyRecord($k, $deltaSecs, $now, $includeUnused, false);
                     if (isset($counts[$st])) {
                         $counts[$st]++;
                     }
                 }
                 unset($k);
-                if ($counts['extended_active'] > 0 || $counts['added_unused_bonus'] > 0) {
+                if (
+                    $counts['extended_active'] > 0
+                    || $counts['added_unused_bonus'] > 0
+                    || $counts['deducted_active'] > 0
+                    || $counts['expired_after_deduct'] > 0
+                    || $counts['deducted_unused_bonus'] > 0
+                ) {
                     $dirty = true;
                 }
                 return $counts;
             });
 
-            $addedText = formatSecondsText($addSecs);
-            $updatedTotal = $stats['extended_active'] + $stats['added_unused_bonus'];
-            if ($updatedTotal > 0) {
-                $parts = ["{$stats['extended_active']} key đang hoạt động"];
-                if ($includeUnused) {
-                    $parts[] = "{$stats['added_unused_bonus']} key chưa kích hoạt (+giờ dự phòng)";
-                }
-                $skipParts = [];
-                if (!$includeUnused && $stats['skipped_unused'] > 0) $skipParts[] = "{$stats['skipped_unused']} chưa dùng";
-                if ($stats['skipped_expired'] > 0) $skipParts[] = "{$stats['skipped_expired']} hết hạn";
-                if ($stats['skipped_permanent'] > 0) $skipParts[] = "{$stats['skipped_permanent']} vĩnh viễn";
-                if ($stats['skipped_revoked'] > 0) $skipParts[] = "{$stats['skipped_revoked']} đã khóa";
-                $skipNote = !empty($skipParts) ? ' (Bỏ qua: ' . implode(', ', $skipParts) . ')' : '';
+            $amountText = formatSecondsText($absSecs);
+            if ($timeOp === 'sub') {
+                $activeTouched = $stats['deducted_active'] + $stats['expired_after_deduct'];
+                $updatedTotal = $activeTouched + $stats['deducted_unused_bonus'];
+                if ($updatedTotal > 0) {
+                    $parts = ["{$activeTouched} key đang hoạt động"];
+                    if ($stats['expired_after_deduct'] > 0) {
+                        $parts[0] .= " ({$stats['expired_after_deduct']} key hết hạn ngay)";
+                    }
+                    if ($includeUnused) {
+                        $parts[] = "{$stats['deducted_unused_bonus']} key chưa kích hoạt";
+                    }
+                    $skipParts = [];
+                    if (!$includeUnused && $stats['skipped_unused'] > 0) $skipParts[] = "{$stats['skipped_unused']} chưa dùng";
+                    if ($stats['skipped_expired'] > 0) $skipParts[] = "{$stats['skipped_expired']} hết hạn";
+                    if ($stats['skipped_permanent'] > 0) $skipParts[] = "{$stats['skipped_permanent']} vĩnh viễn";
+                    if ($stats['skipped_revoked'] > 0) $skipParts[] = "{$stats['skipped_revoked']} đã khóa";
+                    $skipNote = !empty($skipParts) ? ' (Bỏ qua: ' . implode(', ', $skipParts) . ')' : '';
 
-                addLog('EXTEND_ALL_KEYS', $actor, "Cộng +{$addedText} cho " . implode(' + ', $parts) . $skipNote);
-                $msg = "Đã cộng +{$addedText} cho " . implode(' và ', $parts) . " thành công!{$skipNote}";
+                    addLog('DEDUCT_ALL_KEYS', $actor, "Trừ -{$amountText} cho " . implode(' + ', $parts) . $skipNote);
+                    $msg = "Đã trừ -{$amountText} cho " . implode(' và ', $parts) . " thành công!{$skipNote}";
+                } else {
+                    $error = "Không có Key nào phù hợp để trừ -{$amountText} (Bỏ qua: {$stats['skipped_unused']} chưa dùng, {$stats['skipped_expired']} hết hạn, {$stats['skipped_permanent']} vĩnh viễn, {$stats['skipped_revoked']} đã khóa).";
+                }
             } else {
-                $error = "Không có Key đang hoạt động nào phù hợp để cộng +{$addedText} (Bỏ qua: {$stats['skipped_unused']} chưa dùng, {$stats['skipped_expired']} hết hạn, {$stats['skipped_permanent']} vĩnh viễn, {$stats['skipped_revoked']} đã khóa).";
+                $updatedTotal = $stats['extended_active'] + $stats['added_unused_bonus'];
+                if ($updatedTotal > 0) {
+                    $parts = ["{$stats['extended_active']} key đang hoạt động"];
+                    if ($includeUnused) {
+                        $parts[] = "{$stats['added_unused_bonus']} key chưa kích hoạt (+giờ dự phòng)";
+                    }
+                    $skipParts = [];
+                    if (!$includeUnused && $stats['skipped_unused'] > 0) $skipParts[] = "{$stats['skipped_unused']} chưa dùng";
+                    if ($stats['skipped_expired'] > 0) $skipParts[] = "{$stats['skipped_expired']} hết hạn";
+                    if ($stats['skipped_permanent'] > 0) $skipParts[] = "{$stats['skipped_permanent']} vĩnh viễn";
+                    if ($stats['skipped_revoked'] > 0) $skipParts[] = "{$stats['skipped_revoked']} đã khóa";
+                    $skipNote = !empty($skipParts) ? ' (Bỏ qua: ' . implode(', ', $skipParts) . ')' : '';
+
+                    addLog('EXTEND_ALL_KEYS', $actor, "Cộng +{$amountText} cho " . implode(' + ', $parts) . $skipNote);
+                    $msg = "Đã cộng +{$amountText} cho " . implode(' và ', $parts) . " thành công!{$skipNote}";
+                } else {
+                    $error = "Không có Key đang hoạt động nào phù hợp để cộng +{$amountText} (Bỏ qua: {$stats['skipped_unused']} chưa dùng, {$stats['skipped_expired']} hết hạn, {$stats['skipped_permanent']} vĩnh viễn, {$stats['skipped_revoked']} đã khóa).";
+                }
             }
         }
     }
@@ -2330,11 +2388,11 @@ if ($isLoggedIn) {
                 </div>
             <?php endif; ?>
 
-            <!-- CỘNG GIỜ CHO TẤT CẢ KEY ĐANG HOẠT ĐỘNG & KEY LẺ -->
+            <!-- CỘNG / TRỪ GIỜ CHO TẤT CẢ KEY ĐANG HOẠT ĐỘNG & KEY LẺ -->
             <div class="content-card" style="border-color: rgba(16, 185, 129, 0.28);">
                 <div class="card-header">
                     <span class="card-title">
-                        <i class="fa-solid fa-clock-rotate-left" style="color: #34d399;"></i> Cộng Giờ Gia Hạn Key (+ Giờ Hàng Loạt &amp; Key Lẻ)
+                        <i class="fa-solid fa-clock-rotate-left" style="color: #34d399;"></i> Điều Chỉnh Thời Gian Key (+ Cộng / - Trừ Hàng Loạt &amp; Key Lẻ)
                     </span>
                     <div style="display: flex; gap: 8px; flex-wrap: wrap;">
                         <span class="badge badge-active">
@@ -2347,13 +2405,13 @@ if ($isLoggedIn) {
                 </div>
 
                 <div class="extend-grid">
-                    <!-- CỘT 1: CỘNG GIỜ TẤT CẢ KEY ĐANG HOẠT ĐỘNG -->
+                    <!-- CỘT 1: CỘNG / TRỪ GIỜ TẤT CẢ KEY ĐANG HOẠT ĐỘNG -->
                     <div class="extend-subcard">
                         <div style="font-weight: 700; font-size: 14px; color: #34d399; margin-bottom: 6px; display: flex; align-items: center; gap: 6px;">
-                            <i class="fa-solid fa-users-rays"></i> Cộng Giờ Tất Cả Key Đang Hoạt Động
+                            <i class="fa-solid fa-users-rays"></i> Cộng / Trừ Giờ Tất Cả Key Đang Hoạt Động
                         </div>
                         <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 12px; line-height: 1.5;">
-                            Cộng nối tiếp số giờ vào hạn hiện tại của toàn bộ <strong style="color: #fff;"><?= $activeRunningKeysCount ?> key</strong> đang chạy (còn hạn, không khóa, không vĩnh viễn).
+                            Cộng nối tiếp hoặc trừ bớt số giờ vào hạn hiện tại của toàn bộ <strong style="color: #fff;"><?= $activeRunningKeysCount ?> key</strong> đang chạy (còn hạn, không khóa, không vĩnh viễn).
                         </p>
 
                         <form method="POST" onsubmit="return confirmBulkExtend(this, <?= (int)$activeRunningKeysCount ?>);">
@@ -2362,10 +2420,10 @@ if ($isLoggedIn) {
                             <input type="hidden" name="return_tab" value="keysTab">
 
                             <div class="form-group" style="margin-bottom: 10px;">
-                                <label class="form-label">Chọn nhanh / nhập số giờ cộng thêm</label>
+                                <label class="form-label">Chọn nhanh / nhập số giờ cộng hoặc trừ</label>
                                 <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px;">
                                     <?php foreach ([1, 2, 3, 6, 12, 24, 48, 72] as $presetH): ?>
-                                        <button type="button" class="hour-chip" onclick="setQuickHours('bulkAddHoursInput', <?= $presetH ?>)">+<?= $presetH ?>h</button>
+                                        <button type="button" class="hour-chip" onclick="setQuickHours('bulkAddHoursInput', <?= $presetH ?>)"><?= $presetH ?>h</button>
                                     <?php endforeach; ?>
                                 </div>
                                 <div style="display: flex; gap: 8px; align-items: center;">
@@ -2376,22 +2434,27 @@ if ($isLoggedIn) {
 
                             <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: #cbd5e1; margin-bottom: 14px; cursor: pointer;">
                                 <input type="checkbox" name="include_unused" value="1">
-                                <span>Cộng thêm vào giờ dự phòng cho cả key chưa kích hoạt (<?= $unusedKeys ?>)</span>
+                                <span>Áp dụng cho cả key chưa kích hoạt (<?= $unusedKeys ?>) vào giờ dự phòng / điều chỉnh</span>
                             </label>
 
-                            <button type="submit" class="btn btn-success" style="width: 100%; justify-content: center; padding: 10px 14px; font-weight: 700;">
-                                <i class="fa-solid fa-plus"></i> Cộng Giờ Tất Cả Key Đang Hoạt Động
-                            </button>
+                            <div style="display: flex; gap: 8px;">
+                                <button type="submit" name="time_op" value="add" onclick="this.form.dataset.submitOp='add'" class="btn btn-success" style="flex: 1; justify-content: center; padding: 10px 12px; font-weight: 700;">
+                                    <i class="fa-solid fa-plus"></i> Cộng Giờ Hàng Loạt
+                                </button>
+                                <button type="submit" name="time_op" value="sub" onclick="this.form.dataset.submitOp='sub'" class="btn btn-danger" style="flex: 1; justify-content: center; padding: 10px 12px; font-weight: 700;">
+                                    <i class="fa-solid fa-minus"></i> Trừ Giờ Hàng Loạt
+                                </button>
+                            </div>
                         </form>
                     </div>
 
-                    <!-- CỘT 2: CỘNG GIỜ CHO KEY LẺ -->
+                    <!-- CỘT 2: CỘNG / TRỪ GIỜ CHO KEY LẺ -->
                     <div class="extend-subcard">
                         <div style="font-weight: 700; font-size: 14px; color: #22d3ee; margin-bottom: 6px; display: flex; align-items: center; gap: 6px;">
-                            <i class="fa-solid fa-key"></i> Cộng Giờ Cho Key Lẻ
+                            <i class="fa-solid fa-key"></i> Cộng / Trừ Giờ Cho Key Lẻ
                         </div>
                         <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 12px; line-height: 1.5;">
-                            Key đang chạy sẽ cộng nối tiếp vào hạn cũ; key chưa kích hoạt sẽ cộng vào giờ dự phòng; key đã hết hạn sẽ gia hạn lại từ bây giờ.
+                            Key đang chạy sẽ cộng/trừ thẳng vào hạn hiện tại; key chưa kích hoạt điều chỉnh thời lượng dự phòng; key hết hạn cộng thêm từ bây giờ.
                         </p>
 
                         <form method="POST">
@@ -2400,7 +2463,7 @@ if ($isLoggedIn) {
                             <input type="hidden" name="return_tab" value="keysTab">
 
                             <div class="form-group" style="margin-bottom: 10px;">
-                                <label class="form-label">Mã Key Lẻ Cần Cộng Giờ</label>
+                                <label class="form-label">Mã Key Lẻ Cần Điều Chỉnh</label>
                                 <input type="text" id="singleExtendKeyInput" name="key" list="extendableKeysDatalist" class="form-input" placeholder="Nhập hoặc chọn mã PHUCVN-..." required autocomplete="off" style="font-family: ui-monospace, SFMono-Regular, Consolas, monospace; color: #22d3ee;">
                                 <datalist id="extendableKeysDatalist">
                                     <?php foreach (array_reverse($allKeys) as $optK):
@@ -2413,10 +2476,10 @@ if ($isLoggedIn) {
                             </div>
 
                             <div class="form-group" style="margin-bottom: 14px;">
-                                <label class="form-label">Số giờ cộng thêm cho Key này</label>
+                                <label class="form-label">Số giờ cộng hoặc trừ cho Key này</label>
                                 <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px;">
                                     <?php foreach ([1, 2, 3, 6, 12, 24, 48, 72] as $presetH): ?>
-                                        <button type="button" class="hour-chip" onclick="setQuickHours('singleAddHoursInput', <?= $presetH ?>)">+<?= $presetH ?>h</button>
+                                        <button type="button" class="hour-chip" onclick="setQuickHours('singleAddHoursInput', <?= $presetH ?>)"><?= $presetH ?>h</button>
                                     <?php endforeach; ?>
                                 </div>
                                 <div style="display: flex; gap: 8px; align-items: center;">
@@ -2425,9 +2488,14 @@ if ($isLoggedIn) {
                                 </div>
                             </div>
 
-                            <button type="submit" class="btn btn-primary" style="width: 100%; justify-content: center; padding: 10px 14px; font-weight: 700;">
-                                <i class="fa-solid fa-clock"></i> + Cộng Giờ Cho Key Lẻ Này
-                            </button>
+                            <div style="display: flex; gap: 8px;">
+                                <button type="submit" name="time_op" value="add" class="btn btn-primary" style="flex: 1; justify-content: center; padding: 10px 12px; font-weight: 700;">
+                                    <i class="fa-solid fa-plus"></i> Cộng Giờ Key Này
+                                </button>
+                                <button type="submit" name="time_op" value="sub" class="btn btn-danger" style="flex: 1; justify-content: center; padding: 10px 12px; font-weight: 700;">
+                                    <i class="fa-solid fa-minus"></i> Trừ Giờ Key Này
+                                </button>
+                            </div>
                         </form>
                     </div>
                 </div>
@@ -2592,14 +2660,17 @@ if ($isLoggedIn) {
                                             </div>
                                         <?php endif; ?>
                                         <?php if ($expInfo['state'] !== 'permanent' && $expInfo['state'] !== 'revoked'): ?>
-                                            <form method="POST" style="display: inline-flex; align-items: center; gap: 4px; margin-top: 7px;" title="Cộng thêm giờ cho key lẻ này">
+                                            <form method="POST" style="display: inline-flex; align-items: center; gap: 4px; margin-top: 7px;" title="Cộng hoặc trừ giờ cho key lẻ này">
                                                 <?= csrfField() ?>
                                                 <input type="hidden" name="action" value="extend_key_hours">
                                                 <input type="hidden" name="return_tab" value="keysTab">
                                                 <input type="hidden" name="key" value="<?= htmlspecialchars($k['key']) ?>">
-                                                <input type="number" name="add_hours" value="1" min="0.1" max="8760" step="any" class="form-input" style="width: 58px; height: 26px; padding: 2px 6px; font-size: 11px; text-align: center;">
-                                                <button type="submit" class="btn btn-success btn-sm" style="padding: 3px 8px; font-size: 10.5px;">
+                                                <input type="number" name="add_hours" value="1" min="0.1" max="8760" step="any" class="form-input" style="width: 56px; height: 26px; padding: 2px 6px; font-size: 11px; text-align: center;">
+                                                <button type="submit" name="time_op" value="add" class="btn btn-success btn-sm" style="padding: 3px 7px; font-size: 10.5px;" title="Cộng thêm giờ">
                                                     <i class="fa-solid fa-plus"></i> Giờ
+                                                </button>
+                                                <button type="submit" name="time_op" value="sub" class="btn btn-danger btn-sm" style="padding: 3px 7px; font-size: 10.5px;" title="Trừ bớt giờ">
+                                                    <i class="fa-solid fa-minus"></i> Giờ
                                                 </button>
                                             </form>
                                         <?php endif; ?>
@@ -3974,9 +4045,14 @@ if ($isLoggedIn) {
             var hoursInput = form.querySelector('input[name="add_hours"]');
             var includeUnused = form.querySelector('input[name="include_unused"]')?.checked;
             var hrs = hoursInput ? hoursInput.value : '1';
-            var msg = 'Cộng thêm +' + hrs + ' giờ cho toàn bộ ' + activeCount + ' Key đang hoạt động?';
+            var op = (form.dataset.submitOp === 'sub') ? 'sub' : 'add';
+            var msg = (op === 'sub')
+                ? ('Trừ đi -' + hrs + ' giờ cho toàn bộ ' + activeCount + ' Key đang hoạt động? (Key bị trừ về 0 sẽ hết hạn ngay)')
+                : ('Cộng thêm +' + hrs + ' giờ cho toàn bộ ' + activeCount + ' Key đang hoạt động?');
             if (includeUnused) {
-                msg += '\n(Bao gồm cả cộng giờ dự phòng cho key chưa kích hoạt)';
+                msg += (op === 'sub')
+                    ? '\n(Bao gồm cả trừ thời lượng đối với key chưa kích hoạt)'
+                    : '\n(Bao gồm cả cộng giờ dự phòng cho key chưa kích hoạt)';
             }
             return confirm(msg);
         }

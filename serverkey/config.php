@@ -929,7 +929,7 @@ function normalizeKey(&$k) {
     } else {
         $k['download_approved'] = !empty($k['download_approved']);
     }
-    $k['bonus_seconds'] = max(0, intval($k['bonus_seconds'] ?? 0));
+    $k['bonus_seconds'] = intval($k['bonus_seconds'] ?? 0);
     if (!isset($k['devices']) || !is_array($k['devices'])) {
         $k['devices'] = [];
         if (!empty($k['used_by']) && is_string($k['used_by'])) {
@@ -1001,7 +1001,7 @@ function resolveKeyExpiryTs(array $k): int {
         if ($durSecs !== null && $startStr !== '') {
             $startTs = strtotime($startStr);
             if ($startTs !== false) {
-                $expTs = $startTs + $durSecs + max(0, intval($k['bonus_seconds'] ?? 0));
+                $expTs = max(1, $startTs + $durSecs + intval($k['bonus_seconds'] ?? 0));
             }
         }
     }
@@ -1042,7 +1042,7 @@ function formatSecondsText(int $seconds): string {
 function formatKeyExpiryInfo(array $k, ?int $now = null): array {
     $now = $now ?? time();
     $status = strtolower(trim((string)($k['status'] ?? 'active')));
-    $bonusSecs = max(0, intval($k['bonus_seconds'] ?? 0));
+    $bonusSecs = intval($k['bonus_seconds'] ?? 0);
     if (in_array($status, ['revoked', 'banned', 'disabled'], true) || !empty($k['is_banned'])) {
         return [
             'state' => 'revoked',
@@ -1083,7 +1083,9 @@ function formatKeyExpiryInfo(array $k, ?int $now = null): array {
     return [
         'state' => 'unused',
         'label' => 'Chưa kích hoạt',
-        'detail' => $bonusSecs > 0 ? ('+' . formatSecondsText($bonusSecs) . ' dự phòng') : 'Chờ nhập lần đầu',
+        'detail' => $bonusSecs > 0
+            ? ('+' . formatSecondsText($bonusSecs) . ' dự phòng')
+            : ($bonusSecs < 0 ? ('-' . formatSecondsText(-$bonusSecs) . ' thời lượng') : 'Chờ nhập lần đầu'),
         'bonus_seconds' => $bonusSecs,
         'expiry_ts' => 0,
     ];
@@ -1091,13 +1093,13 @@ function formatKeyExpiryInfo(array $k, ?int $now = null): array {
 
 function applyHoursToKeyRecord(
     array &$k,
-    int $addSecs,
+    int $deltaSecs,
     int $now,
     bool $allowUnusedBonus = true,
     bool $reviveExpired = false
 ): string {
     normalizeKey($k);
-    if ($addSecs <= 0) {
+    if ($deltaSecs === 0) {
         return 'invalid_amount';
     }
     $status = strtolower(trim((string)($k['status'] ?? 'active')));
@@ -1109,10 +1111,39 @@ function applyHoursToKeyRecord(
     }
 
     $expTs = resolveKeyExpiryTs($k);
-    $bonusSecs = max(0, intval($k['bonus_seconds'] ?? 0));
+    $bonusSecs = intval($k['bonus_seconds'] ?? 0);
 
+    if ($deltaSecs < 0) {
+        $subSecs = -$deltaSecs;
+        if ($expTs > $now) {
+            $newTs = max(1, $expTs + $bonusSecs - $subSecs);
+            $k['expiry_ts'] = $newTs;
+            $k['expiry_date'] = date('Y-m-d H:i:s', $newTs);
+            $k['expires_at'] = $k['expiry_date'];
+            $k['bonus_seconds'] = 0;
+            return ($newTs <= $now) ? 'expired_after_deduct' : 'deducted_active';
+        }
+        if ($expTs > 0 && $expTs <= $now) {
+            return 'skipped_expired';
+        }
+        if (!$allowUnusedBonus) {
+            return 'skipped_unused';
+        }
+        $durSecs = keyDurationSeconds((string)($k['duration'] ?? '30d'));
+        $newBonus = $bonusSecs - $subSecs;
+        if ($durSecs !== null) {
+            $minBonus = -max(0, $durSecs - 60);
+            if ($newBonus < $minBonus) {
+                $newBonus = $minBonus;
+            }
+        }
+        $k['bonus_seconds'] = $newBonus;
+        return 'deducted_unused_bonus';
+    }
+
+    $addSecs = $deltaSecs;
     if ($expTs > $now) {
-        $newTs = $expTs + $addSecs + $bonusSecs;
+        $newTs = max(1, $expTs + $addSecs + $bonusSecs);
         $k['expiry_ts'] = $newTs;
         $k['expiry_date'] = date('Y-m-d H:i:s', $newTs);
         $k['expires_at'] = $k['expiry_date'];
