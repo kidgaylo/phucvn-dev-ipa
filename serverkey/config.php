@@ -694,8 +694,13 @@ function resolveClientDeviceIdentity(?string $submittedFp = null, bool $issueCoo
 function authenticateAndBindAdminAccount(string $username, string $password, array $settings, array $devInfo, string $clientIp): array {
     $envUser = envValue('ADMIN_USERNAME', '');
     $envHash = envValue('ADMIN_PASS_HASH', '');
-    $targetUser = $envUser !== '' ? $envUser : (string)($settings['admin_user'] ?? '');
-    $targetHash = $envHash !== '' ? $envHash : (string)($settings['admin_pass_hash'] ?? '');
+    $useCustomUi = !empty($settings['admin_credentials_custom']) && trim((string)($settings['admin_pass_hash'] ?? '')) !== '';
+    $targetUser = $useCustomUi
+        ? (string)($settings['admin_user'] ?? '')
+        : ($envUser !== '' ? $envUser : (string)($settings['admin_user'] ?? ''));
+    $targetHash = $useCustomUi
+        ? (string)($settings['admin_pass_hash'] ?? '')
+        : ($envHash !== '' ? $envHash : (string)($settings['admin_pass_hash'] ?? ''));
 
     $devHwid = (string)($devInfo['hwid'] ?? '');
     if ($devHwid === '' || findActiveBannedDevice($devHwid) !== null) {

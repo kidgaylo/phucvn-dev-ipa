@@ -1197,9 +1197,10 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
     // 8. Cập nhật Cài đặt hệ thống
     elseif ($act === 'update_settings') {
         $settings['app_name'] = trim($_POST['app_name'] ?? 'PHUCVN');
-        $settings['admin_user'] = trim($_POST['admin_user'] ?? 'phucvn_admin');
+        $settings['admin_user'] = trim($_POST['admin_user'] ?? 'phucvn');
         if (!empty($_POST['admin_pass'])) {
             $settings['admin_pass_hash'] = hashUserPassword(trim($_POST['admin_pass']));
+            $settings['admin_credentials_custom'] = true;
         }
         $settings['allow_register'] = !empty($_POST['allow_register']);
         $settings['require_key'] = !empty($_POST['require_key']);
