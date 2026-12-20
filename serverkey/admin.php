@@ -1079,6 +1079,88 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         }
     }
 
+    elseif ($act === 'delete_presets_bulk') {
+        $scope = trim((string)($_POST['delete_scope'] ?? 'category'));
+        $targetGame = trim((string)($_POST['target_game'] ?? 'all'));
+        $targetFeat = trim((string)($_POST['target_feat'] ?? 'all'));
+        $isDeleteAll = ($scope === 'all');
+
+        $deletedRemoteCount = 0;
+        $deletedBundledCount = 0;
+
+        if (!isset($settings['preset_policies']) || !is_array($settings['preset_policies'])) {
+            $settings['preset_policies'] = [];
+        }
+        $oldPolicies = $settings['preset_policies'];
+        foreach (CoreEngine::BUNDLED_PRESETS as $fname) {
+            $prev = is_array($oldPolicies[$fname] ?? null) ? $oldPolicies[$fname] : [];
+            if (!empty($prev['deleted'])) {
+                continue;
+            }
+            $inferred = CoreEngine::inferPresetCategories($fname);
+            $gCat = in_array(($prev['game_category'] ?? ''), ['ffvn', 'ffth', 'ffmax'], true)
+                ? (string)$prev['game_category']
+                : (string)$inferred['game_category'];
+            $fCat = in_array(($prev['feature_category'] ?? ''), ['aim', 'esp', 'modskin'], true)
+                ? (string)$prev['feature_category']
+                : (string)$inferred['feature_category'];
+
+            $matchGame = $isDeleteAll || $targetGame === 'all' || $gCat === $targetGame;
+            $matchFeat = $isDeleteAll || $targetFeat === 'all' || $fCat === $targetFeat;
+            if ($matchGame && $matchFeat) {
+                $prev['deleted'] = true;
+                $settings['preset_policies'][$fname] = $prev;
+                $deletedBundledCount++;
+            }
+        }
+
+        if (isset($settings['custom_presets']) && is_array($settings['custom_presets'])) {
+            $removedStored = [];
+            foreach ($settings['custom_presets'] as $cid => $cp) {
+                if (!is_array($cp)) {
+                    unset($settings['custom_presets'][$cid]);
+                    continue;
+                }
+                $gCat = in_array(($cp['game_category'] ?? ''), ['ffvn', 'ffth', 'ffmax'], true)
+                    ? (string)$cp['game_category']
+                    : 'ffvn';
+                $fCat = in_array(($cp['feature_category'] ?? ''), ['aim', 'esp', 'modskin'], true)
+                    ? (string)$cp['feature_category']
+                    : 'aim';
+                $matchGame = $isDeleteAll || $targetGame === 'all' || $gCat === $targetGame;
+                $matchFeat = $isDeleteAll || $targetFeat === 'all' || $fCat === $targetFeat;
+                if ($matchGame && $matchFeat) {
+                    $stored = basename((string)($cp['stored_name'] ?? ''));
+                    if ($stored !== '') {
+                        $removedStored[] = $stored;
+                    }
+                    unset($settings['custom_presets'][$cid]);
+                    $deletedRemoteCount++;
+                }
+            }
+            foreach (array_unique($removedStored) as $stored) {
+                $stillUsed = false;
+                foreach ($settings['custom_presets'] as $other) {
+                    if (is_array($other) && basename((string)($other['stored_name'] ?? '')) === $stored) {
+                        $stillUsed = true;
+                        break;
+                    }
+                }
+                if (!$stillUsed && is_file(CUSTOM_PRESETS_DIR . '/' . $stored)) {
+                    @unlink(CUSTOM_PRESETS_DIR . '/' . $stored);
+                }
+            }
+        }
+
+        $totalDeleted = $deletedRemoteCount + $deletedBundledCount;
+        saveSettings($settings);
+        $scopeLabel = $isDeleteAll ? 'TẤT CẢ danh mục' : (strtoupper($targetGame) . ($targetFeat !== 'all' ? ' • ' . strtoupper($targetFeat) : ''));
+        addLog('PRESET_DELETE_BULK', $actor, "Xóa hàng loạt ({$scopeLabel}): {$deletedRemoteCount} file upload, {$deletedBundledCount} file có sẵn");
+        $msg = $totalDeleted > 0
+            ? "Đã xóa {$totalDeleted} file mod ({$deletedRemoteCount} file Server Upload + {$deletedBundledCount} file có sẵn trong App) ở {$scopeLabel}!"
+            : "Không có file mod nào khớp trong {$scopeLabel} để xóa.";
+    }
+
     elseif ($act === 'restore_bundled_preset') {
         $key = trim((string)($_POST['preset_key'] ?? ''));
         if ($key !== '' && in_array($key, CoreEngine::BUNDLED_PRESETS, true)) {
@@ -1089,6 +1171,22 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
             addLog('PRESET_RESTORE_BUNDLED', $actor, "Khôi phục file vào app: {$key}");
             $msg = "Đã khôi phục \"{$key}\" vào App iOS!";
         }
+    }
+
+    elseif ($act === 'restore_all_bundled_presets') {
+        $restoredCount = 0;
+        if (isset($settings['preset_policies']) && is_array($settings['preset_policies'])) {
+            foreach ($settings['preset_policies'] as $fname => &$pol) {
+                if (is_array($pol) && !empty($pol['deleted'])) {
+                    $pol['deleted'] = false;
+                    $restoredCount++;
+                }
+            }
+            unset($pol);
+        }
+        saveSettings($settings);
+        addLog('PRESET_RESTORE_ALL_BUNDLED', $actor, "Khôi phục toàn bộ {$restoredCount} file có sẵn vào app");
+        $msg = "Đã khôi phục toàn bộ {$restoredCount} file có sẵn vào App iOS!";
     }
 
     elseif ($act === 'restore_ffth_presets') {
@@ -1336,7 +1434,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $tabParam = 'usersTab';
     } elseif (in_array($act, ['update_settings', 'reset_master_hwid'])) {
         $tabParam = 'settingsTab';
-    } elseif (in_array($act, ['update_security_policy', 'upsert_package_policy', 'delete_package_policy', 'save_preset_policies', 'upload_custom_preset', 'clone_custom_preset', 'restore_ffth_presets', 'delete_preset', 'restore_bundled_preset', 'add_build_manifest', 'toggle_manifest_revoke', 'delete_manifest', 'ban_device', 'unban_device', 'approve_security_device', 'revoke_security_device'])) {
+    } elseif (in_array($act, ['update_security_policy', 'upsert_package_policy', 'delete_package_policy', 'save_preset_policies', 'upload_custom_preset', 'clone_custom_preset', 'restore_ffth_presets', 'delete_preset', 'delete_presets_bulk', 'restore_bundled_preset', 'restore_all_bundled_presets', 'add_build_manifest', 'toggle_manifest_revoke', 'delete_manifest', 'ban_device', 'unban_device', 'approve_security_device', 'revoke_security_device'])) {
         $tabParam = 'securityTab';
     }
 
@@ -2583,6 +2681,12 @@ if ($isLoggedIn) {
                             <button type="button" class="btn btn-danger btn-sm" onclick="bulkSetActivePresetCategory('maintenance')" title="Đặt toàn bộ file trong danh mục đang xem sang Bảo trì">
                                 <i class="fa-solid fa-wrench"></i> Bảo trì hết
                             </button>
+                            <button type="button" class="btn btn-danger btn-sm" style="background:rgba(220,38,38,0.22);color:#fca5a5;border:1px solid rgba(239,68,68,0.45);" onclick="submitBulkDeletePresets('category')" title="Xóa toàn bộ file trong tab Game & bộ lọc đang xem">
+                                <i class="fa-solid fa-trash"></i> Xóa hết mục này
+                            </button>
+                            <button type="button" class="btn btn-danger btn-sm" style="background:#dc2626;color:#fff;font-weight:700;" onclick="submitBulkDeletePresets('all')" title="Xóa TOÀN BỘ tất cả file ở cả FFVN, FFTH và FFMAX">
+                                <i class="fa-solid fa-trash-can"></i> Xóa tất cả file
+                            </button>
                         </div>
                     </div>
 
@@ -2711,10 +2815,25 @@ if ($isLoggedIn) {
                     <input type="hidden" name="action" value="restore_ffth_presets">
                 </form>
 
+                <form method="POST" id="bulkDeletePresetsForm" style="display:none;">
+                    <?= csrfField() ?>
+                    <input type="hidden" name="action" value="delete_presets_bulk">
+                    <input type="hidden" name="delete_scope" id="bulkDelScope" value="">
+                    <input type="hidden" name="target_game" id="bulkDelGame" value="">
+                    <input type="hidden" name="target_feat" id="bulkDelFeat" value="">
+                </form>
+
                 <?php if (!empty($deletedBundledList)): ?>
                     <div style="margin-top:20px;padding:14px;background:rgba(239,68,68,0.06);border:1px solid rgba(239,68,68,0.25);border-radius:var(--radius-md);">
-                        <div style="font-weight:700;margin-bottom:10px;color:#fca5a5;">
-                            <i class="fa-solid fa-trash-can-arrow-up"></i> File Có Sẵn Trong App Đã Xóa (<?= count($deletedBundledList) ?>) — App iOS sẽ tự ẩn/xóa các file này
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+                            <div style="font-weight:700;color:#fca5a5;">
+                                <i class="fa-solid fa-trash-can-arrow-up"></i> File Có Sẵn Trong App Đã Xóa (<?= count($deletedBundledList) ?>) — App iOS sẽ tự ẩn/xóa các file này
+                            </div>
+                            <form method="POST" style="margin:0;">
+                                <?= csrfField() ?>
+                                <input type="hidden" name="action" value="restore_all_bundled_presets">
+                                <button type="submit" class="btn btn-success btn-sm"><i class="fa-solid fa-rotate-left"></i> Khôi phục tất cả (<?= count($deletedBundledList) ?>)</button>
+                            </form>
                         </div>
                         <div style="display:flex;flex-direction:column;gap:8px;">
                             <?php foreach ($deletedBundledList as $dItem): ?>
@@ -3422,6 +3541,28 @@ if ($isLoggedIn) {
             document.getElementById('delPresetSource').value = src;
             document.getElementById('delPresetKey').value = key;
             document.getElementById('deletePresetForm').submit();
+        }
+
+        function submitBulkDeletePresets(scope) {
+            var activeCatBtn = document.querySelector('.preset-cat-btn.active');
+            var activeFeatBtn = document.querySelector('.preset-feat-btn.active');
+            var gameCat = activeCatBtn ? (activeCatBtn.getAttribute('data-preset-cat') || 'ffvn') : 'ffvn';
+            var featCat = activeFeatBtn ? (activeFeatBtn.getAttribute('data-feat') || 'all') : 'all';
+
+            if (scope === 'all') {
+                if (!confirm('CẢNH BÁO: Xóa TẤT CẢ file mod ở cả 3 mục FFVN, FFTH và FFMAX?\n\n- Toàn bộ file SERVER UPLOAD sẽ bị xóa vĩnh viễn khỏi hosting.\n- Toàn bộ file có sẵn TRONG APP sẽ bị ẩn/gỡ khỏi App iOS (có thể khôi phục lại bên dưới).')) {
+                    return;
+                }
+            } else {
+                var targetDesc = gameCat.toUpperCase() + (featCat !== 'all' ? ' • ' + featCat.toUpperCase() : ' (Tất cả AIM/ESP/MODSKIN)');
+                if (!confirm('Xóa toàn bộ file mod trong mục ' + targetDesc + '?')) {
+                    return;
+                }
+            }
+            document.getElementById('bulkDelScope').value = scope;
+            document.getElementById('bulkDelGame').value = gameCat;
+            document.getElementById('bulkDelFeat').value = featCat;
+            document.getElementById('bulkDeletePresetsForm').submit();
         }
 
         function submitClonePreset(key, targetGame, label) {
