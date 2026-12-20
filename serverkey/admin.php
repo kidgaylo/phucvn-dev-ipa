@@ -3073,6 +3073,14 @@ if ($isLoggedIn) {
                             <?php endforeach; ?>
                         </div>
                         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                            <div style="position:relative;min-width:220px;flex:1 1 220px;max-width:300px;">
+                                <i class="fa-solid fa-magnifying-glass" style="position:absolute;left:11px;top:50%;transform:translateY(-50%);color:var(--text-muted);font-size:12px;pointer-events:none;"></i>
+                                <input type="text" id="presetSearchInput" class="form-input" placeholder="Tìm tên file .3105 hoặc tên hiển thị..." oninput="applyPresetFilters()" style="padding:6px 28px 6px 30px;font-size:12.5px;height:32px;">
+                                <button type="button" id="clearPresetSearchBtn" onclick="clearPresetSearch()" title="Xóa tìm kiếm" style="display:none;position:absolute;right:7px;top:50%;transform:translateY(-50%);background:none;border:none;color:var(--text-muted);cursor:pointer;padding:2px 4px;font-size:12px;">
+                                    <i class="fa-solid fa-xmark"></i>
+                                </button>
+                            </div>
+                            <span id="presetMatchCountBadge" style="font-size:11.5px;color:#94a3b8;padding:0 4px;white-space:nowrap;"></span>
                             <button type="button" class="btn btn-sm preset-feat-btn active" data-feat="all" onclick="filterPresetFeature('all', this)" style="background:rgba(168,85,247,0.28);color:#fff;">Tất cả</button>
                             <button type="button" class="btn btn-sm preset-feat-btn" data-feat="aim" onclick="filterPresetFeature('aim', this)" style="background:rgba(255,255,255,0.06);color:#cbd5e1;">AIM</button>
                             <button type="button" class="btn btn-sm preset-feat-btn" data-feat="esp" onclick="filterPresetFeature('esp', this)" style="background:rgba(255,255,255,0.06);color:#cbd5e1;">ESP</button>
@@ -3133,7 +3141,7 @@ if ($isLoggedIn) {
                                                 ? ' · ' . number_format(intval($pItem['size_bytes']) / 1048576, 2) . ' MB'
                                                 : '';
                                         ?>
-                                            <tr class="preset-row" data-feat="<?= htmlspecialchars($pFeat) ?>">
+                                            <tr class="preset-row" data-feat="<?= htmlspecialchars($pFeat) ?>" data-search="<?= htmlspecialchars(strtolower($pLabel . ' ' . $pFile . ' ' . $pBid . ' ' . $pFeat . ' ' . $pGame)) ?>">
                                                 <td style="min-width:210px;">
                                                     <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:5px;">
                                                         <?php if ($pSrc === 'remote'): ?>
@@ -3195,7 +3203,9 @@ if ($isLoggedIn) {
                                                     </div>
                                                 </td>
                                             </tr>
-                                        <?php endforeach; endif; ?>
+                                        <?php endforeach; ?>
+                                            <tr class="preset-no-match-row" style="display:none;"><td colspan="5" style="text-align:center;color:var(--text-muted);padding:18px;">Không tìm thấy file mod nào khớp với từ khóa tìm kiếm.</td></tr>
+                                        <?php endif; ?>
                                     </tbody>
                                 </table>
                             </div>
@@ -4135,7 +4145,66 @@ if ($isLoggedIn) {
             } catch (e) {}
         })();
 
+        var currentPresetFeatureFilter = 'all';
+
+        function applyPresetFilters() {
+            var q = (document.getElementById('presetSearchInput')?.value || '').trim().toLowerCase();
+            var clearBtn = document.getElementById('clearPresetSearchBtn');
+            if (clearBtn) {
+                clearBtn.style.display = q ? 'block' : 'none';
+            }
+
+            var activeBtn = document.querySelector('.preset-cat-btn.active');
+            var activeCat = activeBtn ? activeBtn.getAttribute('data-preset-cat') : 'ffvn';
+            var activeVisible = 0;
+            var activeTotal = 0;
+
+            document.querySelectorAll('.preset-cat-pane').forEach(function(pane) {
+                var isActivePane = (pane.id === 'presetPane_' + activeCat);
+                var rows = pane.querySelectorAll('tr.preset-row');
+                var paneVisible = 0;
+                rows.forEach(function(row) {
+                    var rFeat = row.getAttribute('data-feat') || 'aim';
+                    var matchesFeat = (currentPresetFeatureFilter === 'all' || rFeat === currentPresetFeatureFilter);
+                    var rSearch = row.getAttribute('data-search') || '';
+                    var labelInput = row.querySelector('input[name^="preset_label["]');
+                    var liveLabel = labelInput ? (labelInput.value || '').toLowerCase() : '';
+                    var matchesQuery = !q || rSearch.indexOf(q) !== -1 || liveLabel.indexOf(q) !== -1;
+
+                    if (matchesFeat && matchesQuery) {
+                        row.style.display = '';
+                        paneVisible++;
+                    } else {
+                        row.style.display = 'none';
+                    }
+                });
+                var noMatchRow = pane.querySelector('tr.preset-no-match-row');
+                if (noMatchRow) {
+                    noMatchRow.style.display = (paneVisible === 0 && rows.length > 0) ? '' : 'none';
+                }
+                if (isActivePane) {
+                    activeVisible = paneVisible;
+                    activeTotal = rows.length;
+                }
+            });
+
+            var badge = document.getElementById('presetMatchCountBadge');
+            if (badge) {
+                badge.textContent = activeVisible + '/' + activeTotal + ' file';
+            }
+        }
+
+        function clearPresetSearch() {
+            var input = document.getElementById('presetSearchInput');
+            if (input) {
+                input.value = '';
+                input.focus();
+            }
+            applyPresetFilters();
+        }
+
         function filterPresetFeature(feat, btn) {
+            currentPresetFeatureFilter = feat || 'all';
             document.querySelectorAll('.preset-feat-btn').forEach(function(el) {
                 el.classList.remove('active');
                 el.style.background = 'rgba(255,255,255,0.06)';
@@ -4146,12 +4215,9 @@ if ($isLoggedIn) {
                 btn.style.background = 'rgba(168,85,247,0.28)';
                 btn.style.color = '#fff';
             }
-            document.querySelectorAll('.preset-row').forEach(function(row) {
-                var rFeat = row.getAttribute('data-feat') || 'aim';
-                row.style.display = (feat === 'all' || rFeat === feat) ? '' : 'none';
-            });
+            applyPresetFilters();
             try {
-                localStorage.setItem('admin_preset_feat', feat);
+                localStorage.setItem('admin_preset_feat', currentPresetFeatureFilter);
             } catch (e) {}
         }
 
@@ -4171,6 +4237,7 @@ if ($isLoggedIn) {
                 btn.style.background = 'var(--primary)';
                 btn.style.color = '#fff';
             }
+            applyPresetFilters();
             try {
                 localStorage.setItem('admin_preset_cat', catKey);
             } catch (e) {}
