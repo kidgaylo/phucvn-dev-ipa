@@ -267,20 +267,25 @@ fn connect_tcp_any(domain: &str, port: u16, overall_deadline: Instant) -> Result
         return Err(obfstr!("No socket address").to_string());
     }
 
-    // Try IPv4 addresses first so broken/blackholed Wi-Fi IPv6 routes don't stall 16s+,
-    // while automatically falling back to IPv6 on NAT64/DNS64 cellular networks.
+    // Interleave IPv4 and IPv6 addresses (Happy Eyeballs style) so a stalled/blackholed
+    // address family falls over quickly to the working family instead of exhausting deadline.
+    let v4: Vec<SocketAddr> = resolved.iter().copied().filter(|a| a.is_ipv4()).collect();
+    let v6: Vec<SocketAddr> = resolved.iter().copied().filter(|a| a.is_ipv6()).collect();
     let mut ordered = Vec::with_capacity(resolved.len());
-    ordered.extend(resolved.iter().copied().filter(|a| a.is_ipv4()));
-    ordered.extend(resolved.iter().copied().filter(|a| a.is_ipv6()));
+    let max_pairs = v4.len().max(v6.len());
+    for i in 0..max_pairs {
+        if i < v4.len() { ordered.push(v4[i]); }
+        if i < v6.len() { ordered.push(v6[i]); }
+    }
 
-    let connect_deadline = overall_deadline.min(Instant::now() + Duration::from_secs(5));
+    let connect_deadline = overall_deadline.min(Instant::now() + Duration::from_secs(9));
     let mut last_err = String::from("No socket address");
     for addr in ordered {
         let cur = Instant::now();
         if cur >= connect_deadline {
             break;
         }
-        let per_try = (connect_deadline - cur).min(Duration::from_millis(2500));
+        let per_try = (connect_deadline - cur).min(Duration::from_millis(2200));
         match TcpStream::connect_timeout(&addr, per_try) {
             Ok(s) => return Ok(s),
             Err(e) => last_err = e.to_string(),
