@@ -26,14 +26,9 @@ static WATCHDOG_STARTED: AtomicBool = AtomicBool::new(false);
 
 const TICKET_VALID_MAGIC: i32 = 0x3105_5A17;
 
-/// Constructor executed automatically before main() on dylib load.
-#[used]
-#[cfg_attr(target_vendor = "apple", link_section = "__DATA,__mod_init_func")]
-pub static INIT_CONSTRUCTOR: extern "C" fn() = init_sec_core;
-
+/// Keep dylib static initializer side-effect free so iOS 16 dyld4 never hits thread/ptrace crashes before main().
 #[no_mangle]
 pub extern "C" fn init_sec_core() {
-    anti_debug::enforce_deny_attach();
     start_watchdog_if_needed();
 }
 
@@ -379,6 +374,7 @@ unsafe fn decrypt_v4_for_slot(
 /// Checks server open/closed status & mandatory force update using encrypted + Ed25519-signed V3 preflight.
 #[no_mangle]
 pub extern "C" fn sec_core_preflight() -> *mut c_char {
+    start_watchdog_if_needed();
     match execute_v3_exchange_flattened(sabotage::VaultSlot::App, obfstr!("preflight"), "") {
         Ok(json_s) => to_c_string(json_s),
         Err(e) => {
@@ -450,6 +446,7 @@ pub extern "C" fn sec_core_menu_wipe_session() {
 
 #[no_mangle]
 pub extern "C" fn sec_core_device_fp() -> *mut c_char {
+    start_watchdog_if_needed();
     to_c_string(device::get_device_fingerprint())
 }
 

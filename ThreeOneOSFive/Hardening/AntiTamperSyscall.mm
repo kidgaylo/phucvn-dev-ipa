@@ -611,16 +611,15 @@ inline uint32_t inlinePathOneEvaluate(bool checkNetwork, bool trackTimingStreak)
     return mask;
 }
 
+// Defer PT_DENY_ATTACH until server preflight confirms HWID is not bypass-approved;
+// calling raw ptrace(PT_DENY_ATTACH) in __mod_init_func can kill iOS 16 launches on the black screen.
 __attribute__((constructor, used, visibility("hidden")))
 void p3105_early_constructor() noexcept {
-    enforcePtraceDenyAttach();
 }
 
 } // namespace
 
 extern "C" void p3105_rasp_bootstrap(void) {
-    enforcePtraceDenyAttach();
-
     bool expected = false;
     if (gWatchdogStarted.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
         dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
@@ -711,6 +710,10 @@ extern "C" void p3105_rasp_set_security_bypass(bool approved) {
 }
 
 extern "C" void p3105_rasp_set_crash_armed(bool armed) {
-    SilentTrap::shared().setCrashArmed(armed && !gSecurityBypassApproved.load(std::memory_order_acquire));
+    const bool active = armed && !gSecurityBypassApproved.load(std::memory_order_acquire);
+    if (active) {
+        enforcePtraceDenyAttach();
+    }
+    SilentTrap::shared().setCrashArmed(active);
 }
 
