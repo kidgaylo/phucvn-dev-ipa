@@ -102,7 +102,37 @@ enum ContainerStore {
             return nil
         }
 
-        // 1. Primary MCM single lookup (works on iOS <= 26 or when entitled).
+        // 1. Cached resolved path from earlier run (verify existence & label match).
+        if let cached = UserDefaults.standard.string(forKey: resolvedContainerCachePrefix + bundleID),
+           isApplicationContainerPath(cached) {
+            let canonical = ContainerDiscoveryMerger.canonicalPath(cached)
+            if FileManager.default.fileExists(atPath: canonical) || grantContainerAccess(canonical) >= 0 {
+                if let directMeta = readMetadataPlistDirect(containerPath: canonical),
+                   directMeta.bundleID == bundleID {
+                    log("patch: cached container resolved \(bundleID) -> \(canonical)")
+                    return canonical
+                }
+                if !bs_has_access() {
+                    let verifiedLabel = WQContainerBundleIdentifier(canonical)
+                    if verifiedLabel == nil || verifiedLabel == bundleID {
+                        log("patch: cached container resolved \(bundleID) -> \(canonical)")
+                        return canonical
+                    }
+                }
+            }
+            UserDefaults.standard.removeObject(forKey: resolvedContainerCachePrefix + bundleID)
+        }
+
+        // 2. Fast direct scan when blobswap (Siri) / kexploit sandbox access is active (avoids 18s+ worse_query inode scans).
+        if bs_has_access(),
+           let direct = resolveAppContainerPathDirectly(bundleID: bundleID) {
+            let canonical = ContainerDiscoveryMerger.canonicalPath(direct)
+            cacheResolvedContainerPath(canonical, for: bundleID)
+            log("patch: blobswap direct scan resolved \(bundleID) -> \(canonical)")
+            return canonical
+        }
+
+        // 3. Primary MCM single lookup (works on iOS <= 26 or when entitled).
         var lookupError: NSString?
         if let path = MCMActivateContainerPath(2, bundleID, false, &lookupError),
            isApplicationContainerPath(path) {
@@ -115,7 +145,7 @@ enum ContainerStore {
         let detail = lookupError.map(String.init) ?? "unavailable"
         log("patch: MHA-C2 could not resolve \(bundleID), detail=\(detail)")
 
-        // 2. MCM multi-class enumeration map.
+        // 4. MCM multi-class enumeration map.
         if let mcmPath = WQMCMContainerPathForBundleID(bundleID),
            isApplicationContainerPath(mcmPath) {
             let canonical = ContainerDiscoveryMerger.canonicalPath(mcmPath)
@@ -125,7 +155,7 @@ enum ContainerStore {
             return canonical
         }
 
-        // 3. LaunchServices API proxy (when permitted by the OS).
+        // 5. LaunchServices API proxy (when permitted by the OS).
         let proxyInfo = appInfoForBundleID(bundleID) as? [String: Any] ?? [:]
         if let proxyContainer = proxyInfo["container"] as? String,
            isApplicationContainerPath(proxyContainer) {
@@ -138,22 +168,9 @@ enum ContainerStore {
             }
         }
 
-        // 4. Cached resolved path from earlier run (verify existence & label match).
-        if let cached = UserDefaults.standard.string(forKey: resolvedContainerCachePrefix + bundleID),
-           isApplicationContainerPath(cached) {
-            let canonical = ContainerDiscoveryMerger.canonicalPath(cached)
-            if grantContainerAccess(canonical) >= 0 || FileManager.default.fileExists(atPath: canonical) {
-                let verifiedLabel = WQContainerBundleIdentifier(canonical)
-                if verifiedLabel == nil || verifiedLabel == bundleID {
-                    log("patch: cached container resolved \(bundleID) -> \(canonical)")
-                    return canonical
-                }
-            }
-            UserDefaults.standard.removeObject(forKey: resolvedContainerCachePrefix + bundleID)
-        }
-
-        // 5. LaunchServices CSStore2 database lookup (primary fast path on iOS 26.5 / 27.x).
-        if let lsPath = WQResolveAppContainerPathFast(bundleID),
+        // 6. LaunchServices CSStore2 database lookup (primary fast path on iOS 26.5 / 27.x worse_query).
+        if !bs_has_access(),
+           let lsPath = WQResolveAppContainerPathFast(bundleID),
            isApplicationContainerPath(lsPath) {
             let canonical = ContainerDiscoveryMerger.canonicalPath(lsPath)
             _ = grantContainerAccess(canonical)
@@ -162,8 +179,9 @@ enum ContainerStore {
             return canonical
         }
 
-        // 6. Dynamic volume inode scan + container xattr / metadata plist identification.
-        if let scanned = resolveAppContainerPathByMetadataScan(bundleID: bundleID) {
+        // 7. Dynamic volume inode scan + container xattr / metadata plist identification.
+        if !bs_has_access(),
+           let scanned = resolveAppContainerPathByMetadataScan(bundleID: bundleID) {
             let canonical = ContainerDiscoveryMerger.canonicalPath(scanned)
             _ = grantContainerAccess(canonical)
             cacheResolvedContainerPath(canonical, for: bundleID)
@@ -171,6 +189,50 @@ enum ContainerStore {
             return canonical
         }
         return nil
+    }
+
+    private static func resolveAppContainerPathDirectly(bundleID: String) -> String? {
+        let root = ContainerDiscoveryMerger.canonicalPath(appDataRoot)
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: root),
+              !names.isEmpty else {
+            return nil
+        }
+        let savedStateSuffix = bundleID + ".savedState"
+        let prefPlistName = bundleID + ".plist"
+        for name in names where UUID(uuidString: name) != nil {
+            let dir = (root as NSString).appendingPathComponent(name)
+            if let meta = readMetadataPlistDirect(containerPath: dir),
+               meta.bundleID == bundleID {
+                return dir
+            }
+            let lib = (dir as NSString).appendingPathComponent("Library")
+            let savedState = ((lib as NSString).appendingPathComponent("Saved Application State") as NSString)
+                .appendingPathComponent(savedStateSuffix)
+            if FileManager.default.fileExists(atPath: savedState) {
+                return dir
+            }
+            let pref = ((lib as NSString).appendingPathComponent("Preferences") as NSString)
+                .appendingPathComponent(prefPlistName)
+            if FileManager.default.fileExists(atPath: pref) {
+                return dir
+            }
+        }
+        return nil
+    }
+
+    private static func readMetadataPlistDirect(containerPath: String) -> ContainerMetadata? {
+        let metadataPath = metadataPath(for: containerPath)
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: metadataPath)),
+              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else {
+            return nil
+        }
+        let bundleID = (plist["MCMMetadataIdentifier"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !bundleID.isEmpty else { return nil }
+        var displayName = ""
+        if let info = plist["MCMMetadataInfo"] as? [String: Any] {
+            displayName = (info["CFBundleDisplayName"] as? String) ?? (info["CFBundleName"] as? String) ?? ""
+        }
+        return ContainerMetadata(bundleID: bundleID, displayName: displayName)
     }
 
     private static func cacheResolvedContainerPath(_ path: String, for bundleID: String) {
@@ -567,6 +629,10 @@ enum ContainerStore {
     }
 
     static func readContainerMetadata(containerPath: String) -> ContainerMetadata? {
+        if bs_has_access(),
+           let direct = readMetadataPlistDirect(containerPath: containerPath) {
+            return direct
+        }
         if shouldUseBadQuery {
             _ = grantContainerAccess(containerPath)
         }
