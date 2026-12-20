@@ -907,6 +907,37 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $msg = "Đã duyệt {$approvedCount} Key! Các máy dùng những key này đã được phép vào App & tải file mod.";
     }
 
+    elseif ($act === 'revoke_approved_keys_batch') {
+        $targetRaw = trim((string)($_POST['target_keys'] ?? ''));
+        $targetSet = [];
+        if ($targetRaw !== '') {
+            foreach (preg_split('/[\r\n,]+/', $targetRaw) as $line) {
+                $u = strtoupper(trim($line));
+                if ($u !== '') {
+                    $targetSet[$u] = true;
+                }
+            }
+        }
+        $keys = getKeys();
+        $revokedCount = 0;
+        foreach ($keys as &$k) {
+            $uKey = strtoupper(trim((string)($k['key'] ?? '')));
+            if (!empty($targetSet) && empty($targetSet[$uKey])) {
+                continue;
+            }
+            if (isKeyDownloadApproved($k)) {
+                $k['download_approved'] = false;
+                $k['download_approved_at'] = null;
+                $k['download_approved_by'] = null;
+                $revokedCount++;
+            }
+        }
+        unset($k);
+        saveKeys($keys);
+        addLog('REVOKE_KEY_DL_BATCH', $actor, "Đã khóa tải hàng loạt {$revokedCount} key (chuyển về chờ duyệt)");
+        $msg = "Đã khóa tải {$revokedCount} Key! Tất cả key này đã chuyển về trạng thái Chờ Admin duyệt lại trước khi tải file.";
+    }
+
     // 7b. Reset toàn bộ Key (xóa thiết bị, làm mới thời hạn, cho phép đổi máy)
     elseif ($act === 'reset_key' || $act === 'reset_key_hwid') {
         $keyCode = strtoupper(trim($_POST['key'] ?? ''));
@@ -1930,6 +1961,7 @@ $unusedKeys = 0;
 $nowTs = time();
 $activeRunningKeysCount = 0;
 $pendingApprovalKeysCount = 0;
+$approvedDownloadKeysCount = 0;
 $enteredPendingApprovalCount = 0;
 $totalConnectedDevices = 0;
 
@@ -2004,6 +2036,8 @@ if ($isLoggedIn) {
             if ($hasKeyPendingAttempt || $keyDevCount > 0) {
                 $enteredPendingApprovalCount++;
             }
+        } else {
+            $approvedDownloadKeysCount++;
         }
         if ($keyDevCount > 0) {
             $totalConnectedDevices += $keyDevCount;
@@ -2527,6 +2561,16 @@ if ($isLoggedIn) {
                                 <input type="hidden" name="return_tab" value="keysTab">
                                 <button type="submit" class="btn btn-success btn-sm">
                                     <i class="fa-solid fa-check-double"></i> Duyệt Tất Cả Key Chờ (<?= (int)$pendingApprovalKeysCount ?>)
+                                </button>
+                            </form>
+                        <?php endif; ?>
+                        <?php if ($approvedDownloadKeysCount > 0): ?>
+                            <form method="POST" style="display:inline;" onsubmit="return confirm('KHÓA TẢI TẤT CẢ: Thu hồi quyền tải file AIM / Định vị / ModSkin của toàn bộ <?= (int)$approvedDownloadKeysCount ?> key đang được duyệt?');">
+                                <?= csrfField() ?>
+                                <input type="hidden" name="action" value="revoke_approved_keys_batch">
+                                <input type="hidden" name="return_tab" value="keysTab">
+                                <button type="submit" class="btn btn-sm" style="background: rgba(239,68,68,0.16); color: #f87171; border: 1px solid rgba(239,68,68,0.42); font-weight: 700;" title="Khóa quyền tải file của tất cả key đang được duyệt">
+                                    <i class="fa-solid fa-lock"></i> Khóa Tải Tất Cả (<?= (int)$approvedDownloadKeysCount ?>)
                                 </button>
                             </form>
                         <?php endif; ?>
