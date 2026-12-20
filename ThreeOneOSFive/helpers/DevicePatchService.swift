@@ -171,6 +171,15 @@ enum DevicePatchService {
                !WQWorseQueryProbeSampleAppAccess() {
                 throw PatchPackageError.missingAppGroupEntitlement(ContainerStore.appGroupDiagnostics())
             }
+            if !needsWorseQuery,
+               ExploitSupportPolicy.supportsBlobSwap(
+                   major: version.major,
+                   minor: version.minor,
+                   patch: version.patch
+               ),
+               !KernelExploit.hasSandboxAccess() {
+                throw PatchPackageError.missingAppGroupEntitlement(bs_diagnostic_report())
+            }
             throw PatchPackageError.targetAppUnavailable(bundleID)
         }
         _ = ContainerStore.grantContainerAccess(path)

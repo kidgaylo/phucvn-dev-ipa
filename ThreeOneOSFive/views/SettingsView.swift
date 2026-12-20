@@ -131,6 +131,13 @@ struct SettingsView: View {
                         ) {
                             SettingsRowDivider()
                             appGroupStatusRow
+                        } else if ExploitSupportPolicy.supportsBlobSwap(
+                            major: AppInfo.versionTuple.major,
+                            minor: AppInfo.versionTuple.minor,
+                            patch: AppInfo.versionTuple.patch
+                        ), !appState.kernelExploitApplicable {
+                            SettingsRowDivider()
+                            siriExploitStatusRow
                         }
                     }
 
@@ -279,6 +286,60 @@ struct SettingsView: View {
             }
             if !hasGroup {
                 Text(ContainerStore.appGroupDiagnostics())
+                    .font(.system(size: 9, weight: .medium, design: .monospaced))
+                    .foregroundStyle(AppTheme.subduedText)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        AppTheme.consoleBackground.opacity(0.8),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
+            }
+        }
+        .padding(.vertical, 8)
+    }
+
+    private var siriExploitStatusRow: some View {
+        let hasSiri = bs_has_siri_entitlement()
+        let active = bs_has_access()
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                SettingsSymbol(
+                    symbol: active ? "checkmark.shield.fill" : (hasSiri ? "waveform.circle.fill" : "exclamationmark.triangle.fill"),
+                    tint: active ? AppTheme.success : (hasSiri ? AppTheme.warning : AppTheme.danger)
+                )
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Siri Sandbox (hotd0g)")
+                        .font(.system(size: 13, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                    Text(active
+                         ? "com.apple.developer.siri · Active"
+                         : (hasSiri ? "com.apple.developer.siri · Ready" : "Thiếu entitlement com.apple.developer.siri"))
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(AppTheme.subduedText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Button {
+                    appState.runBlobSwapIfNeeded()
+                } label: {
+                    Text(appState.kernelExploitRunning ? "..." : (active ? "OK" : "Active"))
+                        .font(.system(size: 9, weight: .heavy, design: .rounded))
+                        .tracking(0.45)
+                        .foregroundStyle(active ? AppTheme.success : (hasSiri ? AppTheme.accent : AppTheme.danger))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 7)
+                        .background(
+                            (active ? AppTheme.success : (hasSiri ? AppTheme.accent : AppTheme.danger)).opacity(0.12),
+                            in: Capsule()
+                        )
+                }
+                .disabled(appState.kernelExploitRunning)
+            }
+            if !active {
+                Text(bs_diagnostic_report())
                     .font(.system(size: 9, weight: .medium, design: .monospaced))
                     .foregroundStyle(AppTheme.subduedText)
                     .textSelection(.enabled)

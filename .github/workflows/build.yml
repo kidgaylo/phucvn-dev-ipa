@@ -320,6 +320,10 @@ jobs:
             echo "::error::Signed app is missing com.apple.security.application-groups entitlement"
             exit 1
           fi
+          if [[ "$SIGNED_ENTITLEMENTS" != *"com.apple.developer.siri"* ]]; then
+            echo "::error::Signed app is missing com.apple.developer.siri entitlement"
+            exit 1
+          fi
 
           echo "BUILD SUCCESSFUL"
           ls -lah "$APP" "$APP/Frameworks"

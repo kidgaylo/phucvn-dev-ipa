@@ -76,6 +76,8 @@
 		3105N202 /* ModSkin3DLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105N104; };
 		3105N203 /* ModSkin3DPreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105N105; };
 		3105Q200 /* wq_worse_query.m in Sources */ = {isa = PBXBuildFile; fileRef = 3105Q101; };
+		3105BS01 /* blob_swap.m in Sources */ = {isa = PBXBuildFile; fileRef = 3105BS10; };
+		3105BS02 /* bookmark.m in Sources */ = {isa = PBXBuildFile; fileRef = 3105BS12; };
 		3105S200 /* SecureZeroHelper.c in Sources */ = {isa = PBXBuildFile; fileRef = 3105S101; };
 		3105S201 /* GeneratedSecurityConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105S102; };
 		3105S202 /* SecureMemory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105S103; };
@@ -177,6 +179,10 @@
 		3105N105 /* ModSkin3DPreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModSkin3DPreviewView.swift; sourceTree = "<group>"; };
 		3105Q100 /* wq_worse_query.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = wq_worse_query.h; sourceTree = "<group>"; };
 		3105Q101 /* wq_worse_query.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = wq_worse_query.m; sourceTree = "<group>"; };
+		3105BS10 /* blob_swap.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = blob_swap.m; sourceTree = "<group>"; };
+		3105BS11 /* blob_swap.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = blob_swap.h; sourceTree = "<group>"; };
+		3105BS12 /* bookmark.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = bookmark.m; sourceTree = "<group>"; };
+		3105BS13 /* bookmark.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = bookmark.h; sourceTree = "<group>"; };
 		3105Q102 /* ThreeOneOSFive.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ThreeOneOSFive.entitlements; sourceTree = "<group>"; };
 		3105S100 /* SecureZeroHelper.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SecureZeroHelper.h; sourceTree = "<group>"; };
 		3105S101 /* SecureZeroHelper.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = SecureZeroHelper.c; sourceTree = "<group>"; };
@@ -251,6 +257,10 @@
 				3105A040 /* bad_query.h */,
 				3105Q101 /* wq_worse_query.m */,
 				3105Q100 /* wq_worse_query.h */,
+				3105BS10 /* blob_swap.m */,
+				3105BS11 /* blob_swap.h */,
+				3105BS12 /* bookmark.m */,
+				3105BS13 /* bookmark.h */,
 				3105A030 /* mcm_bridge.m */,
 				3105A041 /* mcm_bridge.h */,
 				3105F100 /* wallpaper_zip.c */,
@@ -511,6 +521,8 @@
 				3105N202,
 				3105N203,
 				3105Q200,
+				3105BS01,
+				3105BS02,
 				3105S200,
 				3105S201,
 				3105S202,

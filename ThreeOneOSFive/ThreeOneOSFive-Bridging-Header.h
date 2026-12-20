@@ -1,5 +1,6 @@
 #import "exploit/bad_query.h"
 #import "exploit/wq_worse_query.h"
+#import "exploit/blob_swap.h"
 #import "exploit/mcm_bridge.h"
 #import "exploit/threeone_lzma.h"
 #import "exploit/threeone_pvrtc.h"

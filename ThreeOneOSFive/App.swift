@@ -127,6 +127,7 @@ class AppState: ObservableObject {
     @Published var kernelExploitRunning = false
 
     private var autoRunAttempted = false
+    private var blobSwapAttempted = false
 
     var kernelExploitApplicable: Bool {
         KernelExploit.isApplicable(
@@ -172,14 +173,69 @@ class AppState: ObservableObject {
                 patch: v.patch,
                 build: AppInfo.osBuild
             ) {
-                exploitStatus = .success(method: "worse_query")
-                WQWarmupAccess()
+                if WQHasAppGroup() || !bs_has_siri_entitlement() {
+                    exploitStatus = .success(method: "worse_query")
+                    WQWarmupAccess()
+                } else {
+                    maybeAutoRunBlobSwap()
+                }
+            } else if ExploitSupportPolicy.supportsBlobSwap(
+                major: v.major,
+                minor: v.minor,
+                patch: v.patch
+            ) {
+                maybeAutoRunBlobSwap()
             }
             return
         }
 
         refreshKernelExploitStatus()
         maybeAutoRunKernelExploit()
+    }
+
+    private func maybeAutoRunBlobSwap() {
+        guard !kernelExploitRunning, !blobSwapAttempted else { return }
+        if bs_has_access() {
+            exploitStatus = .success(method: "blobswap")
+            return
+        }
+        blobSwapAttempted = true
+        runBlobSwapIfNeeded()
+    }
+
+    func runBlobSwapIfNeeded() {
+        guard !kernelExploitRunning else { return }
+        if bs_has_access() {
+            exploitStatus = .success(method: "blobswap")
+            return
+        }
+        kernelExploitRunning = true
+        exploitStatus = .notStarted
+        log("app: starting blobswap (hotd0g / Siri) activation...")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let hasSiri = bs_has_siri_entitlement()
+            let ok = bs_activate_all()
+            let logText = bs_copy_log()
+            let diag = ok ? "" : bs_diagnostic_report()
+            DispatchQueue.main.async {
+                self.kernelExploitRunning = false
+                if !logText.isEmpty {
+                    log(logText)
+                }
+                if ok {
+                    self.exploitStatus = .success(method: "blobswap")
+                    log("app: blobswap (Siri) activated successfully")
+                } else {
+                    if !hasSiri {
+                        log("app: blobswap failed — missing com.apple.developer.siri entitlement")
+                    }
+                    if !diag.isEmpty {
+                        log("app: blobswap diag:\n\(diag)")
+                    }
+                    self.exploitStatus = .failed(method: "blobswap", code: hasSiri ? -1 : -2)
+                }
+            }
+        }
     }
 
     private func maybeAutoRunKernelExploit() {
@@ -229,6 +285,13 @@ class AppState: ObservableObject {
                     } else {
                         log("app: kernel exploit success — kernel access active")
                     }
+                } else if ExploitSupportPolicy.supportsBlobSwap(
+                    major: AppInfo.versionTuple.major,
+                    minor: AppInfo.versionTuple.minor,
+                    patch: AppInfo.versionTuple.patch
+                ), bs_has_siri_entitlement() {
+                    log("app: kexploit failed; falling back to blobswap (Siri)")
+                    self.runBlobSwapIfNeeded()
                 } else {
                     self.exploitStatus = .failed(method: "kexploit", code: -1)
                     log("app: kernel exploit failed — relaunch the app before retrying")

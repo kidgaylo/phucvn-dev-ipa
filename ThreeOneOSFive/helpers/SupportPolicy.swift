@@ -4,7 +4,7 @@ enum ExploitSupportPolicy {
     static let verifiedIOS17Range = "17.0–17.7.x"
     static let verifiedIOS18Range = "18.0–18.7.1"
     static let verifiedIOS26Range = "26.0–26.7.2"
-    static let verifiedIOS27Range = "27.0–27.3 beta 1"
+    static let verifiedIOS27Range = "27.0–27.3"
 
     static let verifiedIOS27Builds: [(label: String, build: String)] = [
         ("27.0 Beta 1", "24A5355q"),
@@ -13,7 +13,8 @@ enum ExploitSupportPolicy {
         ("27.0 Beta 4 · PB 2", "24A5390f"),
         ("27.0.1", "24A350"),
         ("27.2.1", "24B85"),
-        ("27.3 Beta 1", "24C5037i")
+        ("27.3 Beta 1", "24C5037i"),
+        ("27.3 (Siri)", "24C69")
     ]
 
     /// Matches `WQWorseQueryPatchedBuild` in WQFiles: Apple patched `worse_query`
@@ -92,8 +93,20 @@ enum ExploitSupportPolicy {
         return false
     }
 
+    static func supportsBlobSwap(major: Int, minor: Int, patch: Int) -> Bool {
+        guard minor >= 0, patch >= 0 else { return false }
+        if major >= 17 && major <= 26 {
+            return true
+        }
+        if major == 27 {
+            return minor <= 3
+        }
+        return false
+    }
+
     static func isSupported(major: Int, minor: Int, patch: Int, build: String) -> Bool {
         supportsKernelExploit(major: major, minor: minor, patch: patch)
             || supportsWorseQuery(major: major, minor: minor, patch: patch, build: build)
+            || supportsBlobSwap(major: major, minor: minor, patch: patch)
     }
 }
