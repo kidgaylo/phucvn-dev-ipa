@@ -190,9 +190,9 @@ final class CoreEngine {
 
     public static function inferPresetCategories(string $fname): array {
         $lower = strtolower($fname);
-        if (str_contains($lower, 'ff_thuong') || str_contains($lower, 'ffth')) {
+        if (preg_match('/(?:(?<![a-z])(?:ff[_\s\-]*th(?:uong|ường)?|free[_\s\-]*fire[_\s\-]*th(?:uong|ường)?|com\.dts\.freefireth)(?![a-z])|(?<=[a-z0-9])FFTH(?![A-Za-z]))/iu', $fname)) {
             $game = 'ffth';
-        } elseif (str_contains($lower, 'ff_max') || str_contains($lower, 'ffmax')) {
+        } elseif (preg_match('/(?:(?<![a-z])(?:ff[_\s\-]*max|free[_\s\-]*fire[_\s\-]*max|com\.dts\.freefiremax)(?![a-z])|(?<=[a-z0-9])FFMAX(?![A-Za-z]))/iu', $fname)) {
             $game = 'ffmax';
         } else {
             $game = 'ffvn';

@@ -25,6 +25,333 @@ function csrfField(): string {
     return '<input type="hidden" name="csrf_token" value="' . htmlspecialchars(getCsrfToken(), ENT_QUOTES, 'UTF-8') . '">';
 }
 
+function presetGameLabel(string $gCat): string {
+    return match ($gCat) {
+        'ffvn' => 'FFVN (com.garena.ffvn)',
+        'ffth' => 'FFTH (com.dts.freefireth)',
+        'ffmax' => 'FFMAX (com.dts.freefiremax)',
+        default => strtoupper($gCat),
+    };
+}
+
+function detectPresetGamesFromText(string $text): array {
+    $games = [];
+    if (preg_match('/(?:(?<![a-z])(?:ff[_\s\-]*vn|free[_\s\-]*fire[_\s\-]*vn|com\.garena\.ffvn)(?![a-z])|(?<=[a-z0-9])FFVN(?![A-Za-z]))/iu', $text)) {
+        $games[] = 'ffvn';
+    }
+    if (preg_match('/(?:(?<![a-z])(?:ff[_\s\-]*th(?:uong|ường)?|free[_\s\-]*fire[_\s\-]*th(?:uong|ường)?|com\.dts\.freefireth)(?![a-z])|(?<=[a-z0-9])FFTH(?![A-Za-z]))/iu', $text)) {
+        $games[] = 'ffth';
+    }
+    if (preg_match('/(?:(?<![a-z])(?:ff[_\s\-]*max|free[_\s\-]*fire[_\s\-]*max|com\.dts\.freefiremax)(?![a-z])|(?<=[a-z0-9])FFMAX(?![A-Za-z]))/iu', $text)) {
+        $games[] = 'ffmax';
+    }
+    return $games;
+}
+
+function formatPresetGameList(array $games): string {
+    $labels = [];
+    foreach ($games as $g) {
+        $labels[] = presetGameLabel((string)$g);
+    }
+    return implode(', ', $labels);
+}
+
+function parseBinaryPlistData(string $bin, array $skipDictKeys = []) {
+    if (substr($bin, 0, 8) !== 'bplist00') {
+        return null;
+    }
+    $len = strlen($bin);
+    if ($len < 40) {
+        return null;
+    }
+    $trailer = substr($bin, $len - 32, 32);
+    $u = @unpack('C6unused/CoffsetSize/CrefSize/JnumObjects/JtopObject/JoffsetTableOffset', $trailer);
+    if (!is_array($u)) {
+        return null;
+    }
+    $offSize = intval($u['offsetSize'] ?? 0);
+    $refSize = intval($u['refSize'] ?? 0);
+    $numObj = intval($u['numObjects'] ?? 0);
+    $topObj = intval($u['topObject'] ?? 0);
+    $offTableOffset = intval($u['offsetTableOffset'] ?? 0);
+    if ($offSize < 1 || $offSize > 8 || $refSize < 1 || $refSize > 8 || $numObj <= 0 || $numObj > 200000) {
+        return null;
+    }
+    if ($offTableOffset < 8 || ($offTableOffset + $numObj * $offSize) > ($len - 32)) {
+        return null;
+    }
+    if ($topObj < 0 || $topObj >= $numObj) {
+        return null;
+    }
+
+    $readUint = static function (string &$data, int $pos, int $bytes, int $totalLen): ?int {
+        if ($pos < 0 || ($pos + $bytes) > $totalLen) {
+            return null;
+        }
+        $val = 0;
+        for ($i = 0; $i < $bytes; $i++) {
+            $val = ($val << 8) | ord($data[$pos + $i]);
+        }
+        return $val;
+    };
+
+    $offsets = [];
+    for ($i = 0; $i < $numObj; $i++) {
+        $off = $readUint($bin, $offTableOffset + $i * $offSize, $offSize, $len);
+        if ($off === null || $off < 8 || $off >= $offTableOffset) {
+            return null;
+        }
+        $offsets[$i] = $off;
+    }
+
+    $parseObj = static function ($self, string &$data, array &$offsetsArr, int $numObjVal, int $refSizeVal, int $offTableVal, int $totalLen, array &$skipKeys, int $idx, int $depth = 0) use ($readUint) {
+        if ($depth > 16 || $idx < 0 || $idx >= $numObjVal) {
+            return null;
+        }
+        $pos = $offsetsArr[$idx];
+        $marker = ord($data[$pos]);
+        $hi = ($marker >> 4) & 0x0F;
+        $lo = $marker & 0x0F;
+        $pos++;
+
+        $readLen = static function (int &$p, int $l) use (&$data, $offTableVal, $totalLen, $readUint): ?int {
+            if ($l !== 0x0F) {
+                return $l;
+            }
+            if ($p >= $offTableVal) {
+                return null;
+            }
+            $m = ord($data[$p++]);
+            if ((($m >> 4) & 0x0F) !== 0x1) {
+                return null;
+            }
+            $intBytes = 1 << ($m & 0x0F);
+            $val = $readUint($data, $p, $intBytes, $totalLen);
+            $p += $intBytes;
+            return $val;
+        };
+
+        switch ($hi) {
+            case 0x0:
+                if ($lo === 0x8) return false;
+                if ($lo === 0x9) return true;
+                return null;
+            case 0x1:
+                $bytes = 1 << $lo;
+                return $readUint($data, $pos, $bytes, $totalLen);
+            case 0x2:
+            case 0x3:
+                return null;
+            case 0x4:
+            case 0x5:
+                $cnt = $readLen($pos, $lo);
+                if ($cnt === null || $cnt < 0 || ($pos + $cnt) > $offTableVal) {
+                    return null;
+                }
+                return substr($data, $pos, $cnt);
+            case 0x6:
+                $cnt = $readLen($pos, $lo);
+                if ($cnt === null || $cnt < 0 || ($pos + $cnt * 2) > $offTableVal) {
+                    return null;
+                }
+                $rawStr = substr($data, $pos, $cnt * 2);
+                if (function_exists('mb_convert_encoding')) {
+                    return mb_convert_encoding($rawStr, 'UTF-8', 'UTF-16BE');
+                }
+                if (function_exists('iconv')) {
+                    $conv = @iconv('UTF-16BE', 'UTF-8//IGNORE', $rawStr);
+                    if ($conv !== false) return $conv;
+                }
+                return $rawStr;
+            case 0xA:
+            case 0xB:
+            case 0xC:
+                $cnt = $readLen($pos, $lo);
+                if ($cnt === null || $cnt < 0 || ($pos + $cnt * $refSizeVal) > $offTableVal) {
+                    return null;
+                }
+                $arr = [];
+                for ($i = 0; $i < $cnt; $i++) {
+                    $ref = $readUint($data, $pos + $i * $refSizeVal, $refSizeVal, $totalLen);
+                    if ($ref === null) return null;
+                    $arr[] = $self($self, $data, $offsetsArr, $numObjVal, $refSizeVal, $offTableVal, $totalLen, $skipKeys, $ref, $depth + 1);
+                }
+                return $arr;
+            case 0xD:
+                $cnt = $readLen($pos, $lo);
+                if ($cnt === null || $cnt < 0 || ($pos + $cnt * 2 * $refSizeVal) > $offTableVal) {
+                    return null;
+                }
+                $dict = [];
+                for ($i = 0; $i < $cnt; $i++) {
+                    $kRef = $readUint($data, $pos + $i * $refSizeVal, $refSizeVal, $totalLen);
+                    $vRef = $readUint($data, $pos + ($cnt + $i) * $refSizeVal, $refSizeVal, $totalLen);
+                    if ($kRef === null || $vRef === null) return null;
+                    $k = (string)$self($self, $data, $offsetsArr, $numObjVal, $refSizeVal, $offTableVal, $totalLen, $skipKeys, $kRef, $depth + 1);
+                    if (isset($skipKeys[$k])) {
+                        $dict[$k] = null;
+                    } else {
+                        $dict[$k] = $self($self, $data, $offsetsArr, $numObjVal, $refSizeVal, $offTableVal, $totalLen, $skipKeys, $vRef, $depth + 1);
+                    }
+                }
+                return $dict;
+            default:
+                return null;
+        }
+    };
+
+    return $parseObj($parseObj, $bin, $offsets, $numObj, $refSize, $offTableOffset, $len, $skipDictKeys, $topObj, 0);
+}
+
+function inspect3105ContainerMetadata(string $filePath): array {
+    $res = [
+        'readable' => false,
+        'password_protected' => false,
+        'bundle_ids' => [],
+        'bundle_games' => [],
+        'project_name' => '',
+        'name_games' => [],
+    ];
+    $raw = @file_get_contents($filePath);
+    if (!is_string($raw) || strlen($raw) < 48 || substr($raw, 0, 10) !== "3105PATCH\x00") {
+        return $res;
+    }
+    $env = parseBinaryPlistData(substr($raw, 10));
+    unset($raw);
+    if (!is_array($env)) {
+        return $res;
+    }
+    if (!empty($env['isPasswordProtected'])) {
+        $res['password_protected'] = true;
+        return $res;
+    }
+    $ver = intval($env['schemaVersion'] ?? 0);
+    $key = (string)($env['publicContentKey'] ?? '');
+    $enc = (string)($env['encryptedPayload'] ?? '');
+    $pkgIdVal = $env['packageID'] ?? '';
+    unset($env);
+    if ($ver <= 0 || strlen($key) !== 32 || strlen($enc) < 29 || !function_exists('openssl_decrypt')) {
+        return $res;
+    }
+
+    $uuid = '';
+    if (is_string($pkgIdVal) && preg_match('/^[0-9a-f\-]{36}$/i', $pkgIdVal)) {
+        $uuid = strtoupper($pkgIdVal);
+    } elseif (is_string($pkgIdVal) && strlen($pkgIdVal) === 16) {
+        $h = bin2hex($pkgIdVal);
+        $uuid = strtoupper(substr($h, 0, 8) . '-' . substr($h, 8, 4) . '-' . substr($h, 12, 4) . '-' . substr($h, 16, 4) . '-' . substr($h, 20, 12));
+    } elseif (is_array($pkgIdVal) && isset($pkgIdVal['NS.uuidbytes']) && is_string($pkgIdVal['NS.uuidbytes']) && strlen($pkgIdVal['NS.uuidbytes']) === 16) {
+        $h = bin2hex($pkgIdVal['NS.uuidbytes']);
+        $uuid = strtoupper(substr($h, 0, 8) . '-' . substr($h, 8, 4) . '-' . substr($h, 12, 4) . '-' . substr($h, 16, 4) . '-' . substr($h, 20, 12));
+    }
+    if ($uuid === '') {
+        return $res;
+    }
+
+    $iv = substr($enc, 0, 12);
+    $tag = substr($enc, -16);
+    $ct = substr($enc, 12, -16);
+    unset($enc);
+    $aad = "3105PATCH/v{$ver}/payload/{$uuid}";
+    $pt = @openssl_decrypt($ct, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag, $aad);
+    unset($ct, $iv, $tag, $key);
+    if (!is_string($pt) || $pt === '') {
+        return $res;
+    }
+    $payload = parseBinaryPlistData($pt, ['replacementData' => true, 'replacementDigests' => true]);
+    unset($pt);
+    $project = is_array($payload['project'] ?? null) ? $payload['project'] : null;
+    if (!is_array($project)) {
+        return $res;
+    }
+
+    $res['readable'] = true;
+    $bundleSet = [];
+    if (is_array($project['bundleIdentifiers'] ?? null)) {
+        foreach ($project['bundleIdentifiers'] as $bid) {
+            if (is_string($bid) && trim($bid) !== '') {
+                $bundleSet[strtolower(trim($bid))] = trim($bid);
+            }
+        }
+    }
+    if (is_array($project['rules'] ?? null)) {
+        foreach ($project['rules'] as $rule) {
+            if (is_array($rule) && !empty($rule['bundleID']) && is_string($rule['bundleID'])) {
+                $bid = trim($rule['bundleID']);
+                $bundleSet[strtolower($bid)] = $bid;
+            }
+        }
+    }
+    if (is_array($project['directories'] ?? null)) {
+        foreach ($project['directories'] as $dir) {
+            if (is_array($dir) && !empty($dir['bundleID']) && is_string($dir['bundleID'])) {
+                $bid = trim($dir['bundleID']);
+                $bundleSet[strtolower($bid)] = $bid;
+            }
+        }
+    }
+
+    $res['bundle_ids'] = array_values($bundleSet);
+    $gameMap = [];
+    foreach ($bundleSet as $lowerBid => $_origBid) {
+        if ($lowerBid === 'com.garena.ffvn') $gameMap['ffvn'] = true;
+        elseif ($lowerBid === 'com.dts.freefireth') $gameMap['ffth'] = true;
+        elseif ($lowerBid === 'com.dts.freefiremax') $gameMap['ffmax'] = true;
+    }
+    $res['bundle_games'] = array_keys($gameMap);
+
+    $projName = trim((string)($project['name'] ?? ''));
+    $res['project_name'] = $projName;
+    if ($projName !== '') {
+        $res['name_games'] = detectPresetGamesFromText($projName);
+    }
+    return $res;
+}
+
+function validatePresetGamePlacement(string $origName, string $tmpPath, string $targetGame, bool $isDualFfvnFfth): ?string {
+    $nameGames = detectPresetGamesFromText($origName);
+    $meta = inspect3105ContainerMetadata($tmpPath);
+    $bundleGames = $meta['bundle_games'] ?? [];
+    $projGames = $meta['name_games'] ?? [];
+
+    if ($isDualFfvnFfth) {
+        if (count($nameGames) > 1 && in_array('ffmax', $nameGames, true)) {
+            return "{$origName}: Tên file bị trộn lẫn nhiều phiên bản (" . formatPresetGameList($nameGames) . "), không thể up.";
+        }
+        if (in_array('ffmax', $nameGames, true)
+            || in_array('ffmax', $bundleGames, true)
+            || in_array('ffmax', $projGames, true)) {
+            return "{$origName}: Up sai chỗ! Đây là file dành cho FFMAX (com.dts.freefiremax), không thể dùng cho chế độ Up Cả 2 FF (FFVN + FFTH).";
+        }
+        if (count($bundleGames) > 1 && !empty(array_diff($bundleGames, ['ffvn', 'ffth']))) {
+            return "{$origName}: Nội dung bên trong file .3105 bị trộn lẫn phiên bản không hợp lệ cho FFVN/FFTH.";
+        }
+        return null;
+    }
+
+    if (count($nameGames) > 1) {
+        return "{$origName}: Tên file bị trộn lẫn nhiều phiên bản (" . formatPresetGameList($nameGames) . "), không cho phép up để tránh nhầm lẫn.";
+    }
+    if (!empty($nameGames) && !in_array($targetGame, $nameGames, true)) {
+        return "{$origName}: Up sai chỗ! Tên file này dành cho " . formatPresetGameList($nameGames) . ", không thể up vào mục " . strtoupper($targetGame) . '.';
+    }
+
+    if (count($bundleGames) > 1) {
+        return "{$origName}: File .3105 bên trong bị trộn lẫn nhiều đường dẫn game (" . formatPresetGameList($bundleGames) . "), vui lòng tách riêng đúng 1 game.";
+    }
+    if (!empty($bundleGames) && !in_array($targetGame, $bundleGames, true)) {
+        return "{$origName}: Up sai chỗ! Đọc bên trong file .3105 thấy đường dẫn gốc dành cho " . formatPresetGameList($bundleGames) . ", không thể up vào mục " . strtoupper($targetGame) . '.';
+    }
+
+    if (!empty($projGames)) {
+        if (count($projGames) > 1 || !in_array($targetGame, $projGames, true)) {
+            return "{$origName}: Up sai chỗ! Tên dự án bên trong file .3105 (" . $meta['project_name'] . ") không khớp với mục " . strtoupper($targetGame) . '.';
+        }
+    }
+
+    return null;
+}
+
 function presetTargetBundleForGame(string $gCat): ?string {
     return match ($gCat) {
         'ffvn' => 'com.garena.ffvn',
@@ -68,7 +395,7 @@ function isPresetRecoverableToFfth(string $source, string $key, array $record, a
         return true;
     }
     $haystack = (string)($record['label'] ?? '') . ' ' . (string)($record['file_name'] ?? '');
-    return (bool)preg_match('/(?:ff[_\s-]*thuong|ff[_\s-]*thường|ffth|freefireth)/i', $haystack);
+    return in_array('ffth', detectPresetGamesFromText($haystack), true);
 }
 
 function derivePresetVariantFileName(string $origName, string $targetGame): string {
@@ -866,7 +1193,6 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $uploadMode = trim((string)($_POST['upload_mode'] ?? 'single'));
         $rawGameCat = trim((string)($_POST['custom_game_category'] ?? 'ffvn'));
         $isDualFfvnFfth = ($uploadMode === 'dual_ffvn_ffth' || $rawGameCat === 'ffvn_ffth');
-        $rewriteBundle = $isDualFfvnFfth || !empty($_POST['rewrite_bundle_path']);
         $gCat = in_array($rawGameCat, ['ffvn', 'ffth', 'ffmax'], true)
             ? $rawGameCat
             : 'ffvn';
@@ -881,6 +1207,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $uploadedFilesCount = 0;
         $createdEntriesCount = 0;
         $skippedDuplicatesCount = 0;
+        $skippedWrongGameCount = 0;
         $fileErrors = [];
 
         if (empty($filesToProcess)) {
@@ -915,6 +1242,13 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                 if ($fh) @fclose($fh);
                 if ($magic !== "3105PATCH\x00") {
                     $fileErrors[] = "{$origName}: Không đúng định dạng container 3105PATCH.";
+                    continue;
+                }
+
+                $placementErr = validatePresetGamePlacement($origName, $tmpPath, $gCat, $isDualFfvnFfth);
+                if ($placementErr !== null) {
+                    $skippedWrongGameCount++;
+                    $fileErrors[] = $placementErr;
                     continue;
                 }
 
@@ -1013,7 +1347,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                         continue;
                     }
                     @chmod($destPath, 0640);
-                    $targetBundle = $rewriteBundle ? presetTargetBundleForGame($gCat) : null;
+                    $targetBundle = null;
                     $settings['custom_presets'][$cidHex] = [
                         'id' => $cidHex,
                         'file_name' => $origName,
@@ -1041,14 +1375,18 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         }
 
         if ($uploadedFilesCount > 0) {
+            $skipNotes = [];
+            if ($skippedDuplicatesCount > 0) $skipNotes[] = "bỏ qua {$skippedDuplicatesCount} file trùng";
+            if ($skippedWrongGameCount > 0) $skipNotes[] = "chặn {$skippedWrongGameCount} file up sai chỗ";
+            $skipSuffix = !empty($skipNotes) ? ' (' . implode(', ', $skipNotes) . ')' : '';
             if ($isDualFfvnFfth) {
-                $msg = "Đã thêm {$uploadedFilesCount} file cho FFVN/FFTH ({$createdEntriesCount} mục mới) vào " . strtoupper($fCat) . ($skippedDuplicatesCount > 0 ? " (đã bỏ qua {$skippedDuplicatesCount} file trùng)." : '.');
+                $msg = "Đã thêm {$uploadedFilesCount} file cho FFVN/FFTH ({$createdEntriesCount} mục mới) vào " . strtoupper($fCat) . ($skipSuffix !== '' ? "{$skipSuffix}." : '.');
             } else {
-                $msg = "Đã thêm {$uploadedFilesCount} file vào danh mục " . strtoupper($gCat) . ' • ' . strtoupper($fCat) . ($skippedDuplicatesCount > 0 ? " (đã bỏ qua {$skippedDuplicatesCount} file trùng)." : '. App iOS sẽ tự động đồng bộ!');
+                $msg = "Đã thêm {$uploadedFilesCount} file vào danh mục " . strtoupper($gCat) . ' • ' . strtoupper($fCat) . ($skipSuffix !== '' ? "{$skipSuffix}." : '. App iOS sẽ tự động đồng bộ!');
             }
         }
         if (!empty($fileErrors)) {
-            $error = implode(' | ', array_slice($fileErrors, 0, 5)) . (count($fileErrors) > 5 ? ' (+' . (count($fileErrors) - 5) . ' lỗi/trùng khác)' : '');
+            $error = implode(' | ', array_slice($fileErrors, 0, 5)) . (count($fileErrors) > 5 ? ' (+' . (count($fileErrors) - 5) . ' lỗi/cảnh báo khác)' : '');
         }
 
         if ($isAjax) {
@@ -1058,6 +1396,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                 'uploaded_files' => $uploadedFilesCount,
                 'created_entries' => $createdEntriesCount,
                 'skipped_duplicates' => $skippedDuplicatesCount,
+                'skipped_wrong_game' => $skippedWrongGameCount,
                 'errors' => $fileErrors,
                 'message' => $msg,
                 'error' => $error,
@@ -2653,11 +2992,12 @@ if ($isLoggedIn) {
                         </div>
                     </div>
                     <div style="margin-top:10px;padding:9px 12px;border-radius:8px;background:rgba(6,182,212,0.08);border:1px solid rgba(6,182,212,0.28);display:flex;align-items:center;gap:10px;">
-                        <input type="checkbox" id="rewriteBundlePathCb" name="rewrite_bundle_path" value="1" checked style="width:16px;height:16px;accent-color:#06b6d4;cursor:pointer;">
-                        <label for="rewriteBundlePathCb" style="font-size:12.5px;color:#cffafe;cursor:pointer;margin:0;">
-                            Tự động đổi đường dẫn đầu gói (<code>com.garena.ffvn</code> ⇄ <code>com.dts.freefireth</code>) đúng theo phiên bản Game đã chọn
-                        </label>
+                        <i class="fa-solid fa-shield-halved" style="color:#22d3ee;"></i>
+                        <span style="font-size:12.5px;color:#cffafe;">
+                            Kiểm tra chống nhầm mục &amp; chống trùng: Khi bấm <strong>Tải Lên Danh Mục Đã Chọn</strong>, hệ thống tự đọc tên file và dữ liệu bên trong <code>.3105</code> (<code>com.garena.ffvn</code> / <code>com.dts.freefireth</code> / <code>com.dts.freefiremax</code>). File không khớp mục hoặc đã tồn tại sẽ tự báo <strong>Up sai chỗ / Trùng file</strong>.
+                        </span>
                     </div>
+                    <div id="presetUploadResultAlert" style="display:none;margin-top:10px;padding:10px 12px;border-radius:8px;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.4);color:#fecaca;font-size:12.5px;"></div>
                     <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
                         <button type="submit" name="upload_mode" value="single" class="btn btn-primary btn-sm"><i class="fa-solid fa-upload"></i> Tải Lên Danh Mục Đã Chọn</button>
                         <button type="submit" name="upload_mode" value="dual_ffvn_ffth" class="btn btn-sm" style="background:linear-gradient(135deg,#06b6d4,#a855f7);color:#fff;border:none;font-weight:700;"><i class="fa-solid fa-clone"></i> Up Cho Cả 2 FF (FFVN + FFTH • Tự Đổi Đường Dẫn Đầu)</button>
@@ -3712,6 +4052,7 @@ if ($isLoggedIn) {
                 var totalUploaded = 0;
                 var totalEntries = 0;
                 var totalSkippedDup = 0;
+                var totalSkippedWrong = 0;
                 var allErrors = [];
 
                 for (var bIdx = 0; bIdx < batches.length; bIdx++) {
@@ -3733,6 +4074,7 @@ if ($isLoggedIn) {
                         totalUploaded += (data.uploaded_files || 0);
                         totalEntries += (data.created_entries || 0);
                         totalSkippedDup += (data.skipped_duplicates || 0);
+                        totalSkippedWrong += (data.skipped_wrong_game || 0);
                         if (Array.isArray(data.errors) && data.errors.length > 0) {
                             allErrors = allErrors.concat(data.errors);
                         }
@@ -3748,6 +4090,9 @@ if ($isLoggedIn) {
 
                 if (progressText) {
                     var summaryMsg = 'Hoàn tất: đã thêm ' + totalUploaded + '/' + files.length + ' file (' + totalEntries + ' mục trên App).';
+                    if (totalSkippedWrong > 0) {
+                        summaryMsg += ' Chặn ' + totalSkippedWrong + ' file up sai chỗ.';
+                    }
                     if (totalSkippedDup > 0) {
                         summaryMsg += ' Bỏ qua ' + totalSkippedDup + ' file trùng.';
                     }
@@ -3756,10 +4101,38 @@ if ($isLoggedIn) {
                     }
                     progressText.textContent = summaryMsg;
                 }
+                if (allErrors.length > 0) {
+                    try {
+                        sessionStorage.setItem('phucvn_upload_errors', JSON.stringify(allErrors.slice(0, 12)));
+                    } catch (e) {}
+                } else {
+                    try { sessionStorage.removeItem('phucvn_upload_errors'); } catch (e) {}
+                }
+                if (totalUploaded === 0 && allErrors.length > 0) {
+                    buttons.forEach(function(b) { b.disabled = false; });
+                    var alertBox = document.getElementById('presetUploadResultAlert');
+                    if (alertBox) {
+                        alertBox.textContent = allErrors.slice(0, 8).join(' | ');
+                        alertBox.style.display = 'block';
+                    }
+                    return;
+                }
                 setTimeout(function() {
                     window.location.href = 'admin.php?tab=securityTab';
-                }, allErrors.length > 0 ? 2200 : 700);
+                }, allErrors.length > 0 ? 1500 : 700);
             });
+            try {
+                var savedErrRaw = sessionStorage.getItem('phucvn_upload_errors');
+                if (savedErrRaw) {
+                    sessionStorage.removeItem('phucvn_upload_errors');
+                    var savedErrs = JSON.parse(savedErrRaw);
+                    var alertBox = document.getElementById('presetUploadResultAlert');
+                    if (alertBox && Array.isArray(savedErrs) && savedErrs.length > 0) {
+                        alertBox.textContent = 'Một số file đã bị chặn/bỏ qua: ' + savedErrs.join(' | ');
+                        alertBox.style.display = 'block';
+                    }
+                }
+            } catch (e) {}
         })();
 
         function filterPresetFeature(feat, btn) {
