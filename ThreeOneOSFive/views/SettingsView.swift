@@ -135,7 +135,7 @@ struct SettingsView: View {
                             major: AppInfo.versionTuple.major,
                             minor: AppInfo.versionTuple.minor,
                             patch: AppInfo.versionTuple.patch
-                        ), !appState.kernelExploitApplicable {
+                        ) && !appState.kernelExploitApplicable {
                             SettingsRowDivider()
                             siriExploitStatusRow
                         }

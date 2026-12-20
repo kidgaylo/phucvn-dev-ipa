@@ -289,7 +289,7 @@ class AppState: ObservableObject {
                     major: AppInfo.versionTuple.major,
                     minor: AppInfo.versionTuple.minor,
                     patch: AppInfo.versionTuple.patch
-                ), bs_has_siri_entitlement() {
+                ) && bs_has_siri_entitlement() {
                     log("app: kexploit failed; falling back to blobswap (Siri)")
                     self.runBlobSwapIfNeeded()
                 } else {
