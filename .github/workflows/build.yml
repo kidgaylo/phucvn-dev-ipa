@@ -276,6 +276,7 @@ jobs:
 
           if [ "$BUILD_STATUS" -ne 0 ]; then
             echo "::error::Xcode build failed: $BUILD_STATUS"
+            grep -nE "error:|fatal error:" "$LOG_FILE" | head -n 50 || true
             tail -n 200 "$LOG_FILE"
             exit 1
           fi
