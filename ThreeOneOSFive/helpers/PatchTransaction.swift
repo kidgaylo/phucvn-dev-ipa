@@ -233,7 +233,12 @@ enum PatchTransaction {
                 var originalDigest: Data?
                 if let backupFilename {
                     let backupURL = transactionDirectory.appendingPathComponent(backupFilename)
-                    try fileManager.copyItem(at: resolved.target, to: backupURL)
+                    try copyFileSafely(
+                        from: resolved.target,
+                        to: backupURL,
+                        containerRoot: resolved.containerRoot,
+                        fileManager: fileManager
+                    )
                     originalDigest = try digestFile(backupURL)
                 }
                 let replacementDigest = digest(resolved.rule.replacementData)
@@ -241,6 +246,7 @@ enum PatchTransaction {
                     let appliedURL = transactionDirectory.appendingPathComponent(appliedFilename)
                     try resolved.rule.replacementData.write(to: appliedURL, options: .atomic)
                     guard try digestFile(appliedURL) == replacementDigest else {
+                        log("patch: staged digest mismatch for \(appliedURL.lastPathComponent)")
                         throw PatchPackageError.applyFailed
                     }
                 }
@@ -259,6 +265,7 @@ enum PatchTransaction {
         } catch let error as PatchPackageError {
             throw error
         } catch {
+            log("patch: prepare/backup failed — \(error) (errno=\(errno))")
             throw PatchPackageError.applyFailed
         }
 
@@ -280,25 +287,34 @@ enum PatchTransaction {
 
         do {
             for resolved in resolvedDirectories {
+                ContainerStore.ensurePathChainAccess(from: resolved.containerRoot, to: resolved.target)
                 ContainerStore.ensureDirectoryAccess(resolved.target.deletingLastPathComponent())
-                if !fileManager.fileExists(atPath: resolved.target.path) {
-                    try fileManager.createDirectory(
-                        at: resolved.target,
-                        withIntermediateDirectories: false
-                    )
-                }
+                ContainerStore.ensureDirectoryAccess(resolved.target)
+                try ensureDirectoryExists(
+                    resolved.target,
+                    containerRoot: resolved.containerRoot,
+                    fileManager: fileManager
+                )
                 ContainerStore.ensureDirectoryAccess(resolved.target)
             }
             for (index, resolved) in resolvedRules.enumerated() {
                 ContainerStore.ensurePathChainAccess(from: resolved.containerRoot, to: resolved.target)
+                let parentDir = resolved.target.deletingLastPathComponent()
+                try ensureDirectoryExists(
+                    parentDir,
+                    containerRoot: resolved.containerRoot,
+                    fileManager: fileManager
+                )
                 try beforeWrite?(index)
                 try atomicWrite(
                     resolved.rule.replacementData,
                     to: resolved.target,
+                    containerRoot: resolved.containerRoot,
                     preservingExistingAttributes: true,
                     fileManager: fileManager
                 )
                 guard try digestFile(resolved.target) == records[index].replacementDigest else {
+                    log("patch: target digest mismatch after write for \(resolved.target.path)")
                     throw PatchPackageError.applyFailed
                 }
             }
@@ -557,6 +573,42 @@ enum PatchTransaction {
         return keys
     }
 
+    static func conflictingReceipts(
+        for project: PatchProject,
+        backupRoot: URL,
+        fileManager: FileManager = .default
+    ) -> [PatchTransactionReceipt] {
+        let incomingKeys = Set(project.rules.map { $0.bundleID + "\0" + $0.relativePath })
+        guard !incomingKeys.isEmpty,
+              let projectDirectories = try? fileManager.contentsOfDirectory(
+                at: backupRoot,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+              ) else { return [] }
+
+        var receipts: [PatchTransactionReceipt] = []
+        for directory in projectDirectories {
+            guard let projectID = UUID(uuidString: directory.lastPathComponent),
+                  projectID != project.id,
+                  let receipt = latestReceipt(
+                    projectID: projectID,
+                    backupRoot: backupRoot,
+                    fileManager: fileManager
+                  ),
+                  let journal = try? readJournal(receipt.journalURL),
+                  journal.status == .applied || journal.status == .prepared else {
+                continue
+            }
+            let touchesOverlap = journal.records.contains {
+                incomingKeys.contains($0.bundleID + "\0" + $0.relativePath)
+            }
+            if touchesOverlap {
+                receipts.append(receipt)
+            }
+        }
+        return receipts
+    }
+
     static func requiredBundleIdentifiers(for receipt: PatchTransactionReceipt) throws -> [String] {
         let journal = try readJournal(receipt.journalURL)
         guard (minimumSchemaVersion...schemaVersion).contains(journal.schemaVersion),
@@ -719,7 +771,12 @@ enum PatchTransaction {
                     continue
                 }
                 let snapshotURL = recoveryDirectory.appendingPathComponent("\(index).current")
-                try fileManager.copyItem(at: item.target, to: snapshotURL)
+                try copyFileSafely(
+                    from: item.target,
+                    to: snapshotURL,
+                    containerRoot: item.target.deletingLastPathComponent(),
+                    fileManager: fileManager
+                )
                 guard try digestFile(snapshotURL) == digestFile(item.target) else {
                     throw PatchPackageError.restoreFailed
                 }
@@ -944,51 +1001,155 @@ enum PatchTransaction {
     private static func atomicWrite(
         _ data: Data,
         to target: URL,
+        containerRoot: URL? = nil,
         preservingExistingAttributes: Bool,
         fileManager: FileManager
     ) throws {
         let parentDir = target.deletingLastPathComponent()
+        if let containerRoot {
+            ContainerStore.ensurePathChainAccess(from: containerRoot, to: target)
+        }
         ContainerStore.ensureDirectoryAccess(parentDir)
         ContainerStore.ensureDirectoryAccess(target)
 
-        let staging = parentDir.appendingPathComponent(".3105-patch-\(UUID().uuidString)")
-        var attributes: [FileAttributeKey: Any] = [:]
+        let targetExistedBefore = fileManager.fileExists(atPath: target.path)
+        var restoredAttributes: [FileAttributeKey: Any] = [:]
         if preservingExistingAttributes,
+           targetExistedBefore,
            let current = try? fileManager.attributesOfItem(atPath: target.path) {
-            if let permissions = current[.posixPermissions] { attributes[.posixPermissions] = permissions }
-            if let protection = current[.protectionKey] { attributes[.protectionKey] = protection }
+            if let permissions = current[.posixPermissions] { restoredAttributes[.posixPermissions] = permissions }
+            if let protection = current[.protectionKey] { restoredAttributes[.protectionKey] = protection }
         }
-        let created = fileManager.createFile(atPath: staging.path, contents: data, attributes: attributes)
-            || (!attributes.isEmpty && fileManager.createFile(atPath: staging.path, contents: data, attributes: nil))
-        guard created else {
-            log("patch: createFile failed for \(staging.path) errno=\(errno)")
+
+        let staging = parentDir.appendingPathComponent(".3105-patch-\(UUID().uuidString)")
+        let wroteStaging = writeDirectPOSIX(data, to: staging, createIfMissing: true)
+            || fileManager.createFile(atPath: staging.path, contents: data, attributes: nil)
+        if wroteStaging {
+            defer { try? fileManager.removeItem(at: staging) }
+            var renamed = rename(staging.path, target.path) == 0
+            if !renamed && (errno == EPERM || errno == EACCES || errno == ENOENT) {
+                if let containerRoot {
+                    ContainerStore.ensurePathChainAccess(from: containerRoot, to: target)
+                }
+                ContainerStore.ensureDirectoryAccess(parentDir)
+                ContainerStore.ensureDirectoryAccess(target)
+                if targetExistedBefore {
+                    _ = chmod(target.path, 0o644)
+                }
+                renamed = rename(staging.path, target.path) == 0
+            }
+            if renamed {
+                if !restoredAttributes.isEmpty {
+                    try? fileManager.setAttributes(restoredAttributes, ofItemAtPath: target.path)
+                }
+                return
+            }
+            let renameErrno = errno
+            log("patch: rename failed \(staging.path) -> \(target.path) errno=\(renameErrno), trying direct POSIX fallback")
+        } else {
+            log("patch: staging create failed \(staging.path) errno=\(errno), trying direct POSIX fallback")
+        }
+
+        // Direct POSIX fallback: works on iOS 26/27 worse_query (existing targets via in-place truncate)
+        // AND on iOS 16–27 when creating brand-new ModSkin files without staging rename permission.
+        if let containerRoot {
+            ContainerStore.ensurePathChainAccess(from: containerRoot, to: target)
+        }
+        ContainerStore.ensureDirectoryAccess(parentDir)
+        ContainerStore.ensureDirectoryAccess(target)
+        if targetExistedBefore {
+            _ = chmod(target.path, 0o644)
+        }
+        if writeDirectPOSIX(data, to: target, createIfMissing: true) {
+            if !restoredAttributes.isEmpty {
+                try? fileManager.setAttributes(restoredAttributes, ofItemAtPath: target.path)
+            }
+            return
+        }
+
+        log("patch: atomicWrite failed completely for \(target.path) errno=\(errno)")
+        throw PatchPackageError.applyFailed
+    }
+
+    private static func ensureDirectoryExists(
+        _ directory: URL,
+        containerRoot: URL,
+        fileManager: FileManager
+    ) throws {
+        var isDir: ObjCBool = false
+        if fileManager.fileExists(atPath: directory.path, isDirectory: &isDir) {
+            if isDir.boolValue { return }
+            log("patch: path exists as non-directory at \(directory.path)")
             throw PatchPackageError.applyFailed
         }
-        defer { try? fileManager.removeItem(at: staging) }
-        let handle = try FileHandle(forWritingTo: staging)
-        try handle.synchronize()
-        try handle.close()
-
-        var renamed = rename(staging.path, target.path) == 0
-        if !renamed && (errno == EPERM || errno == EACCES) {
-            ContainerStore.ensureDirectoryAccess(parentDir)
-            ContainerStore.ensureDirectoryAccess(target)
-            renamed = rename(staging.path, target.path) == 0
+        do {
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+            return
+        } catch {
+            var postDir: ObjCBool = false
+            if fileManager.fileExists(atPath: directory.path, isDirectory: &postDir), postDir.boolValue {
+                return
+            }
         }
-        if renamed {
+        // POSIX mkdir fallback component-by-component inside containerRoot
+        let rootPath = PatchPathValidator.canonicalFileURL(containerRoot).path
+        let targetPath = PatchPathValidator.canonicalFileURL(directory).path
+        guard targetPath == rootPath || targetPath.hasPrefix(rootPath + "/") else {
+            throw PatchPackageError.unsafeTargetPath
+        }
+        let relative = targetPath == rootPath
+            ? ""
+            : String(targetPath.dropFirst(rootPath.count + 1))
+        var cursor = rootPath
+        ContainerStore.ensureDirectoryAccess(URL(fileURLWithPath: cursor, isDirectory: true))
+        for component in relative.split(separator: "/") {
+            cursor += "/" + component
+            ContainerStore.ensureDirectoryAccess(URL(fileURLWithPath: cursor, isDirectory: true))
+            if mkdir(cursor, 0o755) != 0 && errno != EEXIST {
+                log("patch: mkdir failed at \(cursor) errno=\(errno)")
+                throw PatchPackageError.applyFailed
+            }
+            ContainerStore.ensureDirectoryAccess(URL(fileURLWithPath: cursor, isDirectory: true))
+        }
+    }
+
+    private static func copyFileSafely(
+        from source: URL,
+        to destination: URL,
+        containerRoot: URL,
+        fileManager: FileManager
+    ) throws {
+        ContainerStore.ensurePathChainAccess(from: containerRoot, to: source)
+        ContainerStore.ensureDirectoryAccess(source.deletingLastPathComponent())
+        ContainerStore.ensureDirectoryAccess(source)
+        do {
+            try fileManager.copyItem(at: source, to: destination)
+            return
+        } catch {
+            log("patch: copyItem fallback for \(source.lastPathComponent): \(error)")
+        }
+        if let raw = try? Data(contentsOf: source, options: .mappedIfSafe) {
+            try raw.write(to: destination, options: .atomic)
             return
         }
-
-        // iOS 27 worse_query fallback: if rename over an existing file is blocked by sandbox,
-        // overwrite the already-backed-up target descriptor in place after re-granting access.
-        let renameErrno = errno
-        if fileManager.fileExists(atPath: target.path),
-           (renameErrno == EPERM || renameErrno == EACCES),
-           writeInPlacePOSIX(data, to: target) {
-            return
+        let inFd = open(source.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard inFd >= 0 else {
+            log("patch: POSIX copy open failed \(source.path) errno=\(errno)")
+            throw PatchPackageError.applyFailed
         }
-        log("patch: rename failed \(staging.path) -> \(target.path) errno=\(renameErrno)")
-        throw PatchPackageError.applyFailed
+        defer { close(inFd) }
+        var bytes = Data()
+        var buf = [UInt8](repeating: 0, count: 65_536)
+        while true {
+            let n = read(inFd, &buf, buf.count)
+            if n < 0 {
+                if errno == EINTR { continue }
+                throw PatchPackageError.applyFailed
+            }
+            if n == 0 { break }
+            bytes.append(contentsOf: buf[0..<n])
+        }
+        try bytes.write(to: destination, options: .atomic)
     }
 
     private static func atomicCopy(
@@ -1035,26 +1196,33 @@ enum PatchTransaction {
         if fileManager.fileExists(atPath: target.path),
            (renameErrno == EPERM || renameErrno == EACCES),
            let sourceData = try? Data(contentsOf: source, options: .mappedIfSafe),
-           writeInPlacePOSIX(sourceData, to: target) {
+           writeDirectPOSIX(sourceData, to: target, createIfMissing: false) {
             return
         }
         log("patch: atomicCopy rename failed \(staging.path) -> \(target.path) errno=\(renameErrno)")
         throw PatchPackageError.restoreFailed
     }
 
-    private static func writeInPlacePOSIX(_ data: Data, to target: URL) -> Bool {
+    private static func writeDirectPOSIX(_ data: Data, to target: URL, createIfMissing: Bool) -> Bool {
         let parentDir = target.deletingLastPathComponent()
         ContainerStore.ensureDirectoryAccess(parentDir)
         ContainerStore.ensureDirectoryAccess(target)
-        let fd = open(target.path, O_RDWR | O_NOFOLLOW | O_CLOEXEC)
+        let flags: Int32 = createIfMissing
+            ? (O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC)
+            : (O_RDWR | O_NOFOLLOW | O_CLOEXEC)
+        let fd = createIfMissing
+            ? open(target.path, flags, mode_t(0o644))
+            : open(target.path, flags)
         guard fd >= 0 else {
-            log("patch: in-place open failed \(target.path) errno=\(errno)")
+            log("patch: POSIX open failed \(target.path) create=\(createIfMissing) errno=\(errno)")
             return false
         }
         defer { close(fd) }
-        guard ftruncate(fd, 0) == 0 else {
-            log("patch: in-place ftruncate failed \(target.path) errno=\(errno)")
-            return false
+        if !createIfMissing {
+            guard ftruncate(fd, 0) == 0 else {
+                log("patch: POSIX ftruncate failed \(target.path) errno=\(errno)")
+                return false
+            }
         }
         let ok = data.withUnsafeBytes { rawBuf -> Bool in
             guard let base = rawBuf.baseAddress else { return true }
@@ -1063,6 +1231,7 @@ enum PatchTransaction {
                 let written = write(fd, base.advanced(by: offset), data.count - offset)
                 if written < 0 {
                     if errno == EINTR { continue }
+                    log("patch: POSIX write failed \(target.path) errno=\(errno)")
                     return false
                 }
                 if written == 0 { return false }
@@ -1070,9 +1239,9 @@ enum PatchTransaction {
             }
             return true
         }
-        guard ok, fsync(fd) == 0 else {
-            log("patch: in-place write/fsync failed \(target.path) errno=\(errno)")
-            return false
+        guard ok else { return false }
+        if fsync(fd) != 0 {
+            log("patch: POSIX fsync warning \(target.path) errno=\(errno)")
         }
         return true
     }
@@ -1092,11 +1261,34 @@ enum PatchTransaction {
     }
 
     private static func digestFile(_ url: URL) throws -> Data {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
+        if let handle = try? FileHandle(forReadingFrom: url) {
+            defer { try? handle.close() }
+            var hasher = SHA256()
+            while let chunk = try handle.read(upToCount: 1_024 * 1_024), !chunk.isEmpty {
+                hasher.update(data: chunk)
+            }
+            return Data(hasher.finalize())
+        }
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else {
+            log("patch: digest open failed \(url.path) errno=\(errno)")
+            throw PatchPackageError.applyFailed
+        }
+        defer { close(fd) }
         var hasher = SHA256()
-        while let chunk = try handle.read(upToCount: 1_024 * 1_024), !chunk.isEmpty {
-            hasher.update(data: chunk)
+        var buf = [UInt8](repeating: 0, count: 1_024 * 1_024)
+        while true {
+            let n = read(fd, &buf, buf.count)
+            if n < 0 {
+                if errno == EINTR { continue }
+                throw PatchPackageError.applyFailed
+            }
+            if n == 0 { break }
+            buf.withUnsafeBytes { raw in
+                if let base = raw.baseAddress {
+                    hasher.update(bufferPointer: UnsafeRawBufferPointer(start: base, count: n))
+                }
+            }
         }
         return Data(hasher.finalize())
     }

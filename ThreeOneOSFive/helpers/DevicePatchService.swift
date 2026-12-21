@@ -151,6 +151,11 @@ enum DevicePatchService {
         return PatchTransaction.latestReceipt(projectID: projectID, backupRoot: backupRoot)
     }
 
+    static func conflictingReceipts(for project: PatchProject) -> [PatchTransactionReceipt] {
+        guard let backupRoot = try? PatchProjectLibrary.backupRootURL() else { return [] }
+        return PatchTransaction.conflictingReceipts(for: project, backupRoot: backupRoot)
+    }
+
     private static func orderedBundleIdentifiers(in project: PatchProject) -> [String] {
         project.allBundleIdentifiers
     }

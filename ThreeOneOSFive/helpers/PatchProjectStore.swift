@@ -552,7 +552,13 @@ final class PatchProjectStore: ObservableObject {
         preferredFilename: String?,
         autoApply: Bool = true
     ) async -> Result<String, PatchPackageError> {
+        var waitedMs = 0
+        while isBusy && waitedMs < 3000 {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            waitedMs += 100
+        }
         guard !isBusy else {
+            log("patch: importAndApplyModSkinPackage aborted — store remained busy")
             return .failure(.applyFailed)
         }
         isBusy = true
@@ -574,9 +580,13 @@ final class PatchProjectStore: ObservableObject {
                 decoded = try PatchPackageCodec.decode(data, password: nil)
             }
 
-            if autoApply,
-               let oldReceipt = DevicePatchService.latestReceipt(projectID: summary.packageID) {
-                try DevicePatchService.restore(receipt: oldReceipt, allowChangedTargets: true)
+            if autoApply {
+                if let oldReceipt = DevicePatchService.latestReceipt(projectID: summary.packageID) {
+                    try DevicePatchService.restore(receipt: oldReceipt, allowChangedTargets: true)
+                }
+                for conflictReceipt in DevicePatchService.conflictingReceipts(for: decoded.project) {
+                    try DevicePatchService.restore(receipt: conflictReceipt, allowChangedTargets: true)
+                }
             }
 
             let existingURL = existingPackageURL(for: summary.packageID)
