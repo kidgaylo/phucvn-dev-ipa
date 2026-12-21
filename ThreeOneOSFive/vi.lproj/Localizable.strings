@@ -40,6 +40,8 @@
 "modskin.studio.refresh_permission" = "Kiểm tra lại quyền Key";
 "modskin.studio.alert_success_title" = "Tải & Áp dụng thành công";
 "modskin.studio.file_saved_message" = "Đã tải xong tệp: %@";
+"modskin.studio.verifying_key" = "Đang xác thực Key với ServerKey...";
+"patch.error.server_auth_denied" = "%@";
 
 "patch.error.wrong_password" = "Sai mật khẩu.";
 

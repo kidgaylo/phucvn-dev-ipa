@@ -40,6 +40,8 @@
 "modskin.studio.refresh_permission" = "Recheck Key Permission";
 "modskin.studio.alert_success_title" = "Downloaded & Applied";
 "modskin.studio.file_saved_message" = "Downloaded file: %@";
+"modskin.studio.verifying_key" = "Verifying Key with ServerKey...";
+"patch.error.server_auth_denied" = "%@";
 
 "patch.error.wrong_password" = "Incorrect password.";
 

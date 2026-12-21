@@ -373,6 +373,19 @@ pub fn post_encrypted_json(
     backup_pin: [u8; 32],
     require_pin: bool,
 ) -> Result<String, String> {
+    post_encrypted_json_with_timeout(domain, path, json_body, primary_pin, backup_pin, require_pin, 8, 6)
+}
+
+pub fn post_encrypted_json_with_timeout(
+    domain: &str,
+    path: &str,
+    json_body: &str,
+    primary_pin: [u8; 32],
+    backup_pin: [u8; 32],
+    require_pin: bool,
+    overall_secs: u64,
+    read_secs: u64,
+) -> Result<String, String> {
     if require_pin && primary_pin == [0u8; 32] && backup_pin == [0u8; 32] {
         return Err(obfstr!("SPKI pin missing in pinned release build").to_string());
     }
@@ -382,7 +395,7 @@ pub fn post_encrypted_json(
         if attempt > 0 {
             std::thread::sleep(Duration::from_millis(300 * attempt as u64));
         }
-        match post_encrypted_json_once(domain, path, json_body, primary_pin, backup_pin) {
+        match post_encrypted_json_once(domain, path, json_body, primary_pin, backup_pin, overall_secs, read_secs) {
             Ok(body) => return Ok(body),
             Err(err) => {
                 let retryable = err.starts_with("HTTP 429:")
@@ -412,11 +425,13 @@ fn post_encrypted_json_once(
     json_body: &str,
     primary_pin: [u8; 32],
     backup_pin: [u8; 32],
+    overall_secs: u64,
+    read_secs: u64,
 ) -> Result<String, String> {
-    let overall_deadline = Instant::now() + Duration::from_secs(8);
+    let overall_deadline = Instant::now() + Duration::from_secs(overall_secs.max(4));
     let tcp_stream = connect_tcp_any(domain, 443, overall_deadline)?;
     tcp_stream
-        .set_read_timeout(Some(Duration::from_secs(6)))
+        .set_read_timeout(Some(Duration::from_secs(read_secs.max(3))))
         .map_err(|e| e.to_string())?;
     tcp_stream
         .set_write_timeout(Some(Duration::from_secs(5)))

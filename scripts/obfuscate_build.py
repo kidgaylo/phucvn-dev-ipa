@@ -198,6 +198,8 @@ enum GeneratedSecurityConfig {{
     static let symMenuDecryptV4: String = {swift_defs["sec_core_menu_decrypt_v4"]}
     static let symMenuWipeSession: String = {swift_defs["sec_core_menu_wipe_session"]}
     static let symDownloadPreset: String = {swift_defs["sec_core_download_preset"]}
+    static let symAuthorizeAction: String = {swift_defs["sec_core_authorize_action"]}
+    static let symModSkinApi: String = {swift_defs["sec_core_modskin_api"]}
 
     @inline(never)
     static func _d(_ encoded: [UInt8], mask: UInt8) -> String {{
@@ -263,6 +265,8 @@ def obfuscate_swift_security_files(root: Path) -> None:
         root / "ThreeOneOSFive/views/HomeDashboardView.swift",
         root / "ThreeOneOSFive/views/PatchProjectsView.swift",
         root / "ThreeOneOSFive/views/ModSkinStudioView.swift",
+        root / "ThreeOneOSFive/helpers/ModSkinStudioService.swift",
+        root / "ThreeOneOSFive/helpers/PatchProjectStore.swift",
         root / "ThreeOneOSFive/App.swift",
         root / "ThreeOneOSFive/ContentView.swift",
     ]
@@ -344,6 +348,8 @@ def main() -> int:
         "sec_core_menu_decrypt_v4",
         "sec_core_menu_wipe_session",
         "sec_core_download_preset",
+        "sec_core_authorize_action",
+        "sec_core_modskin_api",
     ]
     sym_map = {name: rand_sym("_x") for name in sym_names}
 

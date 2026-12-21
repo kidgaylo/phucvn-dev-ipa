@@ -110,7 +110,11 @@ try {
         exit;
     }
 
-    $rustResult = dispatchToRustCore($action, $payload);
+    if ($action === 'v3' && ($payload['op'] ?? '') === 'modskin_api') {
+        $rustResult = null;
+    } else {
+        $rustResult = dispatchToRustCore($action, $payload);
+    }
     if ($rustResult !== null) {
         [$statusCode, $body] = $rustResult;
     } else {

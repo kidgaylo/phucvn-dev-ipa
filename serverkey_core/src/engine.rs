@@ -299,7 +299,7 @@ pub fn handle_v3_request(
     if req.v != 3 {
         return Err((400, json!({"error": "Unsupported protocol version"})));
     }
-    if !matches!(req.op.as_str(), "preflight" | "activate" | "heartbeat") {
+    if !matches!(req.op.as_str(), "preflight" | "activate" | "heartbeat" | "authorize_action") {
         return Err((400, json!({"error": "Unsupported operation"})));
     }
     if (now - req.ts).abs() > MAX_CLOCK_SKEW_SECS {
@@ -318,7 +318,7 @@ pub fn handle_v3_request(
         .check_rate_limit(&format!("ip:{}", req.client_ip), 60, 60, 120, now)
         .unwrap_or(true);
     let fp_ok = storage
-        .check_rate_limit(&format!("fp:{}", req.fp), 60, 35, 180, now)
+        .check_rate_limit(&format!("fp:{}", req.fp), 60, 120, 180, now)
         .unwrap_or(true);
     if !ip_ok || !fp_ok {
         storage.append_log("RATE_LIMIT", "", &req.fp, &req.client_ip, &req.op);
@@ -415,6 +415,18 @@ pub fn handle_v3_request(
             "session_token": session_token,
             "bundle_keys": bundle_keys,
             "preset_statuses": preset_statuses,
+            "action_authorized": status == "ok" && req.op == "authorize_action",
+            "action_scope": if req.op == "authorize_action" { inner.scope.as_str() } else { "" },
+            "action_permit": if status == "ok" && req.op == "authorize_action" {
+                format!("{s_ts}.{}", sha256_hex(format!("PERMIT|{}|{}|{}|{s_ts}", inner.scope, req.fp, req.pkg).as_bytes()))
+            } else {
+                String::new()
+            },
+            "modskin_studio_url": if status == "ok" && req.op == "authorize_action" && inner.scope.eq_ignore_ascii_case("create_modskin") {
+                "https://phuciosvn.com/modskin/index.php?app=1&callback=threeoneosfive"
+            } else {
+                ""
+            },
             "license": license,
         });
         let pt_bytes = Zeroizing::new(
@@ -813,10 +825,10 @@ pub fn handle_v3_request(
                     obj.ip = req.client_ip.clone();
                 }
             } else {
-                if req.op == "heartbeat" {
+                if req.op == "heartbeat" || req.op == "authorize_action" {
                     return Ok(KeyCheckOutcome::Fail(
                         "DEVICE_MISMATCH",
-                        "Thiết bị đã bị gỡ khỏi Key trên hệ thống.".to_string(),
+                        "Thiết bị chưa kích hoạt hoặc đã bị gỡ khỏi Key trên ServerKey.".to_string(),
                     ));
                 }
                 if max_dev > 0 && rec.devices.len() as u32 >= max_dev {
@@ -856,6 +868,15 @@ pub fn handle_v3_request(
             };
 
             let modskin_3d_allowed = is_key_modskin_3d_allowed(rec, &settings);
+            if req.op == "authorize_action"
+                && inner.scope.eq_ignore_ascii_case("create_modskin")
+                && !modskin_3d_allowed
+            {
+                return Ok(KeyCheckOutcome::Fail(
+                    "MODSKIN_3D_DENIED",
+                    "Key của bạn chưa được cấp quyền Tạo Mod Skin 3D trên ServerKey (chỉ dành cho key được phép).".to_string(),
+                ));
+            }
 
             Ok(KeyCheckOutcome::Ok(LicenseSummary {
                 valid: true,

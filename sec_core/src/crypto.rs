@@ -138,6 +138,16 @@ pub struct DecryptedV3Payload {
     #[serde(default)]
     pub preset_statuses: BTreeMap<String, PresetStatusInfo>,
     #[serde(default)]
+    pub action_authorized: bool,
+    #[serde(default)]
+    pub action_scope: String,
+    #[serde(default)]
+    pub action_permit: String,
+    #[serde(default)]
+    pub modskin_studio_url: String,
+    #[serde(default)]
+    pub modskin_response: Option<serde_json::Value>,
+    #[serde(default)]
     pub license: LicenseInfo,
 }
 
@@ -174,6 +184,41 @@ pub fn build_v3_request(
     ios_version: &str,
     license_key: &str,
 ) -> Result<EncryptedExchangePacket, String> {
+    build_v3_request_ex(
+        op,
+        scope,
+        pkg,
+        ver,
+        bld,
+        fp,
+        app_hash,
+        sec_hash,
+        tamper_flags,
+        device_model,
+        ios_version,
+        license_key,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_v3_request_ex(
+    op: &str,
+    scope: &str,
+    pkg: &str,
+    ver: &str,
+    bld: &str,
+    fp: &str,
+    app_hash: &str,
+    sec_hash: &str,
+    tamper_flags: u32,
+    device_model: &str,
+    ios_version: &str,
+    license_key: &str,
+    modskin_action: Option<&str>,
+    modskin_payload: Option<&serde_json::Value>,
+) -> Result<EncryptedExchangePacket, String> {
     let mut c_priv_bytes = Zeroizing::new([0u8; 32]);
     OsRng.fill_bytes(c_priv_bytes.as_mut());
     let c_priv = x25519_dalek::StaticSecret::from(*c_priv_bytes);
@@ -203,7 +248,7 @@ pub fn build_v3_request(
     );
     let proof_hex = hex::encode(proof_mac);
 
-    let inner = serde_json::json!({
+    let mut inner = serde_json::json!({
         "op": op,
         "scope": scope,
         "key": license_key,
@@ -218,6 +263,12 @@ pub fn build_v3_request(
         "client_proof": proof_hex,
         "ts": ts,
     });
+    if let Some(ms_act) = modskin_action {
+        inner["modskin_action"] = serde_json::Value::String(ms_act.to_string());
+    }
+    if let Some(ms_pay) = modskin_payload {
+        inner["modskin_payload"] = ms_pay.clone();
+    }
     let pt_bytes = Zeroizing::new(serde_json::to_vec(&inner).map_err(|_| "Encode fail")?);
 
     let cipher = XChaCha20Poly1305::new_from_slice(req_key.as_ref())

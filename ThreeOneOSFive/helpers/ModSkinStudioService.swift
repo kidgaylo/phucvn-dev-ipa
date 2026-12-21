@@ -181,20 +181,68 @@ struct ModSkinSaveFilePayload {
 }
 
 enum ModSkinStudioService {
-    static let studioOrigin = "https://phuciosvn.com"
-    static let studioPageBase = "https://phuciosvn.com/modskin/index.php"
-    static let apiBase = "https://phuciosvn.com/api/modskin.php"
     static let callbackScheme = "threeoneosfive"
     static let allowedHosts: Set<String> = ["phuciosvn.com", "www.phuciosvn.com"]
 
-    static func studioURL(version: String) -> URL {
-        var comps = URLComponents(string: studioPageBase)!
-        comps.queryItems = [
-            URLQueryItem(name: "app", value: "1"),
-            URLQueryItem(name: "callback", value: callbackScheme),
-            URLQueryItem(name: "version", value: version)
-        ]
-        return comps.url ?? URL(string: "\(studioPageBase)?app=1&callback=\(callbackScheme)")!
+    static func authorizeAndResolveStudioURL(version: String) async throws -> URL {
+        let authResp = await Task.detached(priority: .userInitiated) {
+            SecCoreBridge.shared.authorizeAction(scope: "create_modskin")
+        }.value
+
+        guard authResp.ok,
+              authResp.serverOpen,
+              !authResp.forceUpdate,
+              authResp.actionAuthorized,
+              authResp.license?.valid == true,
+              authResp.license?.modSkin3DAllowed == true else {
+            let reason = authResp.message.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw ModSkinStudioError.exportFailed(
+                reason.isEmpty ? "Xác thực bản quyền ServerKey thất bại." : reason
+            )
+        }
+
+        let rawBase = authResp.modSkinStudioURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawBase.isEmpty, var comps = URLComponents(string: rawBase) else {
+            throw ModSkinStudioError.invalidURL
+        }
+        var items = comps.queryItems ?? []
+        items.removeAll { $0.name == "version" }
+        items.append(URLQueryItem(name: "version", value: version))
+        comps.queryItems = items
+        guard let url = comps.url, isAllowedRemoteURL(url) else {
+            throw ModSkinStudioError.invalidURL
+        }
+        return url
+    }
+
+    static func verifyLiveModSkinAuthorization() async throws {
+        let authResp = await Task.detached(priority: .userInitiated) {
+            SecCoreBridge.shared.authorizeAction(scope: "create_modskin")
+        }.value
+
+        guard authResp.ok,
+              authResp.serverOpen,
+              !authResp.forceUpdate,
+              authResp.actionAuthorized,
+              authResp.license?.valid == true,
+              authResp.license?.modSkin3DAllowed == true else {
+            let reason = authResp.message.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw ModSkinStudioError.exportFailed(
+                reason.isEmpty ? "Xác thực bản quyền ServerKey thất bại." : reason
+            )
+        }
+    }
+
+    static func extractModSkinDownloadID(from url: URL) -> String? {
+        guard isAllowedRemoteURL(url),
+              url.path.lowercased().contains("/api/modskin.php"),
+              let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              comps.queryItems?.contains(where: { $0.name == "action" && $0.value == "download" }) == true,
+              let id = comps.queryItems?.first(where: { $0.name == "id" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !id.isEmpty else {
+            return nil
+        }
+        return id
     }
 
     static func isAllowedRemoteURL(_ url: URL) -> Bool {
@@ -250,26 +298,34 @@ enum ModSkinStudioService {
         return URLSession(configuration: cfg)
     }
 
+    private static func callEncryptedModSkinAPI(
+        action: String,
+        payload: [String: Any]
+    ) async throws -> [String: Any] {
+        let resp = await Task.detached(priority: .userInitiated) {
+            SecCoreBridge.shared.modSkinEncryptedAPI(action: action, payload: payload)
+        }.value
+
+        guard resp.ok,
+              resp.serverOpen,
+              !resp.forceUpdate,
+              resp.actionAuthorized,
+              resp.license?.valid == true,
+              resp.license?.modSkin3DAllowed == true,
+              let inner = resp.modSkinResponse else {
+            let reason = resp.message.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw ModSkinStudioError.exportFailed(
+                reason.isEmpty ? "Không thể xác thực Mod Skin API qua ServerKey." : reason
+            )
+        }
+        if (inner["aimIncluded"] as? Bool) == true {
+            throw ModSkinStudioError.containsDisallowedContent
+        }
+        return inner
+    }
+
     static func fetchManifest() async throws -> ModSkinManifest {
-        var comps = URLComponents(string: apiBase)!
-        comps.queryItems = [URLQueryItem(name: "action", value: "manifest")]
-        guard let url = comps.url else { throw ModSkinStudioError.invalidURL }
-
-        let session = makeSession()
-        defer { session.invalidateAndCancel() }
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(from: url)
-        } catch {
-            throw ModSkinStudioError.networkFailed(error.localizedDescription)
-        }
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw ModSkinStudioError.invalidResponse
-        }
-
+        let root = try await callEncryptedModSkinAPI(action: "manifest", payload: [:])
         let payload = (root["data"] as? [String: Any]) ?? root
 
         var parsedVersions: [ModSkinVersionOption] = []
@@ -330,31 +386,16 @@ enum ModSkinStudioService {
         offset: Int = 0,
         limit: Int = 60
     ) async throws -> (items: [ModSkinCatalogItem], hasMore: Bool) {
-        var comps = URLComponents(string: apiBase)!
-        comps.queryItems = [
-            URLQueryItem(name: "action", value: "catalog"),
-            URLQueryItem(name: "slot", value: slot),
-            URLQueryItem(name: "version", value: version),
-            URLQueryItem(name: "q", value: query),
-            URLQueryItem(name: "offset", value: String(offset)),
-            URLQueryItem(name: "limit", value: String(limit))
-        ]
-        guard let url = comps.url else { throw ModSkinStudioError.invalidURL }
-
-        let session = makeSession()
-        defer { session.invalidateAndCancel() }
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(from: url)
-        } catch {
-            throw ModSkinStudioError.networkFailed(error.localizedDescription)
-        }
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw ModSkinStudioError.invalidResponse
-        }
+        let root = try await callEncryptedModSkinAPI(
+            action: "catalog",
+            payload: [
+                "slot": slot,
+                "version": version,
+                "q": query,
+                "offset": offset,
+                "limit": limit
+            ]
+        )
 
         let payload = (root["data"] as? [String: Any]) ?? root
         let rawItems = (payload["items"] as? [[String: Any]])
@@ -397,10 +438,6 @@ enum ModSkinStudioService {
         version: String,
         selections: [String: String]
     ) async throws -> ModSkinExportResponse {
-        var comps = URLComponents(string: apiBase)!
-        comps.queryItems = [URLQueryItem(name: "action", value: "export")]
-        guard let url = comps.url else { throw ModSkinStudioError.invalidURL }
-
         var body: [String: Any] = [
             "version": version,
             "hair": selections["hair"] ?? "hair-default",
@@ -417,25 +454,7 @@ enum ModSkinStudioService {
             if let v = selections[slot] { body[slot] = v }
         }
 
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        let session = makeSession()
-        defer { session.invalidateAndCancel() }
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: req)
-        } catch {
-            throw ModSkinStudioError.networkFailed(error.localizedDescription)
-        }
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw ModSkinStudioError.invalidResponse
-        }
+        let dict = try await callEncryptedModSkinAPI(action: "export", payload: body)
 
         let ok = (dict["ok"] as? Bool) ?? false
         let aimIncluded = (dict["aimIncluded"] as? Bool) ?? false
@@ -459,10 +478,43 @@ enum ModSkinStudioService {
         )
     }
 
+    static func downloadPackageFromEncryptedRelay(
+        id: String,
+        preferredFilename: String? = nil
+    ) async throws -> (data: Data, filename: String) {
+        let res = try await callEncryptedModSkinAPI(
+            action: "download",
+            payload: [
+                "id": id,
+                "filename": preferredFilename ?? "ModSkin_3D_PhucVN.3105"
+            ]
+        )
+        guard let b64 = res["b64"] as? String,
+              let data = decodeBase64Package(b64),
+              !data.isEmpty else {
+            throw ModSkinStudioError.emptyPackageData
+        }
+        let rawName = (preferredFilename?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? preferredFilename!
+            : ((res["filename"] as? String) ?? "ModSkin_3D_PhucVN.3105")
+        let base = (rawName as NSString).lastPathComponent
+        let safeName = base.lowercased().hasSuffix(".3105") ? base : (base + ".3105")
+        return (data, safeName)
+    }
+
     static func downloadPackageToTempAndRead(
         from remoteURL: URL,
         preferredFilename: String? = nil
     ) async throws -> (data: Data, filename: String) {
+        try await verifyLiveModSkinAuthorization()
+
+        if let id = extractModSkinDownloadID(from: remoteURL) {
+            return try await downloadPackageFromEncryptedRelay(
+                id: id,
+                preferredFilename: preferredFilename
+            )
+        }
+
         guard isAllowedRemoteURL(remoteURL) else {
             throw ModSkinStudioError.invalidURL
         }

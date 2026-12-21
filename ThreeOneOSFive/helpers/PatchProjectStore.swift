@@ -284,6 +284,7 @@ final class PatchProjectStore: ObservableObject {
         Task.detached(priority: .userInitiated) { [weak self] in
             if enabled {
                 do {
+                    try Self.verifyLiveServerKeyAuthorization(scope: "create_aim")
                     let project = shouldSyncWorkspace
                         ? try PatchProjectLibrary.synchronizeWorkspace(item: item)
                         : baseProject
@@ -420,6 +421,7 @@ final class PatchProjectStore: ObservableObject {
 
     func create(project: PatchProject, password: String?) {
         runOperation(successMessageKey: "patch.created_message") {
+            try Self.verifyLiveServerKeyAuthorization(scope: "create_aim")
             let encoded = try PatchPackageCodec.encodeNew(project: project, password: password)
             let summary = try PatchPackageCodec.inspect(encoded.data)
             let workspace = try PatchWorkspaceService.createWorkspace(for: project)
@@ -475,6 +477,7 @@ final class PatchProjectStore: ObservableObject {
                 if hasAccess { sourceURL.stopAccessingSecurityScopedResource() }
             }
             do {
+                try Self.verifyLiveServerKeyAuthorization(scope: "create_aim")
                 let data = try PatchProjectLibrary.readPackage(at: sourceURL)
                 let summary = try PatchPackageCodec.inspect(data)
                 let existingURL = await self?.existingPackageURL(for: summary.packageID)
@@ -511,6 +514,7 @@ final class PatchProjectStore: ObservableObject {
         isBusy = true
         Task.detached(priority: .userInitiated) { [weak self] in
             do {
+                try Self.verifyLiveServerKeyAuthorization(scope: "create_aim")
                 let summary = try PatchPackageCodec.inspect(data)
                 let existingURL = await self?.existingPackageURL(for: summary.packageID)
                 if let pending = try Self.persistImportedPackage(
@@ -555,6 +559,10 @@ final class PatchProjectStore: ObservableObject {
         defer { isBusy = false }
 
         do {
+            try await Task.detached(priority: .userInitiated) {
+                try Self.verifyLiveServerKeyAuthorization(scope: "create_modskin")
+            }.value
+
             let summary = try PatchPackageCodec.inspect(data)
             let decoded: DecodedPatchPackage
             if let contentKey = try PatchKeyStore.load(for: summary) {
@@ -624,6 +632,7 @@ final class PatchProjectStore: ObservableObject {
         isBusy = true
         Task.detached(priority: .userInitiated) { [weak self] in
             do {
+                try Self.verifyLiveServerKeyAuthorization(scope: "create_aim")
                 let configuration = URLSessionConfiguration.ephemeral
                 configuration.timeoutIntervalForRequest = 60
                 configuration.timeoutIntervalForResource = 600
@@ -928,13 +937,35 @@ final class PatchProjectStore: ObservableObject {
         error: PatchPackageError
     ) {
         togglingProjectIDs.remove(projectID)
-        if isPrivate && !isAuthorCopy {
+        if case .serverAuthorizationDenied = error {
+            present(error)
+        } else if isPrivate && !isAuthorCopy {
             alert = PatchStoreAlert(
                 titleKey: "common.failed",
                 messageKey: "patch.error.private_operation"
             )
         } else {
             present(error)
+        }
+    }
+
+    private nonisolated static func verifyLiveServerKeyAuthorization(scope: String) throws {
+        let resp = SecCoreBridge.shared.authorizeAction(scope: scope)
+        let modSkinOk = (scope == "create_modskin")
+            ? (resp.license?.modSkin3DAllowed == true)
+            : true
+        guard resp.ok,
+              resp.serverOpen,
+              !resp.forceUpdate,
+              resp.actionAuthorized,
+              resp.license?.valid == true,
+              modSkinOk else {
+            let reason = resp.message.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw PatchPackageError.serverAuthorizationDenied(
+                reason.isEmpty
+                    ? "Xác thực bản quyền ServerKey thất bại."
+                    : reason
+            )
         }
     }
 

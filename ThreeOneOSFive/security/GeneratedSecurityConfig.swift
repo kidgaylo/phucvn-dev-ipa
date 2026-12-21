@@ -32,6 +32,8 @@ enum GeneratedSecurityConfig {
     static let symMenuDecryptV4: String = "sec_core_menu_decrypt_v4"
     static let symMenuWipeSession: String = "sec_core_menu_wipe_session"
     static let symDownloadPreset: String = "sec_core_download_preset"
+    static let symAuthorizeAction: String = "sec_core_authorize_action"
+    static let symModSkinApi: String = "sec_core_modskin_api"
 
     @inline(never)
     static func _d(_ encoded: [UInt8], mask: UInt8) -> String {

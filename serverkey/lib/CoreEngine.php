@@ -514,7 +514,7 @@ final class CoreEngine {
         $fpHex = strtolower(trim((string)($req['fp'] ?? '')));
         $ctB64 = (string)($req['ct'] ?? '');
 
-        if ($v !== 3 || !in_array($op, ['preflight', 'activate', 'heartbeat'], true)) {
+        if ($v !== 3 || !in_array($op, ['preflight', 'activate', 'heartbeat', 'authorize_action', 'modskin_api'], true)) {
             return [400, ['error' => 'Unsupported protocol or operation']];
         }
         if (abs($now - $ts) > self::MAX_CLOCK_SKEW) {
@@ -524,7 +524,7 @@ final class CoreEngine {
             return [400, ['error' => 'Malformed cryptographic header fields']];
         }
 
-        if (!self::checkRateLimit("ip:$clientIp", 60, 240, 60, $now) || !self::checkRateLimit("fp:$fpHex", 60, 45, 90, $now)) {
+        if (!self::checkRateLimit("ip:$clientIp", 60, 240, 60, $now) || !self::checkRateLimit("fp:$fpHex", 60, 120, 90, $now)) {
             addLog('RATE_LIMIT', '', $op, $clientIp, $fpHex);
             return [429, ['error' => 'Too many requests']];
         }
@@ -583,13 +583,14 @@ final class CoreEngine {
             ?string $sessToken = null,
             array $bundleKeys = [],
             ?array $license = null,
-            array $presetStatuses = []
+            array $presetStatuses = [],
+            array $extraFields = []
         ) use ($op, $pkg, $ver, $fpHex, $nonceHex, $nonce24, &$shared, &$securityApproved): array {
             $sTs = time();
             $sNonce24 = random_bytes(24);
             $sNonceHex = bin2hex($sNonce24);
             $resAad = "V3RES|3|{$op}|{$pkg}|{$ver}|{$fpHex}|{$nonceHex}|{$sNonceHex}|{$sTs}|{$code}";
-            $payload = [
+            $payload = array_merge([
                 'status' => $status,
                 'code' => $code,
                 'op' => $op,
@@ -607,6 +608,11 @@ final class CoreEngine {
                 'session_token' => $sessToken,
                 'bundle_keys' => (object)$bundleKeys,
                 'preset_statuses' => (object)$presetStatuses,
+                'action_authorized' => false,
+                'action_scope' => '',
+                'action_permit' => '',
+                'modskin_studio_url' => '',
+                'modskin_response' => null,
                 'license' => $license ?? [
                     'valid' => false,
                     'key_masked' => '',
@@ -617,8 +623,9 @@ final class CoreEngine {
                     'role' => '',
                     'used_devices' => 0,
                     'max_devices' => 0,
+                    'modskin_3d_allowed' => false,
                 ],
-            ];
+            ], $extraFields);
             $ptBytes = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
             $resKey = hash_hkdf('sha256', $shared, 32, '3105-V3-RES|' . $nonce24, $this->pepper);
             @sodium_memzero($shared);
@@ -758,7 +765,8 @@ final class CoreEngine {
             return $sendV3('denied', 'INVALID_KEY', true, false, $policy, 'Vui lòng nhập mã Key hợp lệ.');
         }
 
-        $outcome = withLockedJson(KEYS_FILE, [], function (&$keysList, &$dirty) use ($cleanKey, $op, $pkg, $fpHex, $clientIp, $now, $deviceModel, $iosVersion, $settings) {
+        $actionScope = strtolower(trim((string)($inner['scope'] ?? 'app')));
+        $outcome = withLockedJson(KEYS_FILE, [], function (&$keysList, &$dirty) use ($cleanKey, $op, $actionScope, $pkg, $fpHex, $clientIp, $now, $deviceModel, $iosVersion, $settings) {
             foreach ($keysList as $idx => &$rec) {
                 if (strcasecmp(trim((string)($rec['key'] ?? '')), $cleanKey) !== 0) {
                     continue;
@@ -792,6 +800,16 @@ final class CoreEngine {
                 if (isset($rec['pending_attempt'])) {
                     unset($rec['pending_attempt']);
                     $dirty = true;
+                }
+
+                $requiresModSkin3D = ($op === 'modskin_api')
+                    || ($op === 'authorize_action' && $actionScope === 'create_modskin');
+                if ($requiresModSkin3D && !isKeyModSkin3DAllowed($rec, $settings)) {
+                    return [
+                        'ok' => false,
+                        'code' => 'MODSKIN_3D_DENIED',
+                        'msg' => 'Key của bạn chưa được cấp quyền Tạo Mod Skin 3D trên ServerKey (chỉ dành cho key được phép).',
+                    ];
                 }
 
                 $durSecs = self::durationSeconds((string)($rec['duration'] ?? '30d'));
@@ -842,8 +860,8 @@ final class CoreEngine {
                         $rec['devices'][$foundDevIdx]['ios'] = $iosVersion;
                     }
                 } else {
-                    if ($op === 'heartbeat') {
-                        return ['ok' => false, 'code' => 'DEVICE_MISMATCH', 'msg' => 'Thiết bị đã bị gỡ khỏi Key trên hệ thống.'];
+                    if (in_array($op, ['heartbeat', 'authorize_action', 'modskin_api'], true)) {
+                        return ['ok' => false, 'code' => 'DEVICE_MISMATCH', 'msg' => 'Thiết bị chưa kích hoạt hoặc đã bị gỡ khỏi Key trên ServerKey.'];
                     }
                     if ($maxDev > 0 && count($rec['devices']) >= $maxDev) {
                         return ['ok' => false, 'code' => 'DEVICE_LIMIT', 'msg' => 'Key đã đạt giới hạn thiết bị (' . count($rec['devices']) . "/{$maxDev})."];
@@ -899,6 +917,85 @@ final class CoreEngine {
         $presetStatusesSigned = self::resolvePresetPolicies($settings, true, (string)($outcome['key_hash'] ?? ''));
         $bundleKeys = $this->deriveBundleKeys($presetStatusesSigned);
         $sessionToken = hash('sha256', "{$ephKey}|{$fpHex}|{$pkg}|{$now}");
+
+        if ($op === 'authorize_action') {
+            $permitMac = hash_hmac(
+                'sha256',
+                "PERMIT|{$actionScope}|{$fpHex}|{$pkg}|{$now}|{$outcome['key_hash']}",
+                $this->pepper
+            );
+            $extraFields = [
+                'action_authorized' => true,
+                'action_scope' => $actionScope,
+                'action_permit' => $now . '.' . $permitMac,
+                'modskin_studio_url' => ($actionScope === 'create_modskin')
+                    ? 'https://phuciosvn.com/modskin/index.php?app=1&callback=threeoneosfive'
+                    : '',
+            ];
+            addLog('ACTION_AUTHORIZED', $outcome['summary']['key_masked'], "scope={$actionScope} ver={$authVer}", $clientIp, $fpHex);
+            return $sendV3(
+                'ok',
+                'OK',
+                true,
+                false,
+                $policy,
+                'Đã xác thực quyền thực thi từ ServerKey!',
+                $ephKey,
+                $sessionToken,
+                $bundleKeys,
+                $outcome['summary'],
+                $presetStatusesSigned,
+                $extraFields
+            );
+        }
+
+        if ($op === 'modskin_api') {
+            $msResult = self::forwardModSkinApiRequest($inner);
+            if (empty($msResult['ok'])) {
+                $errMsg = (string)($msResult['msg'] ?? 'Không thể kết nối máy chủ Mod Skin 3D.');
+                addLog('MODSKIN_API_FAIL', $outcome['summary']['key_masked'], $errMsg, $clientIp, $fpHex);
+                return $sendV3(
+                    'denied',
+                    (string)($msResult['code'] ?? 'MODSKIN_API_ERROR'),
+                    true,
+                    false,
+                    $policy,
+                    $errMsg,
+                    null,
+                    null,
+                    [],
+                    $outcome['summary'],
+                    $presetStatusesSigned,
+                    ['action_authorized' => false, 'action_scope' => 'create_modskin']
+                );
+            }
+            addLog(
+                'MODSKIN_API_OK',
+                $outcome['summary']['key_masked'],
+                'action=' . strtolower(trim((string)($inner['modskin_action'] ?? ''))),
+                $clientIp,
+                $fpHex
+            );
+            return $sendV3(
+                'ok',
+                'OK',
+                true,
+                false,
+                $policy,
+                'Xác thực Mod Skin 3D thành công!',
+                $ephKey,
+                $sessionToken,
+                $bundleKeys,
+                $outcome['summary'],
+                $presetStatusesSigned,
+                [
+                    'action_authorized' => true,
+                    'action_scope' => 'create_modskin',
+                    'modskin_response' => $msResult['data'],
+                ]
+            );
+        }
+
         addLog('KEY_ACTIVATED', $outcome['summary']['key_masked'], "ver={$authVer} model={$deviceModel} ios={$iosVersion}", $clientIp, $fpHex);
 
         return $sendV3(
@@ -914,6 +1011,142 @@ final class CoreEngine {
             $outcome['summary'],
             $presetStatusesSigned
         );
+    }
+
+    private static function forwardModSkinApiRequest(array $inner): array {
+        $action = strtolower(trim((string)($inner['modskin_action'] ?? '')));
+        if (!in_array($action, ['manifest', 'catalog', 'export', 'download'], true)) {
+            return ['ok' => false, 'code' => 'INVALID_MODSKIN_ACTION', 'msg' => 'Thao tác Mod Skin API không hợp lệ.'];
+        }
+        $payload = is_array($inner['modskin_payload'] ?? null) ? $inner['modskin_payload'] : [];
+        $baseUrl = 'https://phuciosvn.com/api/modskin.php';
+        $method = 'GET';
+        $postJson = null;
+
+        if ($action === 'manifest') {
+            $targetUrl = $baseUrl . '?action=manifest';
+        } elseif ($action === 'catalog') {
+            $qs = http_build_query([
+                'action' => 'catalog',
+                'slot' => trim((string)($payload['slot'] ?? 'top')),
+                'version' => trim((string)($payload['version'] ?? 'ios-vn')),
+                'q' => trim((string)($payload['q'] ?? '')),
+                'offset' => intval($payload['offset'] ?? 0),
+                'limit' => max(1, min(100, intval($payload['limit'] ?? 60))),
+            ]);
+            $targetUrl = $baseUrl . '?' . $qs;
+        } elseif ($action === 'export') {
+            $method = 'POST';
+            $targetUrl = $baseUrl . '?action=export';
+            $body = [
+                'version' => trim((string)($payload['version'] ?? 'ios-vn')),
+                'hair' => trim((string)($payload['hair'] ?? 'hair-default')),
+                'top' => trim((string)($payload['top'] ?? 'top-default')),
+                'bottom' => trim((string)($payload['bottom'] ?? 'bottom-default')),
+                'shoes' => trim((string)($payload['shoes'] ?? 'shoes-default')),
+                'mask' => trim((string)($payload['mask'] ?? 'mask-default')),
+                'face' => trim((string)($payload['face'] ?? 'face-default')),
+                'action' => trim((string)($payload['action'] ?? 'action-default')),
+                'format' => '3105',
+                'callbackScheme' => 'threeoneosfive',
+            ];
+            $postJson = json_encode($body, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        } else {
+            $id = trim((string)($payload['id'] ?? ''));
+            if ($id === '' || !preg_match('/^[A-Za-z0-9_-]{4,96}$/', $id)) {
+                return ['ok' => false, 'code' => 'MISSING_MODSKIN_ID', 'msg' => 'Thiếu ID gói Mod Skin để tải về.'];
+            }
+            $qs = http_build_query([
+                'action' => 'download',
+                'id' => $id,
+                'format' => '3105',
+            ]);
+            $targetUrl = $baseUrl . '?' . $qs;
+        }
+
+        $statusCode = 0;
+        $respBody = false;
+        $dispFilename = '';
+        if (function_exists('curl_init')) {
+            $ch = @curl_init($targetUrl);
+            if ($ch) {
+                $opts = [
+                    CURLOPT_RETURNTRANSFER => true,
+                    CURLOPT_FOLLOWLOCATION => false,
+                    CURLOPT_CONNECTTIMEOUT => 10,
+                    CURLOPT_TIMEOUT => 35,
+                    CURLOPT_SSL_VERIFYPEER => true,
+                    CURLOPT_SSL_VERIFYHOST => 2,
+                    CURLOPT_USERAGENT => '3105ServerKeyRelay/3.0',
+                    CURLOPT_HEADERFUNCTION => static function ($curl, $hdrLine) use (&$dispFilename) {
+                        if (stripos($hdrLine, 'content-disposition:') === 0) {
+                            if (preg_match('/filename\*?=(?:UTF-8\'\')?"?([^";\r\n]+)"?/i', $hdrLine, $m)) {
+                                $dispFilename = basename(trim($m[1]));
+                            }
+                        }
+                        return strlen($hdrLine);
+                    },
+                ];
+                if ($method === 'POST') {
+                    $opts[CURLOPT_POST] = true;
+                    $opts[CURLOPT_POSTFIELDS] = (string)$postJson;
+                    $opts[CURLOPT_HTTPHEADER] = ['Content-Type: application/json'];
+                }
+                curl_setopt_array($ch, $opts);
+                $respBody = curl_exec($ch);
+                $statusCode = intval(curl_getinfo($ch, CURLINFO_HTTP_CODE));
+                curl_close($ch);
+            }
+        } else {
+            $httpCfg = [
+                'method' => $method,
+                'timeout' => 30,
+                'ignore_errors' => true,
+                'header' => $method === 'POST'
+                    ? "Content-Type: application/json\r\nUser-Agent: 3105ServerKeyRelay/3.0\r\n"
+                    : "User-Agent: 3105ServerKeyRelay/3.0\r\n",
+            ];
+            if ($method === 'POST') {
+                $httpCfg['content'] = (string)$postJson;
+            }
+            $ctx = stream_context_create(['http' => $httpCfg]);
+            $respBody = @file_get_contents($targetUrl, false, $ctx);
+            if ($respBody !== false) {
+                $statusCode = 200;
+            }
+        }
+
+        if ($respBody === false || $statusCode < 200 || $statusCode >= 300) {
+            return ['ok' => false, 'code' => 'MODSKIN_UPSTREAM_HTTP', 'msg' => "Máy chủ Mod Skin phản hồi lỗi (HTTP {$statusCode})."];
+        }
+
+        if ($action === 'download') {
+            if ($respBody === '') {
+                return ['ok' => false, 'code' => 'MODSKIN_EMPTY_FILE', 'msg' => 'Tệp .3105 tải về bị trống.'];
+            }
+            $fname = ($dispFilename !== '') ? $dispFilename : trim((string)($payload['filename'] ?? 'ModSkin_3D_PhucVN.3105'));
+            if (!str_ends_with(strtolower($fname), '.3105')) {
+                $fname .= '.3105';
+            }
+            return [
+                'ok' => true,
+                'data' => [
+                    'ok' => true,
+                    'filename' => $fname,
+                    'size' => strlen($respBody),
+                    'b64' => base64_encode($respBody),
+                ],
+            ];
+        }
+
+        $decoded = json_decode($respBody, true);
+        if (!is_array($decoded)) {
+            return ['ok' => false, 'code' => 'MODSKIN_BAD_JSON', 'msg' => 'Dữ liệu Mod Skin trả về không hợp lệ.'];
+        }
+        if (!empty($decoded['aimIncluded'])) {
+            return ['ok' => false, 'code' => 'MODSKIN_POLICY_BLOCKED', 'msg' => 'Gói Mod Skin chứa thành phần bị cấm.'];
+        }
+        return ['ok' => true, 'data' => $decoded];
     }
 
     public function handleCiRegisterBuild(array $req): array {

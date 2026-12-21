@@ -136,10 +136,21 @@ fn execute_v3_exchange_flattened(
     op: &str,
     license_key: &str,
 ) -> Result<String, ExchangeFailure> {
-    let scope = match slot {
+    let default_scope = match slot {
         sabotage::VaultSlot::App => "app",
         sabotage::VaultSlot::Menu => "menu",
     };
+    execute_v3_exchange_flattened_ex(slot, op, default_scope, license_key, None, None)
+}
+
+fn execute_v3_exchange_flattened_ex(
+    slot: sabotage::VaultSlot,
+    op: &str,
+    scope: &str,
+    license_key: &str,
+    modskin_action: Option<&str>,
+    modskin_payload: Option<&serde_json::Value>,
+) -> Result<String, ExchangeFailure> {
     let seed = secrets::gen::OPAQUE_SEED;
     let opaque_even = ((seed.wrapping_mul(seed)).wrapping_add(seed)) & 1;
     let mut step: u32 = if opaque_even == 0 { 11 } else { 99 };
@@ -178,7 +189,7 @@ fn execute_v3_exchange_flattened(
                 let device_model = device::get_hardware_machine();
                 let ios_version = device::get_os_version();
                 pkt_opt = Some(
-                    crypto::build_v3_request(
+                    crypto::build_v3_request_ex(
                         op,
                         scope,
                         &pkg,
@@ -191,6 +202,8 @@ fn execute_v3_exchange_flattened(
                         &device_model,
                         &ios_version,
                         license_key,
+                        modskin_action,
+                        modskin_payload,
                     )
                     .map_err(ExchangeFailure::Crypto)?,
                 );
@@ -202,13 +215,17 @@ fn execute_v3_exchange_flattened(
                     .ok_or_else(|| ExchangeFailure::Crypto("Missing packet".to_string()))?;
                 let host = secrets::api_host();
                 let path = secrets::api_path();
-                *resp_raw = network::post_encrypted_json(
+                let is_modskin_relay = op == obfstr!("modskin_api");
+                let (overall_s, read_s) = if is_modskin_relay { (45, 35) } else { (8, 6) };
+                *resp_raw = network::post_encrypted_json_with_timeout(
                     &host,
                     &path,
                     &pkt.outer_json,
                     secrets::primary_spki_pin(),
                     secrets::backup_spki_pin(),
                     secrets::gen::REQUIRE_SPKI_PIN,
+                    overall_s,
+                    read_s,
                 )
                 .map_err(ExchangeFailure::Network)?;
                 step = 44;
@@ -250,12 +267,63 @@ fn execute_v3_exchange_flattened(
                     } else {
                         sabotage::wipe_vault_slot(slot, false);
                     }
+                } else if op == obfstr!("authorize_action") || op == obfstr!("modskin_api") {
+                    let modskin_scope_ok = if op == obfstr!("modskin_api") || scope == obfstr!("create_modskin") {
+                        decoded.license.modskin_3d_allowed
+                    } else {
+                        true
+                    };
+                    let granted = decoded.server_open
+                        && !decoded.force_update
+                        && decoded.status == obfstr!("ok")
+                        && decoded.code == obfstr!("OK")
+                        && decoded.license.valid
+                        && decoded.action_authorized
+                        && modskin_scope_ok;
+                    if !decoded.server_open
+                        || decoded.force_update
+                        || decoded.code == obfstr!("TAMPER_DETECTED")
+                        || decoded.code == obfstr!("DEVICE_BANNED")
+                        || decoded.code == obfstr!("KEY_REVOKED")
+                        || decoded.code == obfstr!("KEY_EXPIRED")
+                        || decoded.code == obfstr!("INVALID_KEY")
+                        || decoded.code == obfstr!("DEVICE_MISMATCH")
+                    {
+                        sabotage::wipe_vault_slot(slot, false);
+                    }
+                    if !granted {
+                        let out = json!({
+                            "ok": false,
+                            "authorized": false,
+                            "status": decoded.status,
+                            "code": decoded.code,
+                            "server_open": decoded.server_open,
+                            "force_update": decoded.force_update,
+                            "security_bypass": decoded.security_bypass,
+                            "min_version": decoded.min_version,
+                            "latest_version": decoded.latest_version,
+                            "download_url": decoded.download_url,
+                            "message": decoded.message,
+                            "license": decoded.license,
+                            "action_authorized": false,
+                            "action_scope": decoded.action_scope,
+                            "pkg": pkt.pkg,
+                            "ver": pkt.ver,
+                            "fp": pkt.fp,
+                            "req_nonce": pkt.req_nonce_hex,
+                            "raw_envelope": raw_env,
+                        });
+                        *result_json = out.to_string();
+                        step = 55;
+                        continue;
+                    }
                 } else if !decoded.server_open || decoded.force_update || decoded.code == "TAMPER_DETECTED" {
                     sabotage::wipe_vault_slot(slot, false);
                 }
 
                 let out = json!({
                     "ok": true,
+                    "authorized": decoded.action_authorized,
                     "status": decoded.status,
                     "code": decoded.code,
                     "server_open": decoded.server_open,
@@ -267,6 +335,11 @@ fn execute_v3_exchange_flattened(
                     "message": decoded.message,
                     "license": decoded.license,
                     "preset_statuses": decoded.preset_statuses,
+                    "action_authorized": decoded.action_authorized,
+                    "action_scope": decoded.action_scope,
+                    "action_permit": decoded.action_permit,
+                    "modskin_studio_url": decoded.modskin_studio_url,
+                    "modskin_response": decoded.modskin_response,
                     "ticket": ticket.as_str(),
                     "pkg": pkt.pkg,
                     "ver": pkt.ver,
@@ -451,6 +524,96 @@ pub extern "C" fn sec_core_device_fp() -> *mut c_char {
 #[no_mangle]
 pub extern "C" fn sec_core_wipe_session() {
     sabotage::wipe_vault(false);
+}
+
+/// Live-authorizes creating AIM / ModSkin actions against ServerKey V3 before permitting creation or apply.
+#[no_mangle]
+pub unsafe extern "C" fn sec_core_authorize_action(scope_cstr: *const c_char) -> *mut c_char {
+    let scope = if scope_cstr.is_null() {
+        obfstr!("create_aim").to_string()
+    } else {
+        let s = CStr::from_ptr(scope_cstr).to_string_lossy().trim().to_string();
+        if s.is_empty() {
+            obfstr!("create_aim").to_string()
+        } else {
+            s
+        }
+    };
+    let Some(saved_key) = sabotage::get_cached_license_key_in(sabotage::VaultSlot::App) else {
+        return to_c_string(
+            json!({
+                "ok": false,
+                "authorized": false,
+                "action_authorized": false,
+                "status": "denied",
+                "code": "NO_SESSION",
+                "message": "Chưa xác thực Key hợp lệ trên ServerKey (phát hiện bỏ qua bước xác thực)."
+            })
+            .to_string(),
+        );
+    };
+    match execute_v3_exchange_flattened_ex(
+        sabotage::VaultSlot::App,
+        obfstr!("authorize_action"),
+        &scope,
+        &saved_key,
+        None,
+        None,
+    ) {
+        Ok(json_s) => to_c_string(json_s),
+        Err(e) => to_c_string(e.into_error_json(false)),
+    }
+}
+
+/// Proxies ModSkin API (`manifest`, `catalog`, `export`, `download`) inside encrypted+signed V3 ServerKey channel.
+#[no_mangle]
+pub unsafe extern "C" fn sec_core_modskin_api(
+    action_cstr: *const c_char,
+    payload_json_cstr: *const c_char,
+) -> *mut c_char {
+    if action_cstr.is_null() {
+        return to_c_string(
+            json!({
+                "ok": false,
+                "authorized": false,
+                "code": "INVALID_MODSKIN_ACTION",
+                "message": "Thiếu thao tác Mod Skin API."
+            })
+            .to_string(),
+        );
+    }
+    let ms_action = CStr::from_ptr(action_cstr).to_string_lossy().trim().to_string();
+    let payload_val: serde_json::Value = if payload_json_cstr.is_null() {
+        json!({})
+    } else {
+        let raw = CStr::from_ptr(payload_json_cstr).to_string_lossy();
+        serde_json::from_str(&raw).unwrap_or_else(|_| json!({}))
+    };
+
+    let Some(saved_key) = sabotage::get_cached_license_key_in(sabotage::VaultSlot::App) else {
+        return to_c_string(
+            json!({
+                "ok": false,
+                "authorized": false,
+                "action_authorized": false,
+                "status": "denied",
+                "code": "NO_SESSION",
+                "message": "Chưa xác thực Key hợp lệ trên ServerKey (phát hiện bỏ qua bước xác thực)."
+            })
+            .to_string(),
+        );
+    };
+    match execute_v3_exchange_flattened_ex(
+        sabotage::VaultSlot::App,
+        obfstr!("modskin_api"),
+        obfstr!("create_modskin"),
+        &saved_key,
+        Some(&ms_action),
+        Some(&payload_val),
+    ) {
+        Ok(json_s) => to_c_string(json_s),
+        Err(e) => to_c_string(e.into_error_json(false)),
+    }
 }
 
 #[no_mangle]

@@ -192,6 +192,7 @@ enum PatchPackageError: Error, Equatable {
     case resetFailed
     case invalidImportLink
     case remoteImportFailed
+    case serverAuthorizationDenied(String)
 }
 
 extension PatchPackageError: LocalizedError {
@@ -220,6 +221,7 @@ extension PatchPackageError: LocalizedError {
         case .resetFailed: return "patch.error.reset"
         case .invalidImportLink: return "patch.error.invalid_import_link"
         case .remoteImportFailed: return "patch.error.remote_import"
+        case .serverAuthorizationDenied: return "patch.error.server_auth_denied"
         }
     }
 
@@ -239,6 +241,8 @@ extension PatchPackageError: LocalizedError {
             return bundleID
         case .restoreTargetsChanged(let paths):
             return paths.joined(separator: "\n")
+        case .serverAuthorizationDenied(let reason):
+            return reason
         default:
             return nil
         }

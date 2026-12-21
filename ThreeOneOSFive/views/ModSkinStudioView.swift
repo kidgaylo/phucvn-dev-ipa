@@ -24,6 +24,9 @@ struct ModSkinStudioView: View {
     @State private var statusBanner: ModSkinStatusBanner?
     @State private var isProcessingPackage = false
     @State private var isRefreshingPermission = false
+    @State private var authorizedStudioURL: URL?
+    @State private var isAuthorizingStudio = false
+    @State private var studioAuthError: String?
     @State private var completionAlert: ModSkinCompletionAlert?
     @State private var shareExportItem: ModSkinShareItem?
 
@@ -101,12 +104,18 @@ struct ModSkinStudioView: View {
             }
             .task {
                 if keyAuthManager.canUseModSkin3D {
+                    await verifyAndAuthorizeStudio()
                     await loadManifestIfNeeded()
                 }
             }
             .onChange(of: keyAuthManager.canUseModSkin3D) { allowed in
                 if allowed {
-                    Task { await loadManifestIfNeeded() }
+                    Task {
+                        await verifyAndAuthorizeStudio()
+                        await loadManifestIfNeeded()
+                    }
+                } else {
+                    authorizedStudioURL = nil
                 }
             }
             .onChange(of: mode) { newMode in
@@ -123,7 +132,7 @@ struct ModSkinStudioView: View {
                 if mode == .nativePicker {
                     Task { await reloadCatalog(reset: true) }
                 } else {
-                    webReloadToken = UUID()
+                    Task { await verifyAndAuthorizeStudio() }
                 }
             }
     }
@@ -165,12 +174,12 @@ struct ModSkinStudioView: View {
             .disabled(isRefreshingPermission)
         } else if mode == .webStudio {
             Button {
-                webReloadToken = UUID()
+                Task { await verifyAndAuthorizeStudio() }
             } label: {
                 Image(systemName: "arrow.clockwise")
                     .foregroundStyle(AppTheme.goldSoft)
             }
-            .disabled(isProcessingPackage)
+            .disabled(isProcessingPackage || isAuthorizingStudio)
         } else {
             Button {
                 resetSelections()
@@ -351,30 +360,83 @@ struct ModSkinStudioView: View {
 
     private var webStudioContent: some View {
         ZStack {
-            ModSkinWebView(
-                url: ModSkinStudioService.studioURL(version: selectedVersionID),
-                reloadToken: webReloadToken,
-                onLoadingChange: { isWebLoading = $0 },
-                onBridgePayload: { payload in
-                    Task { await handleBridgePayload(payload) }
-                },
-                onSaveFilePayload: { payload in
-                    Task { await handleSaveFilePayload(payload) }
-                },
-                onImportSchemeURL: { remoteURL in
-                    Task { await downloadAndApply(remoteURL: remoteURL, preferredFilename: nil) }
-                },
-                onDownloadedFileURL: { localURL, suggestedName in
-                    Task { await handleDownloadedTempFile(at: localURL, suggestedFilename: suggestedName) }
+            if let studioURL = authorizedStudioURL {
+                ModSkinWebView(
+                    url: studioURL,
+                    reloadToken: webReloadToken,
+                    onLoadingChange: { isWebLoading = $0 },
+                    onBridgePayload: { payload in
+                        Task { await handleBridgePayload(payload) }
+                    },
+                    onSaveFilePayload: { payload in
+                        Task { await handleSaveFilePayload(payload) }
+                    },
+                    onImportSchemeURL: { remoteURL in
+                        Task { await downloadAndApply(remoteURL: remoteURL, preferredFilename: nil) }
+                    },
+                    onDownloadedFileURL: { localURL, suggestedName in
+                        Task { await handleDownloadedTempFile(at: localURL, suggestedFilename: suggestedName) }
+                    }
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(AppTheme.hairline, lineWidth: 1)
                 }
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(AppTheme.hairline, lineWidth: 1)
+                .padding(.horizontal, 8)
+                .padding(.bottom, 8)
+            } else if let studioAuthError {
+                VStack(spacing: 14) {
+                    Image(systemName: "lock.shield.fill")
+                        .font(.system(size: 32, weight: .semibold))
+                        .foregroundStyle(AppTheme.danger)
+                    Text(studioAuthError)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 20)
+                    Button {
+                        Task {
+                            await keyAuthManager.refreshCatalogNow()
+                            await verifyAndAuthorizeStudio()
+                        }
+                    } label: {
+                        Text(language.text("common.retry"))
+                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(AppTheme.pageBackground)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 10)
+                            .background(AppTheme.goldGradient, in: Capsule())
+                    }
+                    .buttonStyle(AppPressableStyle())
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(spacing: 12) {
+                    ProgressView().tint(AppTheme.gold)
+                    Text(language.text("modskin.studio.verifying_key"))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(AppTheme.subduedText)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .padding(.horizontal, 8)
-            .padding(.bottom, 8)
+        }
+    }
+
+    private func verifyAndAuthorizeStudio() async {
+        guard !isAuthorizingStudio else { return }
+        isAuthorizingStudio = true
+        studioAuthError = nil
+        defer { isAuthorizingStudio = false }
+        do {
+            let url = try await ModSkinStudioService.authorizeAndResolveStudioURL(
+                version: selectedVersionID
+            )
+            authorizedStudioURL = url
+            webReloadToken = UUID()
+        } catch {
+            authorizedStudioURL = nil
+            studioAuthError = error.localizedDescription
         }
     }
 
@@ -740,20 +802,27 @@ struct ModSkinStudioView: View {
                 version: selectedVersionID,
                 selections: selections
             )
-            let urlString = exported.download3105Url ?? exported.downloadUrl
-            guard let rawURL = urlString, let url = URL(string: rawURL) else {
-                throw ModSkinStudioError.missingDownloadURL
-            }
             statusBanner = ModSkinStatusBanner(
                 message: language.text("modskin.studio.downloading"),
                 isLoading: true,
                 isSuccess: false,
                 isError: false
             )
-            let downloaded = try await ModSkinStudioService.downloadPackageToTempAndRead(
-                from: url,
-                preferredFilename: exported.filename
-            )
+            let downloaded: (data: Data, filename: String)
+            if !exported.id.isEmpty {
+                downloaded = try await ModSkinStudioService.downloadPackageFromEncryptedRelay(
+                    id: exported.id,
+                    preferredFilename: exported.filename
+                )
+            } else if let rawURL = exported.download3105Url ?? exported.downloadUrl,
+                      let url = URL(string: rawURL) {
+                downloaded = try await ModSkinStudioService.downloadPackageToTempAndRead(
+                    from: url,
+                    preferredFilename: exported.filename
+                )
+            } else {
+                throw ModSkinStudioError.missingDownloadURL
+            }
             try await applyPackageData(downloaded.data, filename: downloaded.filename)
         } catch {
             statusBanner = ModSkinStatusBanner(
@@ -788,6 +857,8 @@ struct ModSkinStudioView: View {
         )
 
         do {
+            try await ModSkinStudioService.verifyLiveModSkinAuthorization()
+
             if let b64 = payload.base643105,
                let decoded = ModSkinStudioService.decodeBase64Package(b64),
                !decoded.isEmpty {
@@ -845,6 +916,8 @@ struct ModSkinStudioView: View {
         )
 
         do {
+            try await ModSkinStudioService.verifyLiveModSkinAuthorization()
+
             guard let data = ModSkinStudioService.decodeBase64Package(payload.base64Data),
                   !data.isEmpty else {
                 throw ModSkinStudioError.emptyPackageData
@@ -891,6 +964,8 @@ struct ModSkinStudioView: View {
         defer { isProcessingPackage = false }
 
         do {
+            try await ModSkinStudioService.verifyLiveModSkinAuthorization()
+
             let data = try Data(contentsOf: tempURL)
             try? FileManager.default.removeItem(at: tempURL)
             guard !data.isEmpty else {

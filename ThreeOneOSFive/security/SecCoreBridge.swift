@@ -51,6 +51,11 @@ struct SecAuthResponse {
     let rawEnvelope: String
     let license: SecLicenseInfo?
     let presetStatuses: [String: SecPresetStatus]
+    let actionAuthorized: Bool
+    let actionScope: String
+    let actionPermit: String
+    let modSkinStudioURL: String
+    let modSkinResponse: [String: Any]?
 
     static func failure(status: String, code: String, message: String) -> SecAuthResponse {
         SecAuthResponse(
@@ -71,7 +76,12 @@ struct SecAuthResponse {
             reqNonce: "",
             rawEnvelope: "",
             license: nil,
-            presetStatuses: [:]
+            presetStatuses: [:],
+            actionAuthorized: false,
+            actionScope: "",
+            actionPermit: "",
+            modSkinStudioURL: "",
+            modSkinResponse: nil
         )
     }
 }
@@ -81,6 +91,7 @@ final class SecCoreBridge {
 
     private typealias FnNoArgRetStr = @convention(c) () -> UnsafeMutablePointer<CChar>?
     private typealias FnStrArgRetStr = @convention(c) (UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
+    private typealias FnTwoStrArgRetStr = @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
     private typealias FnVerifyTicket = @convention(c) (UnsafePointer<CChar>?) -> Int32
     private typealias FnDecryptV4 = @convention(c) (
         UnsafePointer<UInt8>?,
@@ -120,6 +131,8 @@ final class SecCoreBridge {
     private var fnMenuDecryptV4: FnDecryptV4?
     private var fnMenuWipeSession: FnVoid?
     private var fnDownloadPreset: FnDownloadPreset?
+    private var fnAuthorizeAction: FnStrArgRetStr?
+    private var fnModSkinApi: FnTwoStrArgRetStr?
 
     private init() {
         loadLibraryIfNeeded()
@@ -170,6 +183,8 @@ final class SecCoreBridge {
         fnMenuDecryptV4 = resolve(handle, GeneratedSecurityConfig.symMenuDecryptV4, as: FnDecryptV4.self)
         fnMenuWipeSession = resolve(handle, GeneratedSecurityConfig.symMenuWipeSession, as: FnVoid.self)
         fnDownloadPreset = resolve(handle, GeneratedSecurityConfig.symDownloadPreset, as: FnDownloadPreset.self)
+        fnAuthorizeAction = resolve(handle, GeneratedSecurityConfig.symAuthorizeAction, as: FnStrArgRetStr.self)
+        fnModSkinApi = resolve(handle, GeneratedSecurityConfig.symModSkinApi, as: FnTwoStrArgRetStr.self)
     }
 
     private func resolve<T>(_ handle: UnsafeMutableRawPointer, _ symbol: String, as type: T.Type) -> T? {
@@ -239,6 +254,79 @@ final class SecCoreBridge {
             return .failure(status: "network_error", code: "EMPTY_RESPONSE", message: "Empty security core response.")
         }
         return parseResponse(jsonText)
+    }
+
+    func authorizeAction(scope: String) -> SecAuthResponse {
+        loadLibraryIfNeeded()
+        guard verifyMainTextIntegrityCrossCheck() else {
+            return .failure(
+                status: "tampered",
+                code: "TAMPER_DETECTED",
+                message: "Runtime integrity verification failed."
+            )
+        }
+        guard let fn = fnAuthorizeAction else {
+            return .failure(
+                status: "tampered",
+                code: "TAMPER_DETECTED",
+                message: "Security core authorization unavailable."
+            )
+        }
+        let rawPtr = scope.withCString { sPtr in fn(sPtr) }
+        guard let jsonText = consumeCString(rawPtr) else {
+            return .failure(status: "network_error", code: "EMPTY_RESPONSE", message: "Empty server authorization response.")
+        }
+        let resp = parseResponse(jsonText)
+        guard verifyEnvelopeEd25519(response: resp) else {
+            return .failure(
+                status: "tampered",
+                code: "SIGNATURE_INVALID",
+                message: "Server authorization signature invalid."
+            )
+        }
+        return resp
+    }
+
+    func modSkinEncryptedAPI(action: String, payload: [String: Any]) -> SecAuthResponse {
+        loadLibraryIfNeeded()
+        guard verifyMainTextIntegrityCrossCheck() else {
+            return .failure(
+                status: "tampered",
+                code: "TAMPER_DETECTED",
+                message: "Runtime integrity verification failed."
+            )
+        }
+        guard let fn = fnModSkinApi else {
+            return .failure(
+                status: "tampered",
+                code: "TAMPER_DETECTED",
+                message: "Encrypted ModSkin core unavailable."
+            )
+        }
+        let jsonPayload: String
+        if let encoded = try? JSONSerialization.data(withJSONObject: payload),
+           let s = String(data: encoded, encoding: .utf8) {
+            jsonPayload = s
+        } else {
+            jsonPayload = "{}"
+        }
+        let rawPtr = action.withCString { actPtr in
+            jsonPayload.withCString { payPtr in
+                fn(actPtr, payPtr)
+            }
+        }
+        guard let jsonText = consumeCString(rawPtr) else {
+            return .failure(status: "network_error", code: "EMPTY_RESPONSE", message: "Empty encrypted ModSkin API response.")
+        }
+        let resp = parseResponse(jsonText)
+        guard verifyEnvelopeEd25519(response: resp) else {
+            return .failure(
+                status: "tampered",
+                code: "SIGNATURE_INVALID",
+                message: "Server ModSkin API signature invalid."
+            )
+        }
+        return resp
     }
 
     func activate(licenseKey: String) -> SecAuthResponse {
@@ -454,7 +542,11 @@ final class SecCoreBridge {
               (expectedVersion.isEmpty || ver == expectedVersion) else {
             return false
         }
-        guard op == "preflight" || op == "activate" || op == "heartbeat" else {
+        guard op == "preflight"
+            || op == "activate"
+            || op == "heartbeat"
+            || op == "authorize_action"
+            || op == "modskin_api" else {
             return false
         }
         if !response.reqNonce.isEmpty && reqNonce.lowercased() != response.reqNonce.lowercased() {
@@ -603,7 +695,12 @@ final class SecCoreBridge {
             reqNonce: (root["req_nonce"] as? String) ?? "",
             rawEnvelope: (root["raw_envelope"] as? String) ?? "",
             license: license,
-            presetStatuses: presets
+            presetStatuses: presets,
+            actionAuthorized: (root["action_authorized"] as? Bool) ?? ((root["authorized"] as? Bool) ?? false),
+            actionScope: (root["action_scope"] as? String) ?? "",
+            actionPermit: (root["action_permit"] as? String) ?? "",
+            modSkinStudioURL: (root["modskin_studio_url"] as? String) ?? "",
+            modSkinResponse: root["modskin_response"] as? [String: Any]
         )
     }
 }
