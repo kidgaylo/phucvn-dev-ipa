@@ -1,7 +1,7 @@
 <?php
 /**
  * PHUCVN IPA DEV - Seller Key Approval Portal
- * Trang web riêng cho Seller: CHỈ có tác dụng duyệt Key chờ duyệt.
+ * Trang web riêng cho Seller: CHỈ nhập đúng mã Key để duyệt (không hiển thị danh sách Key hệ thống).
  */
 require_once __DIR__ . '/config.php';
 
@@ -16,10 +16,48 @@ if (PHP_SAPI !== 'cli' && !headers_sent()) {
 $settings = getSettings();
 $msg = $_SESSION['seller_flash_msg'] ?? '';
 $error = $_SESSION['seller_flash_error'] ?? '';
-unset($_SESSION['seller_flash_msg'], $_SESSION['seller_flash_error']);
+$lastApprovedInfo = $_SESSION['seller_last_approved'] ?? null;
+unset($_SESSION['seller_flash_msg'], $_SESSION['seller_flash_error'], $_SESSION['seller_last_approved']);
 
 function sellerCsrfField(): string {
     return '<input type="hidden" name="csrf_token" value="' . htmlspecialchars(getCsrfToken(), ENT_QUOTES, 'UTF-8') . '">';
+}
+
+function recordAndCheckSellerMissRate(string $actor): bool {
+    $bucket = 'seller_miss:' . strtolower($actor);
+    $now = time();
+    return withLockedJson(RATE_LIMITS_FILE, [], function (&$limits, &$dirty) use ($bucket, $now) {
+        if (!is_array($limits)) {
+            $limits = [];
+        }
+        $rec = is_array($limits[$bucket] ?? null) ? $limits[$bucket] : ['window_start' => $now, 'count' => 0, 'blocked_until' => 0];
+        if (intval($rec['blocked_until'] ?? 0) > $now) {
+            return false;
+        }
+        if ($now - intval($rec['window_start'] ?? 0) > 300) {
+            $rec = ['window_start' => $now, 'count' => 0, 'blocked_until' => 0];
+        }
+        $rec['count'] = intval($rec['count'] ?? 0) + 1;
+        if ($rec['count'] > 20) {
+            $rec['blocked_until'] = $now + 600;
+            $limits[$bucket] = $rec;
+            $dirty = true;
+            return false;
+        }
+        $limits[$bucket] = $rec;
+        $dirty = true;
+        return true;
+    });
+}
+
+function isSellerMissBlocked(string $actor): bool {
+    $bucket = 'seller_miss:' . strtolower($actor);
+    $limits = readJsonFile(RATE_LIMITS_FILE, []);
+    $rec = is_array($limits[$bucket] ?? null) ? $limits[$bucket] : null;
+    if (!$rec) {
+        return false;
+    }
+    return intval($rec['blocked_until'] ?? 0) > time();
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'seller_login') {
@@ -96,7 +134,7 @@ if ($isLoggedIn) {
     }
 }
 
-// CHỈ CHO PHÉP DUYỆT KEY (không có bất kỳ action nào khác: không tạo, không xóa, không khóa, không chỉnh giờ)
+// CHỈ CHO PHÉP NHẬP KEY ĐỂ DUYỆT (không hiển thị danh sách key hệ thống, không tạo/xóa/khóa)
 if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     if (!verifyCsrfToken($_POST['csrf_token'] ?? '')) {
         $_SESSION['seller_flash_error'] = 'Lỗi xác thực CSRF Token! Vui lòng thử lại.';
@@ -109,8 +147,13 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
 
     if ($act === 'approve_key_download') {
         $keyCode = strtoupper(trim((string)($_POST['key'] ?? '')));
-        if ($keyCode === '') {
-            $_SESSION['seller_flash_error'] = 'Thiếu mã Key cần duyệt!';
+        if ($keyCode === '' || strlen($keyCode) > 128) {
+            $_SESSION['seller_flash_error'] = 'Vui lòng nhập mã Key hợp lệ để duyệt!';
+            header('Location: seller.php');
+            exit;
+        }
+        if (isSellerMissBlocked($actor)) {
+            $_SESSION['seller_flash_error'] = 'Bạn đã nhập sai quá nhiều lần. Vui lòng thử lại sau 10 phút.';
             header('Location: seller.php');
             exit;
         }
@@ -122,27 +165,53 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                 }
                 $status = strtolower((string)($k['status'] ?? 'active'));
                 if (in_array($status, ['banned', 'disabled', 'revoked'], true)) {
-                    return ['ok' => false, 'msg' => "Key {$keyCode} đang bị Admin khóa/thu hồi nên không thể duyệt!"];
+                    return ['ok' => false, 'found' => true, 'msg' => "Key {$keyCode} đang bị Admin khóa/thu hồi nên không thể duyệt!"];
                 }
+                $durText = formatDurationLabel($k['duration'] ?? '30d');
                 if (isKeyDownloadApproved($k)) {
-                    return ['ok' => true, 'already' => true, 'msg' => "Key {$keyCode} đã được duyệt trước đó."];
+                    return [
+                        'ok' => true,
+                        'found' => true,
+                        'already' => true,
+                        'duration' => $durText,
+                        'approved_at' => (string)($k['download_approved_at'] ?? ''),
+                        'msg' => "Key {$keyCode} ({$durText}) đã được duyệt trước đó.",
+                    ];
                 }
+                $nowStr = date('Y-m-d H:i:s');
                 $k['download_approved'] = true;
-                $k['download_approved_at'] = date('Y-m-d H:i:s');
+                $k['download_approved_at'] = $nowStr;
                 $k['download_approved_by'] = 'seller:' . $actor;
                 unset($k['pending_attempt']);
                 $dirty = true;
-                return ['ok' => true, 'already' => false, 'msg' => "Đã duyệt thành công Key {$keyCode}!"];
+                return [
+                    'ok' => true,
+                    'found' => true,
+                    'already' => false,
+                    'duration' => $durText,
+                    'approved_at' => $nowStr,
+                    'msg' => "Đã duyệt thành công Key {$keyCode} ({$durText})!",
+                ];
             }
             unset($k);
-            return ['ok' => false, 'msg' => "Không tìm thấy mã Key: {$keyCode}"];
+            return ['ok' => false, 'found' => false, 'msg' => "Không tìm thấy mã Key: {$keyCode}"];
         });
+
+        if (empty($res['found'])) {
+            recordAndCheckSellerMissRate($actor);
+        }
 
         if (!empty($res['ok'])) {
             if (empty($res['already'])) {
                 addLog('SELLER_APPROVE_KEY', 'seller:' . $actor, "Seller {$actor} đã duyệt Key {$keyCode}");
             }
             $_SESSION['seller_flash_msg'] = (string)$res['msg'];
+            $_SESSION['seller_last_approved'] = [
+                'key' => $keyCode,
+                'duration' => (string)($res['duration'] ?? ''),
+                'approved_at' => (string)($res['approved_at'] ?? date('Y-m-d H:i:s')),
+                'already' => !empty($res['already']),
+            ];
         } else {
             $_SESSION['seller_flash_error'] = (string)$res['msg'];
         }
@@ -150,30 +219,26 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         exit;
     }
 
-    $_SESSION['seller_flash_error'] = 'Trang Seller chỉ hỗ trợ duy nhất thao tác Duyệt Key.';
+    $_SESSION['seller_flash_error'] = 'Trang Seller chỉ hỗ trợ duy nhất thao tác nhập và duyệt Key.';
     header('Location: seller.php');
     exit;
 }
 
-$allKeys = [];
-$pendingCount = 0;
-$enteredPendingCount = 0;
-$approvedCount = 0;
-$nowTs = time();
-
+// Chỉ thống kê/hiển thị các Key do CHÍNH seller này đã tự nhập và duyệt (tuyệt đối không lộ key chưa duyệt của hệ thống)
+$myApprovedKeys = [];
 if ($isLoggedIn) {
-    $allKeys = getKeys();
-    foreach ($allKeys as $k) {
-        $isApproved = isKeyDownloadApproved($k);
-        $devCount = isset($k['devices']) && is_array($k['devices']) ? count($k['devices']) : 0;
-        $hasPendingAttempt = !$isApproved && is_array($k['pending_attempt'] ?? null) && !empty($k['pending_attempt']['hwid']);
-        if (!$isApproved) {
-            $pendingCount++;
-            if ($hasPendingAttempt || $devCount > 0) {
-                $enteredPendingCount++;
-            }
-        } else {
-            $approvedCount++;
+    $actorTag = 'seller:' . strtolower(trim((string)($_SESSION['seller_current_user'] ?? '')));
+    foreach (array_reverse(getKeys()) as $k) {
+        if (!isKeyDownloadApproved($k)) {
+            continue;
+        }
+        $approvedBy = strtolower(trim((string)($k['download_approved_by'] ?? '')));
+        if ($approvedBy === $actorTag) {
+            $myApprovedKeys[] = [
+                'key' => (string)($k['key'] ?? ''),
+                'duration' => formatDurationLabel($k['duration'] ?? '30d'),
+                'approved_at' => (string)($k['download_approved_at'] ?? ''),
+            ];
         }
     }
 }
@@ -203,7 +268,7 @@ if ($isLoggedIn) {
         body {
             margin: 0;
             font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-            background: radial-gradient(circle at top right, rgba(168, 85, 247, 0.12), transparent 36%), var(--bg-body);
+            background: radial-gradient(circle at top right, rgba(168, 85, 247, 0.14), transparent 36%), var(--bg-body);
             color: var(--text-main);
             min-height: 100vh;
         }
@@ -214,15 +279,15 @@ if ($isLoggedIn) {
             justify-content: center;
             padding: 20px;
         }
-        .login-box {
+        .login-box, .approve-card {
             width: 100%;
-            max-width: 400px;
             background: var(--bg-surface);
             border: 1px solid rgba(168, 85, 247, 0.35);
             border-radius: 18px;
-            padding: 28px 24px;
+            padding: 26px 22px;
             box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
         }
+        .login-box { max-width: 400px; }
         .topbar {
             background: rgba(17, 21, 36, 0.92);
             backdrop-filter: blur(12px);
@@ -244,61 +309,30 @@ if ($isLoggedIn) {
             font-size: 16px;
         }
         .container {
-            max-width: 1120px;
+            max-width: 640px;
             margin: 0 auto;
-            padding: 20px 16px 40px;
-        }
-        .stats {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-            gap: 12px;
-            margin-bottom: 18px;
-        }
-        .stat {
-            background: var(--bg-surface);
-            border: 1px solid var(--border);
-            border-radius: 14px;
-            padding: 14px 16px;
-            cursor: pointer;
-            transition: border-color .18s, transform .15s;
-        }
-        .stat:hover { border-color: rgba(168, 85, 247, 0.45); transform: translateY(-1px); }
-        .stat-label { font-size: 12px; color: var(--text-muted); font-weight: 600; }
-        .stat-val { font-size: 24px; font-weight: 800; margin-top: 4px; }
-        .card {
-            background: var(--bg-surface);
-            border: 1px solid var(--border);
-            border-radius: 16px;
-            padding: 16px;
-        }
-        .controls {
-            display: flex;
-            gap: 10px;
-            flex-wrap: wrap;
-            margin-bottom: 14px;
-            align-items: center;
-            justify-content: space-between;
+            padding: 26px 16px 44px;
         }
         .form-label { display: block; font-size: 12.5px; font-weight: 600; color: var(--text-muted); margin-bottom: 6px; }
-        .form-input, .form-select {
+        .form-input {
             width: 100%;
             background: var(--bg-input);
-            border: 1px solid rgba(255, 255, 255, 0.12);
-            border-radius: 10px;
-            padding: 10px 12px;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            border-radius: 12px;
+            padding: 12px 14px;
             color: #fff;
-            font-size: 13.5px;
+            font-size: 14px;
             outline: none;
         }
-        .form-input:focus, .form-select:focus { border-color: var(--primary); }
+        .form-input:focus { border-color: var(--primary); }
         .btn {
             display: inline-flex;
             align-items: center;
-            gap: 6px;
+            gap: 7px;
             border: none;
-            border-radius: 10px;
-            padding: 9px 14px;
-            font-size: 13px;
+            border-radius: 12px;
+            padding: 11px 16px;
+            font-size: 13.5px;
             font-weight: 700;
             cursor: pointer;
             text-decoration: none;
@@ -306,7 +340,7 @@ if ($isLoggedIn) {
         }
         .btn:hover { opacity: .92; }
         .btn-primary { background: linear-gradient(135deg, #9333ea, #06b6d4); color: #fff; }
-        .btn-approve { background: linear-gradient(135deg, #10b981, #059669); color: #fff; box-shadow: 0 4px 14px rgba(16, 185, 129, 0.3); }
+        .btn-approve { background: linear-gradient(135deg, #10b981, #059669); color: #fff; box-shadow: 0 6px 20px rgba(16, 185, 129, 0.35); }
         .btn-ghost { background: rgba(255, 255, 255, 0.08); color: var(--text-main); }
         .alert {
             padding: 12px 14px;
@@ -317,28 +351,12 @@ if ($isLoggedIn) {
         }
         .alert-success { background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.45); color: #6ee7b7; }
         .alert-error { background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.45); color: #fca5a5; }
-        .table-wrap { overflow-x: auto; }
-        table { width: 100%; border-collapse: collapse; min-width: 720px; }
-        th {
-            text-align: left;
-            font-size: 11px;
-            letter-spacing: 0.6px;
-            color: var(--text-muted);
-            padding: 10px 12px;
-            border-bottom: 1px solid var(--border);
-        }
-        td {
-            padding: 12px;
-            border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-            vertical-align: middle;
-            font-size: 13px;
-        }
         .code-box {
             font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-            font-size: 12px;
+            font-size: 13px;
             background: var(--bg-input);
-            padding: 5px 9px;
-            border-radius: 7px;
+            padding: 5px 10px;
+            border-radius: 8px;
             border: 1px solid rgba(34, 211, 238, 0.25);
             color: var(--cyan);
             user-select: all;
@@ -352,6 +370,23 @@ if ($isLoggedIn) {
             font-size: 11px;
             font-weight: 700;
         }
+        .history-card {
+            margin-top: 20px;
+            background: var(--bg-surface);
+            border: 1px solid var(--border);
+            border-radius: 16px;
+            padding: 18px;
+        }
+        .history-item {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 10px 0;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+            flex-wrap: wrap;
+        }
+        .history-item:last-child { border-bottom: none; padding-bottom: 0; }
     </style>
 </head>
 <body>
@@ -363,7 +398,7 @@ if ($isLoggedIn) {
                     <i class="fa-solid fa-user-check"></i>
                 </div>
                 <h2 style="margin: 0; font-size: 20px;">Cổng Seller Duyệt Key</h2>
-                <p style="margin: 6px 0 0; font-size: 12px; color: var(--text-muted);">Chỉ dành cho Seller xác nhận duyệt Key khách hàng</p>
+                <p style="margin: 6px 0 0; font-size: 12px; color: var(--text-muted);">Nhập mã Key của khách để xác nhận kích hoạt</p>
             </div>
 
             <?php if ($error !== ''): ?>
@@ -382,7 +417,7 @@ if ($isLoggedIn) {
                     <label class="form-label">Mật khẩu</label>
                     <input type="password" name="password" class="form-input" required autocomplete="current-password" placeholder="Nhập mật khẩu">
                 </div>
-                <button type="submit" class="btn btn-primary" style="width: 100%; justify-content: center; padding: 11px;">
+                <button type="submit" class="btn btn-primary" style="width: 100%; justify-content: center; padding: 12px;">
                     <i class="fa-solid fa-right-to-bracket"></i> Đăng Nhập Seller
                 </button>
             </form>
@@ -408,7 +443,7 @@ if ($isLoggedIn) {
         <div class="brand">
             <i class="fa-solid fa-circle-check" style="color: #34d399; font-size: 20px;"></i>
             <span><?= htmlspecialchars($settings['app_name'] ?? 'PHUCVN') ?></span>
-            <span class="badge" style="background: rgba(168,85,247,0.2); color: #d8b4fe; border: 1px solid rgba(168,85,247,0.4);">SELLER · CHỈ DUYỆT KEY</span>
+            <span class="badge" style="background: rgba(168,85,247,0.2); color: #d8b4fe; border: 1px solid rgba(168,85,247,0.4);">SELLER · DUYỆT KEY</span>
         </div>
         <div style="display: flex; align-items: center; gap: 10px;">
             <span style="font-size: 13px; color: var(--text-muted);">
@@ -423,198 +458,96 @@ if ($isLoggedIn) {
 
     <main class="container">
         <?php if ($msg !== ''): ?>
-            <div class="alert alert-success"><i class="fa-solid fa-check"></i> <?= htmlspecialchars($msg) ?></div>
+            <div class="alert alert-success"><i class="fa-solid fa-circle-check"></i> <?= htmlspecialchars($msg) ?></div>
         <?php endif; ?>
         <?php if ($error !== ''): ?>
             <div class="alert alert-error"><i class="fa-solid fa-triangle-exclamation"></i> <?= htmlspecialchars($error) ?></div>
         <?php endif; ?>
 
-        <section class="stats">
-            <div class="stat" onclick="quickSellerFilter('entered_pending')">
-                <div class="stat-label">🔔 Khách vừa nhập · Chờ duyệt</div>
-                <div class="stat-val" style="color: #fb923c;"><?= (int)$enteredPendingCount ?></div>
-            </div>
-            <div class="stat" onclick="quickSellerFilter('pending')">
-                <div class="stat-label">⏳ Tổng Key chưa duyệt</div>
-                <div class="stat-val" style="color: #fbbf24;"><?= (int)$pendingCount ?></div>
-            </div>
-            <div class="stat" onclick="quickSellerFilter('approved')">
-                <div class="stat-label">✅ Key đã duyệt</div>
-                <div class="stat-val" style="color: #34d399;"><?= (int)$approvedCount ?></div>
-            </div>
-        </section>
-
-        <section class="card">
-            <div class="controls">
-                <div style="flex: 1; min-width: 240px; max-width: 440px;">
-                    <input type="text" id="sellerSearch" class="form-input" placeholder="Tìm theo mã Key, HWID hoặc tên máy khách..." oninput="filterSellerKeys()">
+        <section class="approve-card">
+            <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 16px;">
+                <div style="width: 44px; height: 44px; border-radius: 12px; background: rgba(16, 185, 129, 0.16); border: 1px solid rgba(16, 185, 129, 0.4); display: grid; place-items: center; color: #34d399; font-size: 18px; flex-shrink: 0;">
+                    <i class="fa-solid fa-key"></i>
                 </div>
-                <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-                    <select id="sellerStatusFilter" class="form-select" style="width: auto;" onchange="filterSellerKeys()">
-                        <option value="pending_all">⏳ Tất cả Key chờ duyệt</option>
-                        <option value="entered_pending">🔔 Khách đã nhập · Chờ duyệt</option>
-                        <option value="approved">✅ Đã duyệt</option>
-                        <option value="all">⚡ Toàn bộ Key</option>
-                    </select>
-                    <button type="button" class="btn btn-ghost" onclick="location.reload()">
-                        <i class="fa-solid fa-rotate"></i> Tải lại
-                    </button>
+                <div>
+                    <h2 style="margin: 0; font-size: 18px;">Nhập Mã Key Cần Duyệt</h2>
+                    <p style="margin: 3px 0 0; font-size: 12.5px; color: var(--text-muted);">Dán chính xác mã Key của khách vào ô bên dưới rồi bấm <strong>Duyệt Key</strong>.</p>
                 </div>
             </div>
 
-            <div class="table-wrap">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>MÃ KEY</th>
-                            <th>LOẠI THỜI HẠN</th>
-                            <th>MÁY KHÁCH / TRẠNG THÁI</th>
-                            <th>NGÀY TẠO</th>
-                            <th style="text-align: right;">DUYỆT KEY</th>
-                        </tr>
-                    </thead>
-                    <tbody id="sellerKeysBody">
-                        <?php if (empty($allKeys)): ?>
-                            <tr><td colspan="5" style="text-align: center; color: var(--text-muted); padding: 30px;">Chưa có Key nào trong hệ thống.</td></tr>
-                        <?php else: foreach (array_reverse($allKeys) as $k):
-                            $isApproved = isKeyDownloadApproved($k);
-                            $pendingAttempt = is_array($k['pending_attempt'] ?? null) ? $k['pending_attempt'] : null;
-                            $devCount = isset($k['devices']) && is_array($k['devices']) ? count($k['devices']) : 0;
-                            $hasPending = !$isApproved && $pendingAttempt && !empty($pendingAttempt['hwid']);
-                            $isEnteredPending = !$isApproved && ($hasPending || $devCount > 0);
-                            $expInfo = formatKeyExpiryInfo($k, $nowTs);
-                            $keyStatus = strtolower((string)($k['status'] ?? 'active'));
-                            $isRevoked = in_array($keyStatus, ['banned', 'disabled', 'revoked'], true);
-                            $searchParts = [(string)($k['key'] ?? '')];
-                            if ($pendingAttempt) {
-                                $searchParts[] = (string)($pendingAttempt['hwid'] ?? '');
-                                $searchParts[] = (string)($pendingAttempt['model'] ?? '');
-                            }
-                            if (!empty($k['devices']) && is_array($k['devices'])) {
-                                foreach ($k['devices'] as $d) {
-                                    $searchParts[] = (string)($d['hwid'] ?? '');
-                                    $searchParts[] = (string)($d['model'] ?? '');
-                                }
-                            }
-                        ?>
-                            <tr class="seller-row"
-                                data-approved="<?= $isApproved ? '1' : '0' ?>"
-                                data-entered="<?= $isEnteredPending ? '1' : '0' ?>"
-                                data-search="<?= strtolower(htmlspecialchars(implode(' ', $searchParts))) ?>">
-                                <td>
-                                    <div style="display: inline-flex; align-items: center; gap: 6px;">
-                                        <span class="code-box"><?= htmlspecialchars((string)$k['key']) ?></span>
-                                        <button type="button" class="btn btn-ghost" style="padding: 4px 7px; font-size: 11px;" onclick="navigator.clipboard.writeText('<?= addslashes((string)$k['key']) ?>')">
-                                            <i class="fa-regular fa-copy"></i>
-                                        </button>
-                                    </div>
-                                </td>
-                                <td>
-                                    <strong style="color: var(--cyan);"><?= htmlspecialchars(formatDurationLabel($k['duration'] ?? '30d')) ?></strong>
-                                    <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;"><?= htmlspecialchars($expInfo['label']) ?></div>
-                                </td>
-                                <td>
-                                    <?php if ($isApproved): ?>
-                                        <span class="badge" style="background: rgba(16,185,129,0.16); color: #34d399; border: 1px solid rgba(16,185,129,0.35);">
-                                            <i class="fa-solid fa-check"></i> Đã duyệt
-                                        </span>
-                                        <?php if (!empty($k['download_approved_by'])): ?>
-                                            <div style="font-size: 11px; color: var(--text-muted); margin-top: 4px;">
-                                                Bởi: <?= htmlspecialchars((string)$k['download_approved_by']) ?>
-                                                <?php if (!empty($k['download_approved_at'])): ?> · <?= htmlspecialchars((string)$k['download_approved_at']) ?><?php endif; ?>
-                                            </div>
-                                        <?php endif; ?>
-                                    <?php elseif ($hasPending): ?>
-                                        <span class="badge" style="background: rgba(249,115,22,0.2); color: #fb923c; border: 1px solid rgba(249,115,22,0.45);">
-                                            <i class="fa-solid fa-bell"></i> Khách đã nhập · Chờ duyệt
-                                        </span>
-                                        <div style="font-size: 11.5px; color: #fde68a; margin-top: 4px;">
-                                            <?= htmlspecialchars(formatDeviceModel((string)($pendingAttempt['model'] ?? ''))) ?>
-                                            <?php if (!empty($pendingAttempt['ios'])): ?> · iOS <?= htmlspecialchars((string)$pendingAttempt['ios']) ?><?php endif; ?>
-                                        </div>
-                                        <div style="font-family: monospace; font-size: 10.5px; color: var(--text-muted);">
-                                            <?= htmlspecialchars(substr((string)$pendingAttempt['hwid'], 0, 22)) ?>...
-                                        </div>
-                                    <?php else: ?>
-                                        <span class="badge" style="background: rgba(245,158,11,0.16); color: #fbbf24; border: 1px solid rgba(245,158,11,0.38);">
-                                            <i class="fa-solid fa-hourglass-half"></i> Chờ duyệt
-                                        </span>
-                                    <?php endif; ?>
-                                </td>
-                                <td style="font-size: 12px; color: var(--text-muted); white-space: nowrap;">
-                                    <?= htmlspecialchars((string)($k['created_at'] ?? 'N/A')) ?>
-                                </td>
-                                <td style="text-align: right; white-space: nowrap;">
-                                    <?php if ($isRevoked): ?>
-                                        <span class="badge" style="background: rgba(239,68,68,0.16); color: #f87171;">Đã bị Admin khóa</span>
-                                    <?php elseif ($isApproved): ?>
-                                        <span style="color: #34d399; font-size: 12.5px; font-weight: 700;">
-                                            <i class="fa-solid fa-circle-check"></i> Đã kích hoạt
-                                        </span>
-                                    <?php else: ?>
-                                        <form method="POST" style="margin: 0; display: inline;">
-                                            <?= sellerCsrfField() ?>
-                                            <input type="hidden" name="action" value="approve_key_download">
-                                            <input type="hidden" name="key" value="<?= htmlspecialchars((string)$k['key']) ?>">
-                                            <button type="submit" class="btn btn-approve">
-                                                <i class="fa-solid fa-circle-check"></i> Duyệt Key
-                                            </button>
-                                        </form>
-                                    <?php endif; ?>
-                                </td>
-                            </tr>
-                        <?php endforeach; endif; ?>
-                        <tr id="sellerNoMatch" style="display: none;">
-                            <td colspan="5" style="text-align: center; color: var(--text-muted); padding: 28px;">
-                                Không có Key nào phù hợp bộ lọc.
-                            </td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
+            <form method="POST">
+                <?= sellerCsrfField() ?>
+                <input type="hidden" name="action" value="approve_key_download">
+                <div style="margin-bottom: 14px;">
+                    <label class="form-label" for="sellerKeyInput">Mã Key bản quyền</label>
+                    <div style="display: flex; gap: 8px;">
+                        <input
+                            type="text"
+                            id="sellerKeyInput"
+                            name="key"
+                            class="form-input"
+                            style="font-family: ui-monospace, SFMono-Regular, Menlo, monospace; text-transform: uppercase; letter-spacing: 0.6px; color: #22d3ee; font-weight: 700;"
+                            placeholder="VD: PHUCVN-30D-XXXX-XXXX"
+                            required
+                            autofocus
+                            autocomplete="off"
+                        >
+                        <button type="button" class="btn btn-ghost" onclick="pasteSellerKey()" title="Dán từ bộ nhớ tạm" style="white-space: nowrap;">
+                            <i class="fa-regular fa-clipboard"></i> Dán
+                        </button>
+                    </div>
+                </div>
+                <button type="submit" class="btn btn-approve" style="width: 100%; justify-content: center; padding: 13px; font-size: 14.5px;">
+                    <i class="fa-solid fa-circle-check"></i> Duyệt Key Ngay
+                </button>
+            </form>
+
+            <?php if (is_array($lastApprovedInfo) && !empty($lastApprovedInfo['key'])): ?>
+                <div style="margin-top: 18px; padding: 14px; border-radius: 12px; background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.3);">
+                    <div style="font-size: 12px; color: #34d399; font-weight: 700; margin-bottom: 6px;">
+                        <i class="fa-solid fa-check-double"></i> <?= !empty($lastApprovedInfo['already']) ? 'Thông tin Key đã duyệt trước đó:' : 'Key vừa được duyệt:' ?>
+                    </div>
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+                        <span class="code-box"><?= htmlspecialchars((string)$lastApprovedInfo['key']) ?></span>
+                        <span style="font-size: 12.5px; color: var(--text-main);">
+                            Loại: <strong style="color: var(--cyan);"><?= htmlspecialchars((string)$lastApprovedInfo['duration']) ?></strong>
+                            <?php if (!empty($lastApprovedInfo['approved_at'])): ?> · <?= htmlspecialchars((string)$lastApprovedInfo['approved_at']) ?><?php endif; ?>
+                        </span>
+                    </div>
+                </div>
+            <?php endif; ?>
         </section>
+
+        <?php if (!empty($myApprovedKeys)): ?>
+            <section class="history-card">
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;">
+                    <strong style="font-size: 14px;"><i class="fa-solid fa-clock-rotate-left" style="color: #c084fc;"></i> Các Key bạn đã duyệt (<?= count($myApprovedKeys) ?>)</strong>
+                </div>
+                <?php foreach (array_slice($myApprovedKeys, 0, 20) as $row): ?>
+                    <div class="history-item">
+                        <span class="code-box"><?= htmlspecialchars($row['key']) ?></span>
+                        <div style="font-size: 12px; color: var(--text-muted);">
+                            <strong style="color: var(--cyan);"><?= htmlspecialchars($row['duration']) ?></strong>
+                            <?php if ($row['approved_at'] !== ''): ?> · <?= htmlspecialchars($row['approved_at']) ?><?php endif; ?>
+                        </div>
+                    </div>
+                <?php endforeach; ?>
+            </section>
+        <?php endif; ?>
     </main>
 
     <script>
-        function filterSellerKeys() {
-            var q = (document.getElementById('sellerSearch')?.value || '').trim().toLowerCase();
-            var mode = document.getElementById('sellerStatusFilter')?.value || 'pending_all';
-            var rows = document.querySelectorAll('#sellerKeysBody tr.seller-row');
-            var shown = 0;
-
-            rows.forEach(function(row) {
-                var approved = row.getAttribute('data-approved') === '1';
-                var entered = row.getAttribute('data-entered') === '1';
-                var text = row.getAttribute('data-search') || '';
-
-                var okQ = !q || text.includes(q);
-                var okMode = (mode === 'all')
-                    || (mode === 'pending_all' && !approved)
-                    || (mode === 'entered_pending' && !approved && entered)
-                    || (mode === 'approved' && approved);
-
-                if (okQ && okMode) {
-                    row.style.display = '';
-                    shown++;
-                } else {
-                    row.style.display = 'none';
+        async function pasteSellerKey() {
+            var input = document.getElementById('sellerKeyInput');
+            if (!input || !navigator.clipboard || !navigator.clipboard.readText) return;
+            try {
+                var txt = await navigator.clipboard.readText();
+                if (txt) {
+                    input.value = txt.trim().toUpperCase();
+                    input.focus();
                 }
-            });
-
-            var emptyRow = document.getElementById('sellerNoMatch');
-            if (emptyRow) {
-                emptyRow.style.display = (shown === 0 && rows.length > 0) ? '' : 'none';
-            }
+            } catch (e) {}
         }
-
-        function quickSellerFilter(kind) {
-            var sel = document.getElementById('sellerStatusFilter');
-            if (!sel) return;
-            sel.value = (kind === 'pending') ? 'pending_all' : kind;
-            filterSellerKeys();
-        }
-
-        filterSellerKeys();
     </script>
 <?php endif; ?>
 </body>
