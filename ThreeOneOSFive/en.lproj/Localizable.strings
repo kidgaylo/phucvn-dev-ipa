@@ -38,6 +38,8 @@
 "modskin.studio.locked_badge" = "Requires 7-day / 30-day / Lifetime Key";
 "modskin.studio.locked_short" = "Locked";
 "modskin.studio.refresh_permission" = "Recheck Key Permission";
+"modskin.studio.alert_success_title" = "Downloaded & Applied";
+"modskin.studio.file_saved_message" = "Downloaded file: %@";
 
 "patch.error.wrong_password" = "Incorrect password.";
 

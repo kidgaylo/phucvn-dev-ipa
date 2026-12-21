@@ -38,6 +38,8 @@
 "modskin.studio.locked_badge" = "7일 / 30일 / 영구 키 전용";
 "modskin.studio.locked_short" = "잠김";
 "modskin.studio.refresh_permission" = "키 권한 다시 확인";
+"modskin.studio.alert_success_title" = "다운로드 및 적용 완료";
+"modskin.studio.file_saved_message" = "파일 다운로드 완료: %@";
 
 "patch.error.wrong_password" = "비밀번호가 올바르지 않습니다.";
 

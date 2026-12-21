@@ -6,6 +6,7 @@ enum ModSkinStudioError: LocalizedError {
     case invalidResponse
     case containsDisallowedContent
     case missingDownloadURL
+    case emptyPackageData
     case exportFailed(String)
 
     var errorDescription: String? {
@@ -20,6 +21,8 @@ enum ModSkinStudioError: LocalizedError {
             return "Gói mod không hợp lệ cho mục Mod Skin 3D."
         case .missingDownloadURL:
             return "Không tìm thấy liên kết tải gói .3105."
+        case .emptyPackageData:
+            return "Dữ liệu tệp tải về bị trống hoặc không hợp lệ."
         case .exportFailed(let msg):
             return msg.isEmpty ? "Không thể tạo file Mod Skin .3105." : msg
         }
@@ -141,6 +144,42 @@ struct ModSkinBridgePayload {
     }
 }
 
+struct ModSkinSaveFilePayload {
+    let filename: String
+    let base64Data: String
+
+    init?(rawObject: Any) {
+        let dict: [String: Any]?
+        if let d = rawObject as? [String: Any] {
+            dict = d
+        } else if let str = rawObject as? String,
+                  let data = str.data(using: .utf8),
+                  let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            dict = parsed
+        } else {
+            dict = nil
+        }
+        guard let dict else { return nil }
+
+        let rawB64 = (dict["b64"] as? String)
+            ?? (dict["base64"] as? String)
+            ?? (dict["data"] as? String)
+            ?? ""
+        let cleanB64 = rawB64.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanB64.isEmpty else { return nil }
+
+        let rawName = (dict["name"] as? String)
+            ?? (dict["filename"] as? String)
+            ?? (dict["fileName"] as? String)
+            ?? "ModSkin_PhucVN.3105"
+        let trimmedName = URL(fileURLWithPath: rawName)
+            .lastPathComponent
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.filename = trimmedName.isEmpty ? "ModSkin_PhucVN.3105" : trimmedName
+        self.base64Data = cleanB64
+    }
+}
+
 enum ModSkinStudioService {
     static let studioOrigin = "https://phuciosvn.com"
     static let studioPageBase = "https://phuciosvn.com/modskin/index.php"
@@ -180,12 +219,28 @@ enum ModSkinStudioService {
     }
 
     static func decodeBase64Package(_ raw: String) -> Data? {
-        var clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if let commaRange = clean.range(of: "base64,", options: .caseInsensitive) {
-            clean = String(clean[commaRange.upperBound...])
+            let sliced = String(clean[commaRange.upperBound...])
+            return sliced.isEmpty ? nil : Data(base64Encoded: sliced, options: .ignoreUnknownCharacters)
         }
         guard !clean.isEmpty else { return nil }
         return Data(base64Encoded: clean, options: .ignoreUnknownCharacters)
+    }
+
+    static func saveTempFile(data: Data, filename: String) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("modskin-exports", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let safeName = URL(fileURLWithPath: filename).lastPathComponent
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = safeName.isEmpty ? "ModSkin_PhucVN.bin" : safeName
+        let fileURL = dir.appendingPathComponent(finalName)
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            try? FileManager.default.removeItem(at: fileURL)
+        }
+        try data.write(to: fileURL, options: .atomic)
+        return fileURL
     }
 
     private static func makeSession() -> URLSession {

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WebKit
 
 private enum ModSkinStudioMode: String, CaseIterable, Identifiable {
@@ -23,6 +24,8 @@ struct ModSkinStudioView: View {
     @State private var statusBanner: ModSkinStatusBanner?
     @State private var isProcessingPackage = false
     @State private var isRefreshingPermission = false
+    @State private var completionAlert: ModSkinCompletionAlert?
+    @State private var shareExportItem: ModSkinShareItem?
 
     // Native JSON API state
     @State private var manifest: ModSkinManifest = ModSkinManifest(
@@ -129,6 +132,16 @@ struct ModSkinStudioView: View {
                 if allowed {
                     Task { await loadManifestIfNeeded() }
                 }
+            }
+            .alert(item: $completionAlert) { alertItem in
+                Alert(
+                    title: Text(alertItem.title),
+                    message: Text(alertItem.message),
+                    dismissButton: .default(Text(language.text("common.ok")))
+                )
+            }
+            .sheet(item: $shareExportItem) { item in
+                ModSkinActivityShareSheet(activityItems: [item.url])
             }
             .onChange(of: mode) { newMode in
                 if newMode == .nativePicker && catalogItems.isEmpty {
@@ -327,8 +340,14 @@ struct ModSkinStudioView: View {
                 onBridgePayload: { payload in
                     Task { await handleBridgePayload(payload) }
                 },
+                onSaveFilePayload: { payload in
+                    Task { await handleSaveFilePayload(payload) }
+                },
                 onImportSchemeURL: { remoteURL in
                     Task { await downloadAndApply(remoteURL: remoteURL, preferredFilename: nil) }
+                },
+                onDownloadedFileURL: { localURL, suggestedName in
+                    Task { await handleDownloadedTempFile(at: localURL, suggestedFilename: suggestedName) }
                 }
             )
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -787,6 +806,102 @@ struct ModSkinStudioView: View {
                 isSuccess: false,
                 isError: true
             )
+            completionAlert = ModSkinCompletionAlert(
+                title: language.text("common.failed"),
+                message: error.localizedDescription
+            )
+        }
+    }
+
+    private func handleSaveFilePayload(_ payload: ModSkinSaveFilePayload) async {
+        guard keyAuthManager.canUseModSkin3D else { return }
+        guard !isProcessingPackage else { return }
+        isProcessingPackage = true
+        defer { isProcessingPackage = false }
+
+        statusBanner = ModSkinStatusBanner(
+            message: language.text("modskin.studio.downloading"),
+            isLoading: true,
+            isSuccess: false,
+            isError: false
+        )
+
+        do {
+            guard let data = ModSkinStudioService.decodeBase64Package(payload.base64Data),
+                  !data.isEmpty else {
+                throw ModSkinStudioError.emptyPackageData
+            }
+            if payload.filename.lowercased().hasSuffix(".3105") {
+                try await applyPackageData(data, filename: payload.filename)
+            } else {
+                let fileURL = try ModSkinStudioService.saveTempFile(
+                    data: data,
+                    filename: payload.filename
+                )
+                statusBanner = ModSkinStatusBanner(
+                    message: language.text("modskin.studio.file_saved_message", payload.filename),
+                    isLoading: false,
+                    isSuccess: true,
+                    isError: false
+                )
+                shareExportItem = ModSkinShareItem(url: fileURL)
+            }
+        } catch {
+            statusBanner = ModSkinStatusBanner(
+                message: error.localizedDescription,
+                isLoading: false,
+                isSuccess: false,
+                isError: true
+            )
+            completionAlert = ModSkinCompletionAlert(
+                title: language.text("common.failed"),
+                message: error.localizedDescription
+            )
+        }
+    }
+
+    private func handleDownloadedTempFile(at tempURL: URL, suggestedFilename: String) async {
+        guard keyAuthManager.canUseModSkin3D else {
+            try? FileManager.default.removeItem(at: tempURL)
+            return
+        }
+        guard !isProcessingPackage else {
+            try? FileManager.default.removeItem(at: tempURL)
+            return
+        }
+        isProcessingPackage = true
+        defer { isProcessingPackage = false }
+
+        do {
+            let data = try Data(contentsOf: tempURL)
+            try? FileManager.default.removeItem(at: tempURL)
+            guard !data.isEmpty else {
+                throw ModSkinStudioError.emptyPackageData
+            }
+            let finalName = suggestedFilename.isEmpty ? tempURL.lastPathComponent : suggestedFilename
+            if finalName.lowercased().hasSuffix(".3105") {
+                try await applyPackageData(data, filename: finalName)
+            } else {
+                let savedURL = try ModSkinStudioService.saveTempFile(data: data, filename: finalName)
+                statusBanner = ModSkinStatusBanner(
+                    message: language.text("modskin.studio.file_saved_message", finalName),
+                    isLoading: false,
+                    isSuccess: true,
+                    isError: false
+                )
+                shareExportItem = ModSkinShareItem(url: savedURL)
+            }
+        } catch {
+            statusBanner = ModSkinStatusBanner(
+                message: error.localizedDescription,
+                isLoading: false,
+                isSuccess: false,
+                isError: true
+            )
+            completionAlert = ModSkinCompletionAlert(
+                title: language.text("common.failed"),
+                message: error.localizedDescription
+            )
         }
     }
 
@@ -815,6 +930,10 @@ struct ModSkinStudioView: View {
                 isSuccess: false,
                 isError: true
             )
+            completionAlert = ModSkinCompletionAlert(
+                title: language.text("common.failed"),
+                message: error.localizedDescription
+            )
         }
     }
 
@@ -832,11 +951,16 @@ struct ModSkinStudioView: View {
         )
         switch result {
         case .success(let appliedName):
+            let msg = language.text("modskin.studio.applied_success", appliedName)
             statusBanner = ModSkinStatusBanner(
-                message: language.text("modskin.studio.applied_success", appliedName),
+                message: msg,
                 isLoading: false,
                 isSuccess: true,
                 isError: false
+            )
+            completionAlert = ModSkinCompletionAlert(
+                title: language.text("modskin.studio.alert_success_title"),
+                message: msg
             )
         case .failure(let err):
             let message = err.localizationArgument.map { language.text(err.localizationKey, $0) }
@@ -846,6 +970,10 @@ struct ModSkinStudioView: View {
                 isLoading: false,
                 isSuccess: false,
                 isError: true
+            )
+            completionAlert = ModSkinCompletionAlert(
+                title: language.text("common.failed"),
+                message: message
             )
         }
     }
@@ -858,18 +986,98 @@ private struct ModSkinStatusBanner: Equatable {
     let isError: Bool
 }
 
+private struct ModSkinCompletionAlert: Identifiable {
+    let id = UUID()
+    let title: String
+    let message: String
+}
+
+private struct ModSkinShareItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+private struct ModSkinActivityShareSheet: UIViewControllerRepresentable {
+    let activityItems: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
 private struct ModSkinWebView: UIViewRepresentable {
     let url: URL
     let reloadToken: UUID
     let onLoadingChange: (Bool) -> Void
     let onBridgePayload: (ModSkinBridgePayload) -> Void
+    let onSaveFilePayload: (ModSkinSaveFilePayload) -> Void
     let onImportSchemeURL: (URL) -> Void
+    let onDownloadedFileURL: (URL, String) -> Void
+
+    private static let safeBridgeHelperJS = """
+    (function() {
+      function bytesToBase64Safe(u8) {
+        var CHUNK = 16384;
+        var parts = [];
+        for (var i = 0; i < u8.length; i += CHUNK) {
+          var sub = u8.subarray(i, Math.min(i + CHUNK, u8.length));
+          parts.push(String.fromCharCode.apply(null, sub));
+        }
+        return btoa(parts.join(''));
+      }
+      function sendToNative(name, b64) {
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.saveFile) {
+          window.webkit.messageHandlers.saveFile.postMessage({ name: String(name || 'ModSkin_PhucVN.3105'), b64: String(b64 || '') });
+          return true;
+        }
+        return false;
+      }
+      window.triggerDownloadBlob = function(fileBytes, fileName) {
+        if (!fileBytes) return;
+        var finalName = String(fileName || 'ModSkin_PhucVN.3105');
+        if (typeof Blob !== 'undefined' && fileBytes instanceof Blob) {
+          var reader = new FileReader();
+          reader.onload = function() {
+            var res = String(reader.result || '');
+            var idx = res.indexOf('base64,');
+            sendToNative(finalName, idx >= 0 ? res.slice(idx + 7) : res);
+          };
+          reader.readAsDataURL(fileBytes);
+          return;
+        }
+        var u8 = (fileBytes instanceof Uint8Array) ? fileBytes : new Uint8Array(fileBytes);
+        sendToNative(finalName, bytesToBase64Safe(u8));
+      };
+      if (!window.__threeOneOSFiveDownloadHookInstalled) {
+        window.__threeOneOSFiveDownloadHookInstalled = true;
+        document.addEventListener('click', function(ev) {
+          var anchor = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+          if (!anchor) return;
+          var href = anchor.getAttribute('href') || '';
+          var dlName = anchor.getAttribute('download') || 'ModSkin_PhucVN.3105';
+          if (href.indexOf('data:') === 0 && href.indexOf('base64,') >= 0) {
+            ev.preventDefault();
+            sendToNative(dlName, href.split('base64,')[1]);
+          } else if (href.indexOf('blob:') === 0 && typeof fetch === 'function') {
+            ev.preventDefault();
+            fetch(href).then(function(r) { return r.arrayBuffer(); }).then(function(buf) {
+              sendToNative(dlName, bytesToBase64Safe(new Uint8Array(buf)));
+            }).catch(function() {});
+          }
+        }, true);
+      }
+    })();
+    """
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
             onLoadingChange: onLoadingChange,
             onBridgePayload: onBridgePayload,
-            onImportSchemeURL: onImportSchemeURL
+            onSaveFilePayload: onSaveFilePayload,
+            onImportSchemeURL: onImportSchemeURL,
+            onDownloadedFileURL: onDownloadedFileURL
         )
     }
 
@@ -878,6 +1086,12 @@ private struct ModSkinWebView: UIViewRepresentable {
         let weakProxy = WeakScriptHandler(delegate: context.coordinator)
         contentController.add(weakProxy, name: "phucvnModskin")
         contentController.add(weakProxy, name: "modskinExport")
+        contentController.add(weakProxy, name: "saveFile")
+        contentController.addUserScript(WKUserScript(
+            source: Self.safeBridgeHelperJS,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: false
+        ))
 
         let config = WKWebViewConfiguration()
         config.userContentController = contentController
@@ -898,7 +1112,9 @@ private struct ModSkinWebView: UIViewRepresentable {
     func updateUIView(_ webView: WKWebView, context: Context) {
         context.coordinator.onLoadingChange = onLoadingChange
         context.coordinator.onBridgePayload = onBridgePayload
+        context.coordinator.onSaveFilePayload = onSaveFilePayload
         context.coordinator.onImportSchemeURL = onImportSchemeURL
+        context.coordinator.onDownloadedFileURL = onDownloadedFileURL
 
         if context.coordinator.lastLoadedURL != url || context.coordinator.lastReloadToken != reloadToken {
             context.coordinator.lastLoadedURL = url
@@ -910,6 +1126,7 @@ private struct ModSkinWebView: UIViewRepresentable {
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "phucvnModskin")
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "modskinExport")
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "saveFile")
     }
 
     private final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
@@ -920,24 +1137,37 @@ private struct ModSkinWebView: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
         var onLoadingChange: (Bool) -> Void
         var onBridgePayload: (ModSkinBridgePayload) -> Void
+        var onSaveFilePayload: (ModSkinSaveFilePayload) -> Void
         var onImportSchemeURL: (URL) -> Void
+        var onDownloadedFileURL: (URL, String) -> Void
         var lastLoadedURL: URL?
         var lastReloadToken: UUID?
+        private var downloadDestinations: [ObjectIdentifier: (url: URL, filename: String)] = [:]
 
         init(
             onLoadingChange: @escaping (Bool) -> Void,
             onBridgePayload: @escaping (ModSkinBridgePayload) -> Void,
-            onImportSchemeURL: @escaping (URL) -> Void
+            onSaveFilePayload: @escaping (ModSkinSaveFilePayload) -> Void,
+            onImportSchemeURL: @escaping (URL) -> Void,
+            onDownloadedFileURL: @escaping (URL, String) -> Void
         ) {
             self.onLoadingChange = onLoadingChange
             self.onBridgePayload = onBridgePayload
+            self.onSaveFilePayload = onSaveFilePayload
             self.onImportSchemeURL = onImportSchemeURL
+            self.onDownloadedFileURL = onDownloadedFileURL
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            if message.name == "saveFile" {
+                if let payload = ModSkinSaveFilePayload(rawObject: message.body) {
+                    onSaveFilePayload(payload)
+                }
+                return
+            }
             guard message.name == "phucvnModskin" || message.name == "modskinExport",
                   let payload = ModSkinBridgePayload(rawObject: message.body) else {
                 return
@@ -951,6 +1181,7 @@ private struct ModSkinWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             onLoadingChange(false)
+            webView.evaluateJavaScript(ModSkinWebView.safeBridgeHelperJS, completionHandler: nil)
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -983,11 +1214,78 @@ private struct ModSkinWebView: UIViewRepresentable {
                 onImportSchemeURL(url)
                 return
             }
+            if url.scheme?.lowercased() == "data",
+               let payload = ModSkinSaveFilePayload(rawObject: [
+                "name": "ModSkin_PhucVN.3105",
+                "b64": url.absoluteString
+               ]) {
+                decisionHandler(.cancel)
+                onSaveFilePayload(payload)
+                return
+            }
+            if navigationAction.shouldPerformDownload {
+                decisionHandler(.download)
+                return
+            }
             if url.scheme?.lowercased() == "https" {
                 decisionHandler(.allow)
                 return
             }
             decisionHandler(.cancel)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationResponse: WKNavigationResponse,
+            decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+        ) {
+            if !navigationResponse.canShowMIMEType {
+                decisionHandler(.download)
+                return
+            }
+            decisionHandler(.allow)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            navigationAction: WKNavigationAction,
+            didBecome download: WKDownload
+        ) {
+            download.delegate = self
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            navigationResponse: WKNavigationResponse,
+            didBecome download: WKDownload
+        ) {
+            download.delegate = self
+        }
+
+        func download(
+            _ download: WKDownload,
+            decideDestinationUsing response: URLResponse,
+            suggestedFilename: String,
+            completionHandler: @escaping (URL?) -> Void
+        ) {
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("modskin-wkdownload", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let safeName = suggestedFilename.isEmpty ? "ModSkin_PhucVN.3105" : suggestedFilename
+            let destURL = dir.appendingPathComponent("\(UUID().uuidString)-\(safeName)")
+            downloadDestinations[ObjectIdentifier(download)] = (destURL, safeName)
+            completionHandler(destURL)
+        }
+
+        func downloadDidFinish(_ download: WKDownload) {
+            guard let info = downloadDestinations.removeValue(forKey: ObjectIdentifier(download)) else { return }
+            onDownloadedFileURL(info.url, info.filename)
+        }
+
+        func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+            if let info = downloadDestinations.removeValue(forKey: ObjectIdentifier(download)) {
+                try? FileManager.default.removeItem(at: info.url)
+            }
         }
 
         func webView(
@@ -1004,6 +1302,45 @@ private struct ModSkinWebView: UIViewRepresentable {
                 }
             }
             return nil
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            runJavaScriptAlertPanelWithMessage message: String,
+            initiatedByFrame frame: WKFrameInfo,
+            completionHandler: @escaping () -> Void
+        ) {
+            guard let presenter = Self.topPresenter(from: webView) else {
+                completionHandler()
+                return
+            }
+            let alert = UIAlertController(title: "Mod Skin 3D", message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
+            presenter.present(alert, animated: true)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            runJavaScriptConfirmPanelWithMessage message: String,
+            initiatedByFrame frame: WKFrameInfo,
+            completionHandler: @escaping (Bool) -> Void
+        ) {
+            guard let presenter = Self.topPresenter(from: webView) else {
+                completionHandler(false)
+                return
+            }
+            let alert = UIAlertController(title: "Mod Skin 3D", message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Hủy", style: .cancel) { _ in completionHandler(false) })
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
+            presenter.present(alert, animated: true)
+        }
+
+        private static func topPresenter(from view: UIView) -> UIViewController? {
+            var root = view.window?.rootViewController
+            while let presented = root?.presentedViewController {
+                root = presented
+            }
+            return root
         }
     }
 }
