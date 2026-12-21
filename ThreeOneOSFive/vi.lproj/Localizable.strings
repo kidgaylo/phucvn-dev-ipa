@@ -42,6 +42,7 @@
 "modskin.studio.file_saved_message" = "Đã tải xong tệp: %@";
 "modskin.studio.verifying_key" = "Đang xác thực Key với ServerKey...";
 "patch.error.server_auth_denied" = "%@";
+"gate.download_new_build_button" = "Tải bản build mới";
 
 "patch.error.wrong_password" = "Sai mật khẩu.";
 

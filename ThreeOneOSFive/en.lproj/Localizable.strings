@@ -42,6 +42,7 @@
 "modskin.studio.file_saved_message" = "Downloaded file: %@";
 "modskin.studio.verifying_key" = "Verifying Key with ServerKey...";
 "patch.error.server_auth_denied" = "%@";
+"gate.download_new_build_button" = "Download New Build";
 
 "patch.error.wrong_password" = "Incorrect password.";
 

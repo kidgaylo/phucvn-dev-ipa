@@ -97,6 +97,7 @@ final class KeyAuthManager: ObservableObject {
     @Published private(set) var licenseExpiresAt: Date?
     @Published var isSubmitting: Bool = false
     @Published var presetStatuses: [String: SecPresetStatus] = [:]
+    @Published var latestDownloadURL: String = ""
 
     private var watchdogTask: Task<Void, Never>?
     private var heartbeatTask: Task<Void, Never>?
@@ -206,6 +207,9 @@ final class KeyAuthManager: ObservableObject {
             SecCoreBridge.shared.applyServerSecurityBypass(resp.securityBypass)
 
             self.presetStatuses = resp.presetStatuses
+            if !resp.downloadURL.isEmpty {
+                self.latestDownloadURL = resp.downloadURL
+            }
 
             if let terminalPhase = self.terminalPhase(from: resp) {
                 self.lockSessionOnly()
@@ -246,6 +250,9 @@ final class KeyAuthManager: ObservableObject {
 
         if presetStatuses != resp.presetStatuses {
             presetStatuses = resp.presetStatuses
+        }
+        if !resp.downloadURL.isEmpty {
+            latestDownloadURL = resp.downloadURL
         }
 
         if let terminalPhase = terminalPhase(from: resp) {
@@ -623,14 +630,41 @@ struct KeyGatekeeperView: View {
             case .tampered(let detail):
                 let baseMsg = detail.isEmpty ? language.text("gate.tampered_message") : detail
                 let fullMsg = "\(baseMsg)\n\n\(language.text("gate.tampered_hwid_hint"))"
-                statusBlock(
-                    symbol: "exclamationmark.shield.fill",
-                    tint: AppTheme.danger,
-                    title: language.text("gate.tampered_title"),
-                    message: fullMsg,
-                    buttonTitle: language.text("gate.retry_button")
-                ) {
-                    manager.retry()
+                let buildURL = URL(string: manager.latestDownloadURL.trimmingCharacters(in: .whitespacesAndNewlines))
+                    .flatMap { ($0.scheme == "https" || $0.scheme == "http") ? $0 : nil }
+                    ?? URL(string: "https://zalo.me/g/srlox1o3uvlvxvjhrozh")!
+                VStack(spacing: 12) {
+                    statusBlock(
+                        symbol: "exclamationmark.shield.fill",
+                        tint: AppTheme.danger,
+                        title: language.text("gate.tampered_title"),
+                        message: fullMsg,
+                        buttonTitle: language.text("gate.retry_button")
+                    ) {
+                        manager.retry()
+                    }
+                    Button {
+                        openURL(buildURL)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.system(size: 15, weight: .bold))
+                            Text(language.text("gate.download_new_build_button"))
+                                .font(.subheadline.weight(.bold))
+                        }
+                        .foregroundStyle(AppTheme.goldSoft)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .background(
+                            AppTheme.gold.opacity(0.14),
+                            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        )
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(AppTheme.goldSoft.opacity(0.45), lineWidth: 1)
+                        }
+                    }
+                    .buttonStyle(AppPressableStyle())
                 }
 
             case .pendingApproval(let detail):
@@ -680,19 +714,20 @@ struct KeyGatekeeperView: View {
                             .font(.caption.monospaced().weight(.semibold))
                             .foregroundStyle(AppTheme.accentSoft)
                     }
-                    if let url = URL(string: downloadURL), !downloadURL.isEmpty {
-                        Button {
-                            openURL(url)
-                        } label: {
-                            Text(language.text("gate.download_update"))
-                                .font(.subheadline.weight(.bold))
-                                .foregroundStyle(AppTheme.pageBackground)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 13)
-                                .background(AppTheme.goldGradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        }
-                        .buttonStyle(AppPressableStyle())
+                    let targetURL = URL(string: downloadURL.trimmingCharacters(in: .whitespacesAndNewlines))
+                        .flatMap { ($0.scheme == "https" || $0.scheme == "http") ? $0 : nil }
+                        ?? URL(string: "https://zalo.me/g/srlox1o3uvlvxvjhrozh")!
+                    Button {
+                        openURL(targetURL)
+                    } label: {
+                        Text(language.text("gate.download_update"))
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(AppTheme.pageBackground)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .background(AppTheme.goldGradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
+                    .buttonStyle(AppPressableStyle())
                     Button {
                         manager.retry()
                     } label: {
