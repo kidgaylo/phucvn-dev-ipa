@@ -65,23 +65,27 @@ struct ModSkinStudioView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                if !keyAuthManager.canUseModSkin3D {
-                    lockedModSkinView
-                } else {
-                    topBar
-                    if let banner = statusBanner {
-                        bannerView(banner)
-                            .padding(.horizontal, AppTheme.pageInset)
-                            .padding(.bottom, 8)
-                    }
-                    if mode == .webStudio {
-                        webStudioContent
-                    } else {
-                        nativeStudioContent
-                    }
-                }
+            configuredNavigationBody
+        }
+        .tint(AppTheme.gold)
+    }
+
+    private var configuredNavigationBody: some View {
+        studioLifecycleBody
+            .alert(item: $completionAlert) { alertItem in
+                Alert(
+                    title: Text(alertItem.title),
+                    message: Text(alertItem.message),
+                    dismissButton: .default(Text(language.text("common.ok")))
+                )
             }
+            .sheet(item: $shareExportItem) { item in
+                ModSkinActivityShareSheet(activityItems: [item.url])
+            }
+    }
+
+    private var studioLifecycleBody: some View {
+        mainStudioStack
             .background { AppPageBackground() }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -92,35 +96,7 @@ struct ModSkinStudioView: View {
                     .foregroundStyle(AppTheme.goldSoft)
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    if !keyAuthManager.canUseModSkin3D {
-                        Button {
-                            Task {
-                                isRefreshingPermission = true
-                                defer { isRefreshingPermission = false }
-                                await keyAuthManager.refreshCatalogNow()
-                            }
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                                .foregroundStyle(AppTheme.goldSoft)
-                        }
-                        .disabled(isRefreshingPermission)
-                    } else if mode == .webStudio {
-                        Button {
-                            webReloadToken = UUID()
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                                .foregroundStyle(AppTheme.goldSoft)
-                        }
-                        .disabled(isProcessingPackage)
-                    } else {
-                        Button {
-                            resetSelections()
-                        } label: {
-                            Image(systemName: "arrow.counterclockwise")
-                                .foregroundStyle(AppTheme.goldSoft)
-                        }
-                        .disabled(isProcessingPackage)
-                    }
+                    trailingToolbarButton
                 }
             }
             .task {
@@ -132,16 +108,6 @@ struct ModSkinStudioView: View {
                 if allowed {
                     Task { await loadManifestIfNeeded() }
                 }
-            }
-            .alert(item: $completionAlert) { alertItem in
-                Alert(
-                    title: Text(alertItem.title),
-                    message: Text(alertItem.message),
-                    dismissButton: .default(Text(language.text("common.ok")))
-                )
-            }
-            .sheet(item: $shareExportItem) { item in
-                ModSkinActivityShareSheet(activityItems: [item.url])
             }
             .onChange(of: mode) { newMode in
                 if newMode == .nativePicker && catalogItems.isEmpty {
@@ -160,8 +126,60 @@ struct ModSkinStudioView: View {
                     webReloadToken = UUID()
                 }
             }
+    }
+
+    @ViewBuilder
+    private var mainStudioStack: some View {
+        VStack(spacing: 0) {
+            if !keyAuthManager.canUseModSkin3D {
+                lockedModSkinView
+            } else {
+                topBar
+                if let banner = statusBanner {
+                    bannerView(banner)
+                        .padding(.horizontal, AppTheme.pageInset)
+                        .padding(.bottom, 8)
+                }
+                if mode == .webStudio {
+                    webStudioContent
+                } else {
+                    nativeStudioContent
+                }
+            }
         }
-        .tint(AppTheme.gold)
+    }
+
+    @ViewBuilder
+    private var trailingToolbarButton: some View {
+        if !keyAuthManager.canUseModSkin3D {
+            Button {
+                Task {
+                    isRefreshingPermission = true
+                    defer { isRefreshingPermission = false }
+                    await keyAuthManager.refreshCatalogNow()
+                }
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .foregroundStyle(AppTheme.goldSoft)
+            }
+            .disabled(isRefreshingPermission)
+        } else if mode == .webStudio {
+            Button {
+                webReloadToken = UUID()
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .foregroundStyle(AppTheme.goldSoft)
+            }
+            .disabled(isProcessingPackage)
+        } else {
+            Button {
+                resetSelections()
+            } label: {
+                Image(systemName: "arrow.counterclockwise")
+                    .foregroundStyle(AppTheme.goldSoft)
+            }
+            .disabled(isProcessingPackage)
+        }
     }
 
     private var lockedModSkinView: some View {
@@ -751,7 +769,7 @@ struct ModSkinStudioView: View {
         guard keyAuthManager.canUseModSkin3D else { return }
         guard !payload.aimIncluded else {
             statusBanner = ModSkinStatusBanner(
-                message: ModSkinStudioError.containsDisallowedContent.localizedDescription ?? "Invalid",
+                message: ModSkinStudioError.containsDisallowedContent.localizedDescription,
                 isLoading: false,
                 isSuccess: false,
                 isError: true
