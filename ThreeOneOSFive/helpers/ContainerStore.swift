@@ -102,22 +102,23 @@ enum ContainerStore {
             return nil
         }
 
-        // 1. Cached resolved path from earlier run (verify existence & label match).
+        // 1. Cached resolved path from earlier run (verify existence, lease, & label match).
         if let cached = UserDefaults.standard.string(forKey: resolvedContainerCachePrefix + bundleID),
            isApplicationContainerPath(cached) {
             let canonical = ContainerDiscoveryMerger.canonicalPath(cached)
-            if FileManager.default.fileExists(atPath: canonical) || grantContainerAccess(canonical) >= 0 {
+            _ = MCMActivateContainerPath(2, bundleID, false, nil)
+            _ = grantContainerAccess(canonical)
+            if FileManager.default.fileExists(atPath: canonical) {
                 if let directMeta = readMetadataPlistDirect(containerPath: canonical),
                    directMeta.bundleID == bundleID {
                     log("patch: cached container resolved \(bundleID) -> \(canonical)")
                     return canonical
                 }
-                if !bs_has_access() {
-                    let verifiedLabel = WQContainerBundleIdentifier(canonical)
-                    if verifiedLabel == nil || verifiedLabel == bundleID {
-                        log("patch: cached container resolved \(bundleID) -> \(canonical)")
-                        return canonical
-                    }
+                if !bs_has_access(),
+                   let verifiedLabel = WQContainerBundleIdentifier(canonical),
+                   verifiedLabel == bundleID {
+                    log("patch: cached container resolved \(bundleID) -> \(canonical)")
+                    return canonical
                 }
             }
             UserDefaults.standard.removeObject(forKey: resolvedContainerCachePrefix + bundleID)

@@ -95,7 +95,7 @@ enum ExploitSupportPolicy {
 
     static func supportsBlobSwap(major: Int, minor: Int, patch: Int) -> Bool {
         guard minor >= 0, patch >= 0 else { return false }
-        if major >= 17 && major <= 26 {
+        if major >= 16 && major <= 26 {
             return true
         }
         if major >= 27 {

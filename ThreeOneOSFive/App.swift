@@ -184,7 +184,9 @@ class AppState: ObservableObject {
                 minor: v.minor,
                 patch: v.patch
             ) {
-                maybeAutoRunBlobSwap()
+                if v.major >= 17 || bs_has_siri_entitlement() {
+                    maybeAutoRunBlobSwap()
+                }
             }
             return
         }

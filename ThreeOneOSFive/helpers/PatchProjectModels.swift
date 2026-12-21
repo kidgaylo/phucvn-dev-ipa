@@ -336,7 +336,7 @@ enum PatchPathValidator {
     static func resolveContainedTargetURL(relativePath: String, containerRoot: URL) throws -> URL {
         let path = try canonicalRelativePath(relativePath)
         let root = canonicalFileURL(containerRoot)
-        let target = root.appendingPathComponent(path, isDirectory: false).standardizedFileURL
+        let target = canonicalFileURL(root.appendingPathComponent(path, isDirectory: false))
         guard target.path.hasPrefix(root.path + "/") else {
             throw PatchPackageError.unsafeTargetPath
         }
@@ -348,6 +348,6 @@ enum PatchPathValidator {
         if path == "/var" || path.hasPrefix("/var/") {
             path = "/private" + path
         }
-        return URL(fileURLWithPath: path, isDirectory: url.hasDirectoryPath).standardizedFileURL
+        return URL(fileURLWithPath: path, isDirectory: url.hasDirectoryPath)
     }
 }
