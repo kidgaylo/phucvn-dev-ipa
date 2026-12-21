@@ -770,10 +770,13 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $modskinMode = strtolower(trim((string)($_POST['modskin_3d_mode'] ?? 'auto')));
         if ($modskinMode === 'allow') {
             $modskin3DAllowed = true;
+            $modskinEffective = true;
         } elseif ($modskinMode === 'deny') {
             $modskin3DAllowed = false;
+            $modskinEffective = false;
         } else {
-            $modskin3DAllowed = defaultKeyModSkin3DAllowed(['duration' => $duration]);
+            $modskin3DAllowed = null;
+            $modskinEffective = defaultKeyModSkin3DAllowed(['duration' => $duration], $settings);
         }
 
         // Định dạng prefix theo thời hạn
@@ -821,7 +824,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
             'devices' => $devName,
             'qty' => $qty,
             'role' => $roleLabel,
-            'modskin_3d' => $modskin3DAllowed ? 'Cho phép tạo ModSkin 3D' : 'Khóa tạo ModSkin 3D'
+            'modskin_3d' => $modskinEffective ? 'Cho phép tạo ModSkin 3D' : 'Khóa tạo ModSkin 3D'
         ];
     }
 
@@ -975,9 +978,8 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $allowedCnt = 0;
         $deniedCnt = 0;
         foreach ($keys as &$k) {
-            $defAllow = defaultKeyModSkin3DAllowed($k);
-            $k['modskin_3d_allowed'] = $defAllow;
-            if ($defAllow) {
+            $k['modskin_3d_allowed'] = null;
+            if (defaultKeyModSkin3DAllowed($k, $settings)) {
                 $allowedCnt++;
             } else {
                 $deniedCnt++;
@@ -985,8 +987,57 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         }
         unset($k);
         saveKeys($keys);
-        addLog('RESET_MODSKIN_3D_DEFAULTS', $actor, "Đặt lại quyền ModSkin 3D theo thời hạn: {$allowedCnt} key bật (7d/30d/VV), {$deniedCnt} key tắt (1h/1d)");
-        $msg = "Đã áp dụng quy tắc mặc định ModSkin 3D theo thời hạn: {$allowedCnt} key BẬT (7 ngày, 30 ngày, Vĩnh viễn) · {$deniedCnt} key TẮT (1 giờ, 1 ngày).";
+        $allowedLabel = implode(', ', getModSkin3DAllowedDurations($settings));
+        addLog('RESET_MODSKIN_3D_DEFAULTS', $actor, "Đặt lại quyền ModSkin 3D theo cấu hình thời hạn ({$allowedLabel}): {$allowedCnt} key bật, {$deniedCnt} key tắt");
+        $msg = "Đã áp dụng quy tắc ModSkin 3D theo thời hạn ({$allowedLabel}): {$allowedCnt} key BẬT · {$deniedCnt} key TẮT.";
+    }
+
+    elseif ($act === 'save_modskin_3d_durations') {
+        $validDurations = ['1h', '1d', '7d', '30d', '90d', '365d', 'permanent'];
+        $submitted = $_POST['modskin_durations'] ?? [];
+        $clean = [];
+        if (is_array($submitted)) {
+            foreach ($submitted as $item) {
+                $tok = strtolower(trim((string)$item));
+                if (in_array($tok, $validDurations, true) && !in_array($tok, $clean, true)) {
+                    $clean[] = $tok;
+                }
+            }
+        }
+        if (in_array('30d', $clean, true)) {
+            if (!in_array('90d', $clean, true)) $clean[] = '90d';
+            if (!in_array('365d', $clean, true)) $clean[] = '365d';
+        }
+        $settings['modskin_3d_allowed_durations'] = $clean;
+        saveSettings($settings);
+
+        $syncAll = !empty($_POST['apply_to_all_keys']);
+        $allowedCnt = 0;
+        $deniedCnt = 0;
+        if ($syncAll) {
+            $keys = getKeys();
+            foreach ($keys as &$k) {
+                $k['modskin_3d_allowed'] = null;
+                if (defaultKeyModSkin3DAllowed($k, $settings)) {
+                    $allowedCnt++;
+                } else {
+                    $deniedCnt++;
+                }
+            }
+            unset($k);
+            saveKeys($keys);
+        }
+
+        $labelMap = ['1h' => '1 Giờ', '1d' => '1 Ngày', '7d' => '7 Ngày', '30d' => '30 Ngày', 'permanent' => 'Vĩnh Viễn'];
+        $enabledLabels = [];
+        foreach ($labelMap as $tok => $lbl) {
+            if (in_array($tok, $clean, true)) {
+                $enabledLabels[] = $lbl;
+            }
+        }
+        $summaryText = !empty($enabledLabels) ? implode(', ', $enabledLabels) : 'Không cho loại key nào (Trừ key Bật riêng)';
+        addLog('SAVE_MODSKIN_3D_DURATIONS', $actor, "Cập nhật loại key được tạo ModSkin 3D: {$summaryText}" . ($syncAll ? " (đồng bộ {$allowedCnt} bật / {$deniedCnt} tắt)" : ''));
+        $msg = "Đã lưu cấu hình Key được tạo ModSkin 3D: {$summaryText}." . ($syncAll ? " Đã đồng bộ lại toàn bộ Key ({$allowedCnt} bật · {$deniedCnt} tắt)." : '');
     }
 
     // 7b. Reset toàn bộ Key (xóa thiết bị, làm mới thời hạn, cho phép đổi máy)
@@ -2341,6 +2392,55 @@ if ($isLoggedIn) {
 
         <!-- TAB 1: 5 LOẠI KEY -->
         <div id="keysTab" class="tab-pane">
+            <?php
+                $modskinAllowedDurSet = array_flip(getModSkin3DAllowedDurations($settings));
+                $modskinDurChoices = [
+                    '1h' => ['label' => '1 Giờ (1h)', 'icon' => '⚡', 'color' => '#94a3b8'],
+                    '1d' => ['label' => '1 Ngày (1d)', 'icon' => '⭐', 'color' => '#fbbf24'],
+                    '7d' => ['label' => '7 Ngày (7d)', 'icon' => '🔥', 'color' => '#38bdf8'],
+                    '30d' => ['label' => '30 Ngày (30d)', 'icon' => '💎', 'color' => '#34d399'],
+                    'permanent' => ['label' => 'Vĩnh Viễn (VV)', 'icon' => '👑', 'color' => '#c084fc'],
+                ];
+                $renderModSkinPolicyCard = static function(string $returnTabName) use ($modskinAllowedDurSet, $modskinDurChoices): void {
+            ?>
+            <div class="content-card" style="border: 1px solid rgba(168, 85, 247, 0.42); background: linear-gradient(180deg, rgba(168, 85, 247, 0.08) 0%, var(--bg-surface) 100%);">
+                <div class="card-header">
+                    <span class="card-title" style="color: #e9d5ff;">
+                        <i class="fa-solid fa-wand-magic-sparkles" style="color: #c084fc;"></i> Quyền Tạo Mod Skin 3D Theo Số Ngày Key
+                    </span>
+                    <span class="badge" style="background: rgba(168,85,247,0.18); color: #d8b4fe; border: 1px solid rgba(168,85,247,0.38);">
+                        Chỉ loại key được tích mới mở Studio
+                    </span>
+                </div>
+                <form method="POST">
+                    <?= csrfField() ?>
+                    <input type="hidden" name="action" value="save_modskin_3d_durations">
+                    <input type="hidden" name="return_tab" value="<?= htmlspecialchars($returnTabName) ?>">
+                    <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px;">
+                        <?php foreach ($modskinDurChoices as $durTok => $durMeta):
+                            $isChecked = isset($modskinAllowedDurSet[$durTok]);
+                        ?>
+                            <label style="display: inline-flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: 10px; background: <?= $isChecked ? 'rgba(168,85,247,0.18)' : 'var(--bg-input)' ?>; border: 1px solid <?= $isChecked ? 'rgba(168,85,247,0.55)' : 'rgba(255,255,255,0.1)' ?>; cursor: pointer; font-weight: 700; font-size: 13px; color: <?= htmlspecialchars($durMeta['color']) ?>;">
+                                <input type="checkbox" name="modskin_durations[]" value="<?= htmlspecialchars($durTok) ?>" <?= $isChecked ? 'checked' : '' ?> style="width: 16px; height: 16px; accent-color: #a855f7;">
+                                <span><?= $durMeta['icon'] ?> <?= htmlspecialchars($durMeta['label']) ?></span>
+                            </label>
+                        <?php endforeach; ?>
+                    </div>
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+                        <label style="display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-muted); cursor: pointer;">
+                            <input type="checkbox" name="apply_to_all_keys" value="1" checked style="accent-color: #a855f7;">
+                            <span>Áp dụng ngay cho toàn bộ Key hiện có (bỏ ghi đè cũ; vẫn có thể bấm Bật/Tắt riêng từng Key ở bảng dưới)</span>
+                        </label>
+                        <button type="submit" class="btn btn-primary" style="background: linear-gradient(135deg, #9333ea, #06b6d4); font-weight: 700;">
+                            <i class="fa-solid fa-floppy-disk"></i> Lưu Cấu Hình Key Được Tạo Mod 3D
+                        </button>
+                    </div>
+                </form>
+            </div>
+            <?php
+                };
+                $renderModSkinPolicyCard('keysTab');
+            ?>
             <div class="content-card">
                 <div class="card-header">
                     <span class="card-title"><i class="fa-solid fa-plus-circle"></i> Tạo Mã Key Bản Quyền (Tùy Chỉnh Giới Hạn Thiết Bị)</span>
@@ -2384,9 +2484,9 @@ if ($isLoggedIn) {
                         <div>
                             <label class="form-label">Quyền Tạo Mod Skin 3D</label>
                             <select name="modskin_3d_mode" class="form-select" style="font-weight: 600; color: #c084fc;">
-                                <option value="auto" selected>✨ Tự động (Chỉ bật cho 7d, 30d, Vĩnh viễn)</option>
+                                <option value="auto" selected>✨ Tự động theo cấu hình số ngày ở trên</option>
                                 <option value="allow">✅ Luôn BẬT Tạo ModSkin 3D (kể cả 1h / 1d)</option>
-                                <option value="deny">🚫 TẮT Tạo ModSkin 3D (kể cả 7d / 30d / VV)</option>
+                                <option value="deny">🚫 TẮT Tạo ModSkin 3D (bất kể thời hạn)</option>
                             </select>
                         </div>
                     </div>
@@ -2739,7 +2839,7 @@ if ($isLoggedIn) {
                                 }
                                 $expInfo = formatKeyExpiryInfo($k, $nowTs);
                                 $isDownloadApproved = isKeyDownloadApproved($k);
-                                $isModSkin3DAllowed = isKeyModSkin3DAllowed($k);
+                                $isModSkin3DAllowed = isKeyModSkin3DAllowed($k, $settings);
                                 $pendingAttempt = is_array($k['pending_attempt'] ?? null) ? $k['pending_attempt'] : null;
                                 $hasPendingAttempt = !$isDownloadApproved && $pendingAttempt && !empty($pendingAttempt['hwid']);
                                 $isEnteredPendingApproval = !$isDownloadApproved && ($hasPendingAttempt || $devCount > 0);
@@ -3106,6 +3206,8 @@ if ($isLoggedIn) {
                     <button type="submit" class="btn btn-primary"><i class="fa-solid fa-shield-check"></i> Lưu Chính Sách Kill-Switch & Update</button>
                 </form>
             </div>
+
+            <?php $renderModSkinPolicyCard('securityTab'); ?>
 
             <div class="content-card">
                 <div class="card-header">

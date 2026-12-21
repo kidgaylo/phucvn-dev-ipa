@@ -125,9 +125,49 @@ pub fn compare_semver(a: &str, b: &str) -> std::cmp::Ordering {
     pa.cmp(&pb)
 }
 
-fn is_key_modskin_3d_allowed(rec: &crate::storage::LicenseKeyRecord) -> bool {
+fn normalized_duration_token(dur: &str) -> &'static str {
+    let d = dur.trim().to_ascii_lowercase();
+    match d.as_str() {
+        "permanent" | "lifetime" | "vv" | "forever" => "permanent",
+        "1h" | "1hour" => "1h",
+        "1d" | "1day" => "1d",
+        "7d" | "1w" => "7d",
+        "30d" | "1m" => "30d",
+        "90d" | "3m" => "90d",
+        "365d" | "1y" => "365d",
+        _ => match duration_to_seconds(dur) {
+            None => "permanent",
+            Some(s) if s <= 3600 => "1h",
+            Some(s) if s <= 86_400 => "1d",
+            Some(s) if s <= 7 * 86_400 => "7d",
+            Some(s) if s <= 30 * 86_400 => "30d",
+            Some(s) if s <= 90 * 86_400 => "90d",
+            Some(_) => "365d",
+        },
+    }
+}
+
+fn is_key_modskin_3d_allowed(
+    rec: &crate::storage::LicenseKeyRecord,
+    settings: &crate::storage::ServerSettings,
+) -> bool {
     if let Some(explicit) = rec.modskin_3d_allowed {
         return explicit;
+    }
+    let tok = normalized_duration_token(&rec.duration);
+    if let Some(ref allowed) = settings.modskin_3d_allowed_durations {
+        let lower_list: Vec<String> = allowed
+            .iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if lower_list.iter().any(|x| x == tok) {
+            return true;
+        }
+        if (tok == "90d" || tok == "365d") && lower_list.iter().any(|x| x == "30d") {
+            return true;
+        }
+        return false;
     }
     match duration_to_seconds(&rec.duration) {
         None => true,
@@ -815,7 +855,7 @@ pub fn handle_v3_request(
                     .unwrap_or_else(|| format_vn_time(exp_ts))
             };
 
-            let modskin_3d_allowed = is_key_modskin_3d_allowed(rec);
+            let modskin_3d_allowed = is_key_modskin_3d_allowed(rec, &settings);
 
             Ok(KeyCheckOutcome::Ok(LicenseSummary {
                 valid: true,

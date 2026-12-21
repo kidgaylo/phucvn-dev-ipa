@@ -216,6 +216,8 @@ pub struct ServerSettings {
     #[serde(default)]
     pub enforce_binary_hash: bool,
     #[serde(default)]
+    pub modskin_3d_allowed_durations: Option<Vec<String>>,
+    #[serde(default)]
     pub preset_policies: BTreeMap<String, PresetPolicy>,
     #[serde(default)]
     pub custom_presets: BTreeMap<String, CustomPresetRecord>,
@@ -251,6 +253,7 @@ impl Default for ServerSettings {
             download_url: String::new(),
             update_message: default_update_msg(),
             enforce_binary_hash: false,
+            modskin_3d_allowed_durations: None,
             preset_policies: BTreeMap::new(),
             custom_presets: BTreeMap::new(),
             packages: BTreeMap::new(),

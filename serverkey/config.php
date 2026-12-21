@@ -375,6 +375,7 @@ function getSettings(): array {
         'download_url' => '',
         'update_message' => 'Phiên bản hiện tại đã cũ. Vui lòng cập nhật bản mới nhất để tiếp tục sử dụng.',
         'enforce_binary_hash' => false,
+        'modskin_3d_allowed_durations' => ['7d', '30d', '90d', '365d', 'permanent'],
         'preset_policies' => [],
         'custom_presets' => [],
         'packages' => [],
@@ -389,6 +390,14 @@ function getSettings(): array {
     }
     if (!isset($merged['packages']) || !is_array($merged['packages'])) {
         $merged['packages'] = [];
+    }
+    if (!array_key_exists('modskin_3d_allowed_durations', $current) || !is_array($merged['modskin_3d_allowed_durations'])) {
+        $merged['modskin_3d_allowed_durations'] = $defaults['modskin_3d_allowed_durations'];
+    } else {
+        $merged['modskin_3d_allowed_durations'] = array_values(array_unique(array_filter(array_map(
+            static fn($v) => strtolower(trim((string)$v)),
+            $merged['modskin_3d_allowed_durations']
+        ), static fn($v) => $v !== '')));
     }
     return $merged;
 }
@@ -934,9 +943,7 @@ function normalizeKey(&$k) {
     } else {
         $k['download_approved'] = !empty($k['download_approved']);
     }
-    if (!array_key_exists('modskin_3d_allowed', $k) || $k['modskin_3d_allowed'] === null) {
-        $k['modskin_3d_allowed'] = defaultKeyModSkin3DAllowed($k);
-    } else {
+    if (array_key_exists('modskin_3d_allowed', $k) && $k['modskin_3d_allowed'] !== null) {
         $k['modskin_3d_allowed'] = !empty($k['modskin_3d_allowed']);
     }
     $k['bonus_seconds'] = intval($k['bonus_seconds'] ?? 0);
@@ -965,26 +972,65 @@ function isKeyDownloadApproved(array $k): bool {
     return !empty($k['download_approved']);
 }
 
-function defaultKeyModSkin3DAllowed(array $k): bool {
+function normalizedKeyDurationToken(array $k): string {
     if (isKeyPermanentRecord($k)) {
-        return true;
+        return 'permanent';
     }
     $durRaw = $k['duration'] ?? ($k['days'] ?? '30d');
     if (is_numeric($durRaw)) {
-        return intval($durRaw) >= 7;
+        $d = intval($durRaw);
+        return match (true) {
+            $d <= 1 => '1d',
+            $d <= 7 => '7d',
+            $d <= 30 => '30d',
+            $d <= 90 => '90d',
+            default => '365d',
+        };
     }
     $secs = keyDurationSeconds($durRaw);
     if ($secs === null) {
-        return true;
+        return 'permanent';
     }
-    return $secs >= (7 * 86400);
+    if ($secs <= 3600) return '1h';
+    if ($secs <= 86400) return '1d';
+    if ($secs <= 7 * 86400) return '7d';
+    if ($secs <= 30 * 86400) return '30d';
+    if ($secs <= 90 * 86400) return '90d';
+    return '365d';
 }
 
-function isKeyModSkin3DAllowed(array $k): bool {
+function getModSkin3DAllowedDurations(?array $settings = null): array {
+    $s = $settings ?? getSettings();
+    if (!array_key_exists('modskin_3d_allowed_durations', $s) || !is_array($s['modskin_3d_allowed_durations'])) {
+        return ['7d', '30d', '90d', '365d', 'permanent'];
+    }
+    $clean = [];
+    foreach ($s['modskin_3d_allowed_durations'] as $item) {
+        $tok = strtolower(trim((string)$item));
+        if ($tok !== '') {
+            $clean[$tok] = true;
+        }
+    }
+    return array_keys($clean);
+}
+
+function defaultKeyModSkin3DAllowed(array $k, ?array $settings = null): bool {
+    $allowed = getModSkin3DAllowedDurations($settings);
+    $tok = normalizedKeyDurationToken($k);
+    if (in_array($tok, $allowed, true)) {
+        return true;
+    }
+    if ($tok === '90d' || $tok === '365d') {
+        return in_array('30d', $allowed, true);
+    }
+    return false;
+}
+
+function isKeyModSkin3DAllowed(array $k, ?array $settings = null): bool {
     if (array_key_exists('modskin_3d_allowed', $k) && $k['modskin_3d_allowed'] !== null) {
         return !empty($k['modskin_3d_allowed']);
     }
-    return defaultKeyModSkin3DAllowed($k);
+    return defaultKeyModSkin3DAllowed($k, $settings);
 }
 
 function keyDurationSeconds($dur): ?int {

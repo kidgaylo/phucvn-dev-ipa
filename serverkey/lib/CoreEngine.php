@@ -758,7 +758,7 @@ final class CoreEngine {
             return $sendV3('denied', 'INVALID_KEY', true, false, $policy, 'Vui lòng nhập mã Key hợp lệ.');
         }
 
-        $outcome = withLockedJson(KEYS_FILE, [], function (&$keysList, &$dirty) use ($cleanKey, $op, $pkg, $fpHex, $clientIp, $now, $deviceModel, $iosVersion) {
+        $outcome = withLockedJson(KEYS_FILE, [], function (&$keysList, &$dirty) use ($cleanKey, $op, $pkg, $fpHex, $clientIp, $now, $deviceModel, $iosVersion, $settings) {
             foreach ($keysList as $idx => &$rec) {
                 if (strcasecmp(trim((string)($rec['key'] ?? '')), $cleanKey) !== 0) {
                     continue;
@@ -876,7 +876,7 @@ final class CoreEngine {
                         'role' => (string)($rec['role'] ?? 'member'),
                         'used_devices' => count($rec['devices']),
                         'max_devices' => $maxDev,
-                        'modskin_3d_allowed' => isKeyModSkin3DAllowed($rec),
+                        'modskin_3d_allowed' => isKeyModSkin3DAllowed($rec, $settings),
                     ],
                 ];
             }
