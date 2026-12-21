@@ -876,6 +876,7 @@ final class CoreEngine {
                         'role' => (string)($rec['role'] ?? 'member'),
                         'used_devices' => count($rec['devices']),
                         'max_devices' => $maxDev,
+                        'modskin_3d_allowed' => isKeyModSkin3DAllowed($rec),
                     ],
                 ];
             }

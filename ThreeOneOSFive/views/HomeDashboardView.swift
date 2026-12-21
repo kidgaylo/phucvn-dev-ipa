@@ -455,10 +455,12 @@ struct HomeDashboardView: View {
                     showModSkinStudio = true
                 } label: {
                     HomeToolCard(
-                        symbol: "wand.and.stars",
+                        symbol: keyAuthManager.canUseModSkin3D ? "wand.and.stars" : "lock.fill",
                         title: language.text("modskin.studio.title"),
-                        detail: language.text("modskin.studio.subtitle"),
-                        tint: AppTheme.gold,
+                        detail: keyAuthManager.canUseModSkin3D
+                            ? language.text("modskin.studio.subtitle")
+                            : language.text("modskin.studio.locked_badge"),
+                        tint: keyAuthManager.canUseModSkin3D ? AppTheme.gold : AppTheme.subduedText,
                         isVisible: hasAppeared,
                         entranceDelay: 0.25,
                         sheenDelay: 0.12
@@ -468,6 +470,7 @@ struct HomeDashboardView: View {
                 .fullScreenCover(isPresented: $showModSkinStudio) {
                     ModSkinStudioView(initialGameCategory: .ffvn)
                         .environmentObject(patchStore)
+                        .environmentObject(keyAuthManager)
                         .environment(\.appLanguage, language)
                 }
 

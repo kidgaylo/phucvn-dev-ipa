@@ -33,6 +33,11 @@
 "modskin.studio.downloading" = ".3105 파일 다운로드 중...";
 "modskin.studio.applying" = "게임에 Mod Skin 적용 중...";
 "modskin.studio.applied_success" = "Mod Skin 생성 및 적용 완료: %@";
+"modskin.studio.locked_title" = "Mod Skin 3D 제작 기능 잠김";
+"modskin.studio.locked_detail" = "Mod Skin 3D 기능은 7일, 30일, 영구 키 또는 ServerKey에서 관리자가 허용한 키만 사용할 수 있습니다.";
+"modskin.studio.locked_badge" = "7일 / 30일 / 영구 키 전용";
+"modskin.studio.locked_short" = "잠김";
+"modskin.studio.refresh_permission" = "키 권한 다시 확인";
 
 "patch.error.wrong_password" = "비밀번호가 올바르지 않습니다.";
 

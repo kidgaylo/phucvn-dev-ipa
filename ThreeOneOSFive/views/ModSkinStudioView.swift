@@ -12,6 +12,7 @@ struct ModSkinStudioView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.appLanguage) private var language
     @EnvironmentObject private var store: PatchProjectStore
+    @EnvironmentObject private var keyAuthManager: KeyAuthManager
 
     let initialGameCategory: PatchGameCategory
 
@@ -21,6 +22,7 @@ struct ModSkinStudioView: View {
     @State private var isWebLoading = true
     @State private var statusBanner: ModSkinStatusBanner?
     @State private var isProcessingPackage = false
+    @State private var isRefreshingPermission = false
 
     // Native JSON API state
     @State private var manifest: ModSkinManifest = ModSkinManifest(
@@ -61,16 +63,20 @@ struct ModSkinStudioView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                topBar
-                if let banner = statusBanner {
-                    bannerView(banner)
-                        .padding(.horizontal, AppTheme.pageInset)
-                        .padding(.bottom, 8)
-                }
-                if mode == .webStudio {
-                    webStudioContent
+                if !keyAuthManager.canUseModSkin3D {
+                    lockedModSkinView
                 } else {
-                    nativeStudioContent
+                    topBar
+                    if let banner = statusBanner {
+                        bannerView(banner)
+                            .padding(.horizontal, AppTheme.pageInset)
+                            .padding(.bottom, 8)
+                    }
+                    if mode == .webStudio {
+                        webStudioContent
+                    } else {
+                        nativeStudioContent
+                    }
                 }
             }
             .background { AppPageBackground() }
@@ -83,7 +89,19 @@ struct ModSkinStudioView: View {
                     .foregroundStyle(AppTheme.goldSoft)
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    if mode == .webStudio {
+                    if !keyAuthManager.canUseModSkin3D {
+                        Button {
+                            Task {
+                                isRefreshingPermission = true
+                                defer { isRefreshingPermission = false }
+                                await keyAuthManager.refreshCatalogNow()
+                            }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .foregroundStyle(AppTheme.goldSoft)
+                        }
+                        .disabled(isRefreshingPermission)
+                    } else if mode == .webStudio {
                         Button {
                             webReloadToken = UUID()
                         } label: {
@@ -103,7 +121,14 @@ struct ModSkinStudioView: View {
                 }
             }
             .task {
-                await loadManifestIfNeeded()
+                if keyAuthManager.canUseModSkin3D {
+                    await loadManifestIfNeeded()
+                }
+            }
+            .onChange(of: keyAuthManager.canUseModSkin3D) { allowed in
+                if allowed {
+                    Task { await loadManifestIfNeeded() }
+                }
             }
             .onChange(of: mode) { newMode in
                 if newMode == .nativePicker && catalogItems.isEmpty {
@@ -124,6 +149,77 @@ struct ModSkinStudioView: View {
             }
         }
         .tint(AppTheme.gold)
+    }
+
+    private var lockedModSkinView: some View {
+        VStack(spacing: 18) {
+            Spacer()
+            AppRowIcon(
+                systemName: "lock.shield.fill",
+                tint: AppTheme.warning,
+                symbolSize: 28,
+                frameSize: 64
+            )
+            VStack(spacing: 8) {
+                Text(language.text("modskin.studio.locked_title"))
+                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                Text(language.text("modskin.studio.locked_detail"))
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(AppTheme.subduedText)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+            }
+            if let masked = keyAuthManager.licenseInfo?.keyMasked, !masked.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "key.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(AppTheme.goldSoft)
+                    Text(masked)
+                        .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.white)
+                    Text("·")
+                        .foregroundStyle(AppTheme.subduedText)
+                    Text(keyAuthManager.formattedRemainingTime(language: language))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(AppTheme.goldSoft)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(AppTheme.consoleBackground, in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(AppTheme.hairline, lineWidth: 1)
+                }
+            }
+            Button {
+                Task {
+                    isRefreshingPermission = true
+                    defer { isRefreshingPermission = false }
+                    await keyAuthManager.refreshCatalogNow()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    if isRefreshingPermission {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(AppTheme.pageBackground)
+                    } else {
+                        Image(systemName: "arrow.clockwise.circle.fill")
+                    }
+                    Text(language.text("modskin.studio.refresh_permission"))
+                }
+                .font(.system(size: 14, weight: .heavy, design: .rounded))
+                .foregroundStyle(AppTheme.pageBackground)
+                .padding(.horizontal, 22)
+                .padding(.vertical, 12)
+                .background(AppTheme.goldGradient, in: Capsule())
+            }
+            .buttonStyle(AppPressableStyle())
+            .disabled(isRefreshingPermission)
+            Spacer()
+        }
+        .padding(.horizontal, AppTheme.pageInset)
     }
 
     private var topBar: some View {
@@ -591,6 +687,7 @@ struct ModSkinStudioView: View {
     }
 
     private func exportAndApplyFromNative() async {
+        guard keyAuthManager.canUseModSkin3D else { return }
         guard !isProcessingPackage else { return }
         isProcessingPackage = true
         statusBanner = ModSkinStatusBanner(
@@ -632,6 +729,7 @@ struct ModSkinStudioView: View {
     }
 
     private func handleBridgePayload(_ payload: ModSkinBridgePayload) async {
+        guard keyAuthManager.canUseModSkin3D else { return }
         guard !payload.aimIncluded else {
             statusBanner = ModSkinStatusBanner(
                 message: ModSkinStudioError.containsDisallowedContent.localizedDescription ?? "Invalid",
@@ -693,6 +791,7 @@ struct ModSkinStudioView: View {
     }
 
     private func downloadAndApply(remoteURL: URL, preferredFilename: String?) async {
+        guard keyAuthManager.canUseModSkin3D else { return }
         guard !isProcessingPackage else { return }
         isProcessingPackage = true
         defer { isProcessingPackage = false }

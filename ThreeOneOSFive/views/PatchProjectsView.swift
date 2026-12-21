@@ -350,7 +350,10 @@ struct PatchProjectsView: View {
                         Button {
                             showModSkinStudio = true
                         } label: {
-                            Label(language.text("modskin.studio.open_button"), systemImage: "wand.and.stars")
+                            Label(
+                                language.text("modskin.studio.open_button"),
+                                systemImage: keyAuthManager.canUseModSkin3D ? "wand.and.stars" : "lock.fill"
+                            )
                         }
                         Button {
                             showCreate = true
@@ -406,6 +409,7 @@ struct PatchProjectsView: View {
             .fullScreenCover(isPresented: $showModSkinStudio) {
                 ModSkinStudioView(initialGameCategory: selectedGameCategory)
                     .environmentObject(store)
+                    .environmentObject(keyAuthManager)
                     .environment(\.appLanguage, language)
             }
             .sheet(isPresented: $showCreate) {
@@ -919,13 +923,14 @@ struct PatchProjectsView: View {
     }
 
     private var modSkinStudioBanner: some View {
-        Button {
+        let isAllowed = keyAuthManager.canUseModSkin3D
+        return Button {
             showModSkinStudio = true
         } label: {
             HStack(spacing: 14) {
                 AppRowIcon(
-                    systemName: "wand.and.stars",
-                    tint: AppTheme.gold,
+                    systemName: isAllowed ? "wand.and.stars" : "lock.fill",
+                    tint: isAllowed ? AppTheme.gold : AppTheme.subduedText,
                     symbolSize: 20,
                     frameSize: 48
                 )
@@ -933,30 +938,39 @@ struct PatchProjectsView: View {
                     Text(language.text("modskin.studio.banner_title"))
                         .font(.system(size: 15, weight: .heavy, design: .rounded))
                         .foregroundStyle(.white)
-                    Text(language.text("modskin.studio.banner_detail"))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(AppTheme.subduedText)
-                        .lineLimit(2)
+                    Text(isAllowed
+                        ? language.text("modskin.studio.banner_detail")
+                        : language.text("modskin.studio.locked_badge")
+                    )
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(AppTheme.subduedText)
+                    .lineLimit(2)
                 }
                 Spacer(minLength: 6)
-                Text(language.text("modskin.studio.open_short"))
+                Text(language.text(isAllowed ? "modskin.studio.open_short" : "modskin.studio.locked_short"))
                     .font(.system(size: 11, weight: .heavy, design: .rounded))
-                    .foregroundStyle(AppTheme.pageBackground)
+                    .foregroundStyle(isAllowed ? AppTheme.pageBackground : AppTheme.subduedText)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(AppTheme.goldGradient, in: Capsule())
+                    .background(
+                        isAllowed ? AnyShapeStyle(AppTheme.goldGradient) : AnyShapeStyle(Color.white.opacity(0.08)),
+                        in: Capsule()
+                    )
             }
             .padding(14)
             .background(
                 LinearGradient(
-                    colors: [AppTheme.gold.opacity(0.14), AppTheme.consoleBackground],
+                    colors: [
+                        (isAllowed ? AppTheme.gold : AppTheme.subduedText).opacity(0.14),
+                        AppTheme.consoleBackground
+                    ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 ),
                 in: RoundedRectangle(cornerRadius: 20, style: .continuous)
             )
             .overlay { StudioGlassHighlight(cornerRadius: 20, intensity: 0.9) }
-            .overlay { AppCardBorder(cornerRadius: 20, highlightGold: true) }
+            .overlay { AppCardBorder(cornerRadius: 20, highlightGold: isAllowed) }
         }
         .buttonStyle(AppPressableStyle())
     }

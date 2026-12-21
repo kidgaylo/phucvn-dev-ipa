@@ -33,6 +33,11 @@
 "modskin.studio.downloading" = "Đang tải file .3105 về máy...";
 "modskin.studio.applying" = "Đang cài đặt & áp dụng Mod Skin vào game...";
 "modskin.studio.applied_success" = "Đã tạo & áp dụng Mod Skin thành công: %@";
+"modskin.studio.locked_title" = "Tính năng Tạo Mod Skin 3D bị khóa";
+"modskin.studio.locked_detail" = "Tính năng Tạo Mod Skin 3D chỉ dành cho Key 7 ngày, 30 ngày, Vĩnh viễn hoặc Key được Admin cấp quyền trên ServerKey.";
+"modskin.studio.locked_badge" = "Chỉ dành cho Key 7 ngày / 30 ngày / Vĩnh viễn";
+"modskin.studio.locked_short" = "Bị khóa";
+"modskin.studio.refresh_permission" = "Kiểm tra lại quyền Key";
 
 "patch.error.wrong_password" = "Sai mật khẩu.";
 

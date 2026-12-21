@@ -156,6 +156,13 @@ final class KeyAuthManager: ObservableObject {
         lockWithSessionWipe(message: nil)
     }
 
+    var canUseModSkin3D: Bool {
+        guard case .unlocked = phase, let license = licenseInfo, license.valid else {
+            return false
+        }
+        return license.modSkin3DAllowed
+    }
+
     func formattedRemainingTime(language: AppLanguage, now: Date = Date()) -> String {
         if licenseInfo?.isPermanent == true {
             return language.text("gate.permanent_label")

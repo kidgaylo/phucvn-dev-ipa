@@ -82,6 +82,7 @@ struct LicenseSummary {
     role: String,
     used_devices: usize,
     max_devices: u32,
+    modskin_3d_allowed: bool,
 }
 
 impl Default for LicenseSummary {
@@ -96,6 +97,7 @@ impl Default for LicenseSummary {
             role: String::new(),
             used_devices: 0,
             max_devices: 0,
+            modskin_3d_allowed: false,
         }
     }
 }
@@ -121,6 +123,16 @@ pub fn compare_semver(a: &str, b: &str) -> std::cmp::Ordering {
     pa.resize(len, 0);
     pb.resize(len, 0);
     pa.cmp(&pb)
+}
+
+fn is_key_modskin_3d_allowed(rec: &crate::storage::LicenseKeyRecord) -> bool {
+    if let Some(explicit) = rec.modskin_3d_allowed {
+        return explicit;
+    }
+    match duration_to_seconds(&rec.duration) {
+        None => true,
+        Some(secs) => secs >= (7 * 86_400),
+    }
 }
 
 fn duration_to_seconds(dur: &str) -> Option<i64> {
@@ -803,6 +815,8 @@ pub fn handle_v3_request(
                     .unwrap_or_else(|| format_vn_time(exp_ts))
             };
 
+            let modskin_3d_allowed = is_key_modskin_3d_allowed(rec);
+
             Ok(KeyCheckOutcome::Ok(LicenseSummary {
                 valid: true,
                 key_masked: mask_key(&rec.key),
@@ -813,6 +827,7 @@ pub fn handle_v3_request(
                 role: rec.role.clone(),
                 used_devices: rec.devices.len(),
                 max_devices: max_dev,
+                modskin_3d_allowed,
             }))
         })
         .map_err(|_| (500, json!({"error": "License database error"})))?;

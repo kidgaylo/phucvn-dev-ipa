@@ -13,6 +13,7 @@ struct SecLicenseInfo: Equatable {
     let role: String
     let usedDevices: Int
     let maxDevices: Int
+    let modSkin3DAllowed: Bool
 }
 
 struct SecPresetStatus: Equatable {
@@ -558,7 +559,8 @@ final class SecCoreBridge {
                 isPermanent: (licDict["is_permanent"] as? Bool) ?? false,
                 role: (licDict["role"] as? String) ?? "",
                 usedDevices: (licDict["used_devices"] as? NSNumber)?.intValue ?? 0,
-                maxDevices: (licDict["max_devices"] as? NSNumber)?.intValue ?? 0
+                maxDevices: (licDict["max_devices"] as? NSNumber)?.intValue ?? 0,
+                modSkin3DAllowed: (licDict["modskin_3d_allowed"] as? Bool) ?? false
             )
         }
 

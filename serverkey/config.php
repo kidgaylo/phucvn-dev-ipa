@@ -934,6 +934,11 @@ function normalizeKey(&$k) {
     } else {
         $k['download_approved'] = !empty($k['download_approved']);
     }
+    if (!array_key_exists('modskin_3d_allowed', $k) || $k['modskin_3d_allowed'] === null) {
+        $k['modskin_3d_allowed'] = defaultKeyModSkin3DAllowed($k);
+    } else {
+        $k['modskin_3d_allowed'] = !empty($k['modskin_3d_allowed']);
+    }
     $k['bonus_seconds'] = intval($k['bonus_seconds'] ?? 0);
     if (!isset($k['devices']) || !is_array($k['devices'])) {
         $k['devices'] = [];
@@ -958,6 +963,28 @@ function isKeyDownloadApproved(array $k): bool {
         return true;
     }
     return !empty($k['download_approved']);
+}
+
+function defaultKeyModSkin3DAllowed(array $k): bool {
+    if (isKeyPermanentRecord($k)) {
+        return true;
+    }
+    $durRaw = $k['duration'] ?? ($k['days'] ?? '30d');
+    if (is_numeric($durRaw)) {
+        return intval($durRaw) >= 7;
+    }
+    $secs = keyDurationSeconds($durRaw);
+    if ($secs === null) {
+        return true;
+    }
+    return $secs >= (7 * 86400);
+}
+
+function isKeyModSkin3DAllowed(array $k): bool {
+    if (array_key_exists('modskin_3d_allowed', $k) && $k['modskin_3d_allowed'] !== null) {
+        return !empty($k['modskin_3d_allowed']);
+    }
+    return defaultKeyModSkin3DAllowed($k);
 }
 
 function keyDurationSeconds($dur): ?int {

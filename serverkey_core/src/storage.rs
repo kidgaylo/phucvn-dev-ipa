@@ -385,6 +385,8 @@ pub struct LicenseKeyRecord {
     #[serde(default = "default_true")]
     pub download_approved: bool,
     #[serde(default)]
+    pub modskin_3d_allowed: Option<bool>,
+    #[serde(default)]
     pub pending_attempt: Option<Value>,
     #[serde(default)]
     pub bound_packages: Vec<String>,

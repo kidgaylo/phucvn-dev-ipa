@@ -81,6 +81,8 @@ pub struct LicenseInfo {
     pub used_devices: usize,
     #[serde(default)]
     pub max_devices: u32,
+    #[serde(default)]
+    pub modskin_3d_allowed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
