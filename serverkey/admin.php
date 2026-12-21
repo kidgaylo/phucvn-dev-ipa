@@ -632,6 +632,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         } else {
             $expiry = calculateExpiryDate($uDuration);
 
+            $newApiKey = in_array($uRole, ['seller', 'admin'], true) ? ('SLK_' . bin2hex(random_bytes(20))) : '';
             upsertUser([
                 'id' => time() . random_int(100, 999),
                 'username' => $uName,
@@ -645,14 +646,14 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                 'is_active' => true,
                 'expiry_date' => $expiry,
                 'created_at' => date('Y-m-d H:i:s'),
-                'api_key' => '',
+                'api_key' => $newApiKey,
                 'last_login' => null,
                 'last_ip' => '',
                 'is_hwid_blocked' => false
             ]);
             $durLabel = formatDurationLabel($uDuration);
             addLog('admin', $actor, "Thêm tài khoản mới: {$uName} ({$uRole}, Hạn: {$durLabel})");
-            $msg = "Đã thêm thành công tài khoản: {$uName} (Hạn: {$durLabel})";
+            $msg = "Đã thêm thành công tài khoản: {$uName} (Hạn: {$durLabel})" . ($newApiKey !== '' ? " · API Key: {$newApiKey}" : '');
         }
     }
 
@@ -790,6 +791,48 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                 addLog('UNBAN_SELLER_KEYS', $actor, "Mở khóa {$changed}/{$matched} key được duyệt bởi seller {$targetSeller}");
                 $msg = "Đã mở khóa lại {$changed} key (tổng {$matched} key) do Seller {$targetSeller} duyệt!";
             }
+        }
+    }
+
+    // 4d. Tạo / Đổi / Thu hồi API Key duyệt Key cho tài khoản Seller/Admin hoặc Master Admin
+    elseif ($act === 'generate_user_api_key' || $act === 'revoke_user_api_key') {
+        $uName = strtolower(trim((string)($_POST['username'] ?? '')));
+        $isRevoke = ($act === 'revoke_user_api_key');
+        $newTok = $isRevoke ? '' : ('SLK_' . bin2hex(random_bytes(20)));
+        $updated = withLockedJson(USERS_FILE, [], function (&$users, &$dirty) use ($uName, $newTok) {
+            foreach ($users as $i => $u) {
+                if (strtolower(trim((string)($u['username'] ?? ''))) === $uName) {
+                    $users[$i]['api_key'] = $newTok;
+                    $dirty = true;
+                    return true;
+                }
+            }
+            return false;
+        });
+        if ($updated) {
+            if ($isRevoke) {
+                addLog('API_KEY_REVOKE', $actor, "Thu hồi API Key duyệt Key của tài khoản {$uName}");
+                $msg = "Đã thu hồi API Key của tài khoản {$uName}.";
+            } else {
+                addLog('API_KEY_GENERATE', $actor, "Cấp/đổi API Key duyệt Key mới cho tài khoản {$uName}");
+                $msg = "Đã cấp API Key mới cho {$uName}: {$newTok}";
+            }
+        } else {
+            $error = "Không tìm thấy tài khoản {$uName}.";
+        }
+    }
+
+    elseif ($act === 'generate_master_approve_api_key' || $act === 'revoke_master_approve_api_key') {
+        $isRevoke = ($act === 'revoke_master_approve_api_key');
+        $newTok = $isRevoke ? '' : ('ADM_' . bin2hex(random_bytes(20)));
+        $settings['approve_api_key'] = $newTok;
+        saveSettings($settings);
+        if ($isRevoke) {
+            addLog('API_KEY_REVOKE_MASTER', $actor, 'Thu hồi Master API Key duyệt Key (api_approve.php)');
+            $msg = 'Đã thu hồi Master API Key duyệt Key.';
+        } else {
+            addLog('API_KEY_GENERATE_MASTER', $actor, 'Tạo/đổi Master API Key duyệt Key (api_approve.php)');
+            $msg = "Đã tạo Master API Key duyệt Key mới: {$newTok}";
         }
     }
 
@@ -2088,7 +2131,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
     $returnTab = trim((string)($_POST['return_tab'] ?? ''));
     if (in_array($returnTab, ['keysTab', 'securityTab', 'usersTab', 'settingsTab', 'logsTab'], true)) {
         $tabParam = $returnTab;
-    } elseif (in_array($act, ['add_user', 'delete_user', 'toggle_status', 'reset_hwid', 'kick_user_session', 'extend_user'])) {
+    } elseif (in_array($act, ['add_user', 'delete_user', 'toggle_status', 'reset_hwid', 'kick_user_session', 'extend_user', 'generate_user_api_key', 'revoke_user_api_key', 'generate_master_approve_api_key', 'revoke_master_approve_api_key'], true)) {
         $tabParam = 'usersTab';
     } elseif (in_array($act, ['update_settings', 'reset_master_hwid'])) {
         $tabParam = 'settingsTab';
@@ -4044,6 +4087,79 @@ if ($isLoggedIn) {
                     <a href="seller.php" target="_blank" class="btn btn-sm" style="background: rgba(168,85,247,0.22); color: #e9d5ff; border: 1px solid rgba(168,85,247,0.45);"><i class="fa-solid fa-arrow-up-right-from-square"></i> Mở seller.php</a>
                 </div>
 
+                <?php
+                    $masterApproveApiKey = trim((string)($settings['approve_api_key'] ?? ''));
+                    $apiScheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+                    $apiHost = trim((string)($_SERVER['HTTP_HOST'] ?? '20-10.store'));
+                    $apiBasePath = rtrim(str_replace('\\', '/', dirname((string)($_SERVER['SCRIPT_NAME'] ?? '/admin.php'))), '/');
+                    $approveApiEndpoint = $apiScheme . '://' . $apiHost . ($apiBasePath === '' ? '' : $apiBasePath) . '/api_approve.php';
+                ?>
+                <div style="background: rgba(15, 23, 42, 0.65); border: 1px solid rgba(34, 211, 238, 0.32); border-radius: 10px; padding: 12px 14px; margin-bottom: 14px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+                        <div style="font-size: 12.5px; color: #e2e8f0;">
+                            <i class="fa-solid fa-plug" style="color: #22d3ee;"></i>
+                            <strong>API Duyệt Key Từ Xa &amp; Prompt Kết Nối:</strong>
+                            <code style="color: #38bdf8; margin-left: 4px;"><?= htmlspecialchars($approveApiEndpoint) ?></code>
+                        </div>
+                        <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
+                            <?php if ($masterApproveApiKey !== ''): ?>
+                                <span class="code-box" style="font-size: 11px; color: #fde68a; border-color: rgba(251,191,36,0.4);"><?= htmlspecialchars($masterApproveApiKey) ?></span>
+                                <button type="button" class="btn btn-sm" style="background: rgba(34,211,238,0.16); color: #22d3ee; border: 1px solid rgba(34,211,238,0.35);" onclick="navigator.clipboard.writeText('<?= htmlspecialchars($masterApproveApiKey, ENT_QUOTES) ?>'); this.innerHTML='<i class=\'fa-solid fa-check\'></i> Đã Copy Key'; setTimeout(() => this.innerHTML='<i class=\'fa-regular fa-copy\'></i> Copy Master Key', 1500);">
+                                    <i class="fa-regular fa-copy"></i> Copy Master Key
+                                </button>
+                                <form method="POST" style="display:inline;" onsubmit="return confirm('Thu hồi Master API Key hiện tại? Hệ thống đang dùng key này sẽ ngừng kết nối.');">
+                                    <?= csrfField() ?>
+                                    <input type="hidden" name="action" value="revoke_master_approve_api_key">
+                                    <input type="hidden" name="return_tab" value="usersTab">
+                                    <button type="submit" class="btn btn-danger btn-sm" title="Thu hồi Master API Key"><i class="fa-solid fa-ban"></i></button>
+                                </form>
+                            <?php endif; ?>
+                            <form method="POST" style="display:inline;">
+                                <?= csrfField() ?>
+                                <input type="hidden" name="action" value="generate_master_approve_api_key">
+                                <input type="hidden" name="return_tab" value="usersTab">
+                                <button type="submit" class="btn btn-primary btn-sm">
+                                    <i class="fa-solid fa-key"></i> <?= $masterApproveApiKey !== '' ? 'Đổi Master API Key' : 'Tạo Master API Key' ?>
+                                </button>
+                            </form>
+                            <button type="button" class="btn btn-sm" style="background: rgba(168,85,247,0.2); color: #e9d5ff; border: 1px solid rgba(168,85,247,0.45);" onclick="var p = document.getElementById('approveApiPromptBox'); p.style.display = (p.style.display === 'none' ? 'block' : 'none');">
+                                <i class="fa-solid fa-terminal"></i> Xem Prompt Kết Nối
+                            </button>
+                        </div>
+                    </div>
+                    <div id="approveApiPromptBox" style="display: none; margin-top: 12px; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 10px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; gap: 8px; flex-wrap: wrap;">
+                            <span style="font-size: 11.5px; color: #94a3b8;">Copy Prompt dưới đây gửi cho AI hoặc Dev để kết nối web/bot với API duyệt Key (gửi cho Seller thì thay token bằng <code style="color:#c084fc;">SLK_...</code> của Seller đó):</span>
+                            <button type="button" id="copyApprovePromptBtn" class="btn btn-success btn-sm" onclick="copyApproveApiPrompt()">
+                                <i class="fa-regular fa-copy"></i> Copy Prompt Kết Nối
+                            </button>
+                        </div>
+                        <textarea id="approveApiPromptTextarea" readonly class="form-input" style="width: 100%; min-height: 170px; font-family: monospace; font-size: 11.5px; line-height: 1.45; color: #cbd5e1;"><?php
+                            $promptApiKeyPlaceholder = $masterApproveApiKey !== '' ? $masterApproveApiKey : 'SLK_HOAC_ADM_API_KEY_CUA_BAN';
+                            echo htmlspecialchars(
+"Hãy kết nối hệ thống/website/bot của tôi tới API Duyệt Key PHUCVN:
+- Endpoint: {$approveApiEndpoint}
+- Header xác thực: X-Api-Key: {$promptApiKeyPlaceholder} (hoặc Authorization: Bearer {$promptApiKeyPlaceholder})
+- Content-Type: application/json
+
+Các API cần gọi:
+1. Kiểm tra kết nối:
+   GET {$approveApiEndpoint}?action=ping
+2. Duyệt Key khách đưa:
+   POST {$approveApiEndpoint}
+   Body JSON: {\"action\": \"approve\", \"key\": \"<MA_KEY>\"}
+3. Kiểm tra trạng thái 1 Key:
+   POST {$approveApiEndpoint}
+   Body JSON: {\"action\": \"status\", \"key\": \"<MA_KEY>\"}
+4. Lấy danh sách Key tài khoản này đã duyệt (kèm tìm kiếm q):
+   GET {$approveApiEndpoint}?action=my_approved&q=&limit=50
+
+Lưu API Key ở biến môi trường backend (không lộ ra frontend JS). Xử lý ok=true -> hiện thông tin key (duration_label, download_approved_at, download_approved_by); ok=false -> hiển thị message lỗi từ server."
+                            );
+                        ?></textarea>
+                    </div>
+                </div>
+
                 <div class="table-responsive">
                     <table>
                         <thead>
@@ -4089,6 +4205,18 @@ if ($isLoggedIn) {
                                                 <?php if ($uSellerStats['revoked'] > 0): ?>
                                                     · <span style="color: #f87171;"><?= (int)$uSellerStats['revoked'] ?> đã ban</span>
                                                 <?php endif; ?>
+                                            </div>
+                                        <?php endif; ?>
+                                        <?php $uApiKey = trim((string)($u['api_key'] ?? '')); ?>
+                                        <?php if ($uApiKey !== ''): ?>
+                                            <div style="margin-top: 5px; display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap;">
+                                                <span class="code-box" style="font-size: 10px; color: #fde68a; border-color: rgba(251,191,36,0.35);" title="<?= htmlspecialchars($uApiKey) ?>">API: <?= htmlspecialchars(substr($uApiKey, 0, 12)) ?>...</span>
+                                                <button type="button" class="btn btn-sm" style="padding: 2px 6px; font-size: 10px; background: rgba(251,191,36,0.16); color: #fde68a;" onclick="navigator.clipboard.writeText('<?= htmlspecialchars($uApiKey, ENT_QUOTES) ?>'); this.innerHTML='<i class=\'fa-solid fa-check\'></i>'; setTimeout(() => this.innerHTML='<i class=\'fa-regular fa-copy\'></i>', 1200);" title="Copy API Key riêng của tài khoản này">
+                                                    <i class="fa-regular fa-copy"></i>
+                                                </button>
+                                                <button type="button" class="btn btn-sm" style="padding: 2px 6px; font-size: 10px; background: rgba(168,85,247,0.18); color: #e9d5ff;" onclick="copySellerPromptWithKey('<?= htmlspecialchars($uApiKey, ENT_QUOTES) ?>', '<?= htmlspecialchars($u['username'], ENT_QUOTES) ?>')" title="Copy Prompt kết nối API dùng sẵn API Key của Seller này">
+                                                    Prompt
+                                                </button>
                                             </div>
                                         <?php endif; ?>
                                     </td>
@@ -4176,6 +4304,28 @@ if ($isLoggedIn) {
                                                         <input type="hidden" name="username" value="<?= htmlspecialchars($u['username']) ?>">
                                                         <button type="submit" class="btn btn-success btn-sm" style="white-space: nowrap;" title="Mở khóa lại toàn bộ Key của seller này">
                                                             <i class="fa-solid fa-unlock-keyhole"></i> Mở Key (<?= (int)$uSellerStats['revoked'] ?>)
+                                                        </button>
+                                                    </form>
+                                                <?php endif; ?>
+                                            <?php endif; ?>
+                                            <?php if ($isSellerRole || strtolower((string)($u['role'] ?? '')) === 'admin'): ?>
+                                                <form method="POST" style="display:inline;" onsubmit="return confirm('<?= $uApiKey !== '' ? 'Đổi' : 'Tạo' ?> API Key duyệt Key mới cho <?= htmlspecialchars($u['username'], ENT_QUOTES) ?>?');">
+                                                    <?= csrfField() ?>
+                                                    <input type="hidden" name="action" value="generate_user_api_key">
+                                                    <input type="hidden" name="return_tab" value="usersTab">
+                                                    <input type="hidden" name="username" value="<?= htmlspecialchars($u['username']) ?>">
+                                                    <button type="submit" class="btn btn-sm" style="background: rgba(251,191,36,0.16); color: #fde68a; border: 1px solid rgba(251,191,36,0.35); white-space: nowrap;" title="<?= $uApiKey !== '' ? 'Đổi API Key mới' : 'Tạo API Key riêng để kết nối API duyệt Key' ?>">
+                                                        <i class="fa-solid fa-key"></i> <?= $uApiKey !== '' ? 'Đổi API' : 'Tạo API' ?>
+                                                    </button>
+                                                </form>
+                                                <?php if ($uApiKey !== ''): ?>
+                                                    <form method="POST" style="display:inline;" onsubmit="return confirm('Thu hồi API Key của <?= htmlspecialchars($u['username'], ENT_QUOTES) ?>?');">
+                                                        <?= csrfField() ?>
+                                                        <input type="hidden" name="action" value="revoke_user_api_key">
+                                                        <input type="hidden" name="return_tab" value="usersTab">
+                                                        <input type="hidden" name="username" value="<?= htmlspecialchars($u['username']) ?>">
+                                                        <button type="submit" class="btn btn-sm" style="background: rgba(239,68,68,0.14); color: #fca5a5; border: 1px solid rgba(239,68,68,0.3);" title="Thu hồi API Key này">
+                                                            <i class="fa-solid fa-link-slash"></i>
                                                         </button>
                                                     </form>
                                                 <?php endif; ?>
@@ -4405,6 +4555,36 @@ if ($isLoggedIn) {
     </div>
 
     <script>
+        function copyApproveApiPrompt() {
+            var ta = document.getElementById('approveApiPromptTextarea');
+            var btn = document.getElementById('copyApprovePromptBtn');
+            if (!ta) return;
+            navigator.clipboard.writeText(ta.value).then(function() {
+                if (btn) {
+                    var orig = btn.innerHTML;
+                    btn.innerHTML = '<i class="fa-solid fa-check"></i> ĐÃ COPY PROMPT!';
+                    setTimeout(function() { btn.innerHTML = orig; }, 1600);
+                }
+            });
+        }
+
+        function copySellerPromptWithKey(apiKeyVal, sellerName) {
+            var endpoint = <?= json_encode($approveApiEndpoint ?? 'https://20-10.store/api_approve.php', JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES) ?>;
+            var promptText = "Hãy kết nối hệ thống/website/bot của tôi tới API Duyệt Key PHUCVN (tài khoản Seller: " + sellerName + "):\n"
+                + "- Endpoint: " + endpoint + "\n"
+                + "- Header xác thực: X-Api-Key: " + apiKeyVal + " (hoặc Authorization: Bearer " + apiKeyVal + ")\n"
+                + "- Content-Type: application/json\n\n"
+                + "Các API cần gọi:\n"
+                + "1. Kiểm tra kết nối: GET " + endpoint + "?action=ping\n"
+                + "2. Duyệt Key khách đưa: POST " + endpoint + " với JSON {\"action\": \"approve\", \"key\": \"<MA_KEY>\"}\n"
+                + "3. Kiểm tra trạng thái 1 Key: POST " + endpoint + " với JSON {\"action\": \"status\", \"key\": \"<MA_KEY>\"}\n"
+                + "4. Xem danh sách Key tài khoản này đã duyệt: GET " + endpoint + "?action=my_approved&q=&limit=50\n\n"
+                + "Lưu API Key ở biến môi trường backend (không lộ ra frontend JS).";
+            navigator.clipboard.writeText(promptText).then(function() {
+                alert('Đã copy Prompt kết nối API (kèm sẵn API Key của ' + sellerName + ')!');
+            });
+        }
+
         var SELLER_KEYS_MAP = <?= json_encode($approverKeysMap, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?>;
         var currentSellerModalKey = '';
 
