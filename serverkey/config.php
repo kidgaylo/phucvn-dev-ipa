@@ -929,6 +929,191 @@ function verifyAdminCredentials(string $username, string $password, array $setti
     return authenticateAndBindAdminAccount($username, $password, $settings, $devInfo, $clientIp);
 }
 
+function authenticateAndBindSellerAccount(string $username, string $password, array $settings, array $devInfo, string $clientIp): array {
+    $envUser = envValue('ADMIN_USERNAME', '');
+    $envHash = envValue('ADMIN_PASS_HASH', '');
+    $useCustomUi = !empty($settings['admin_credentials_custom']) && trim((string)($settings['admin_pass_hash'] ?? '')) !== '';
+    $targetUser = $useCustomUi
+        ? (string)($settings['admin_user'] ?? '')
+        : ($envUser !== '' ? $envUser : (string)($settings['admin_user'] ?? ''));
+    $targetHash = $useCustomUi
+        ? (string)($settings['admin_pass_hash'] ?? '')
+        : ($envHash !== '' ? $envHash : (string)($settings['admin_pass_hash'] ?? ''));
+
+    $devHwid = (string)($devInfo['hwid'] ?? '');
+    if ($devHwid === '' || findActiveBannedDevice($devHwid) !== null) {
+        return ['ok' => false, 'code' => 'DEVICE_BANNED', 'username' => $username, 'error' => 'Thiết bị này đã bị Admin cấm vĩnh viễn khỏi hệ thống!'];
+    }
+
+    if ($targetUser !== '' && hash_equals($targetUser, $username) && verifyUserPassword($password, $targetHash)) {
+        return withLockedJson(MASTER_SESSION_FILE, [], function (&$master, &$dirty) use ($devInfo, $clientIp, $targetUser) {
+            $sessToken = bin2hex(random_bytes(32));
+            $master['seller_session_token'] = $sessToken;
+            $master['seller_ua_hash'] = $devInfo['ua_hash'];
+            $master['seller_last_login'] = date('Y-m-d H:i:s');
+            $master['seller_last_ip'] = $clientIp;
+            $dirty = true;
+            return [
+                'ok' => true,
+                'code' => 'OK',
+                'username' => $targetUser,
+                'role' => 'admin',
+                'is_master' => true,
+                'session_token' => $sessToken,
+                'hwid' => $devInfo['hwid'],
+                'fp_hash' => $devInfo['fp_hash'],
+                'ua_hash' => $devInfo['ua_hash'],
+                'device_label' => $devInfo['label'],
+                'error' => '',
+            ];
+        });
+    }
+
+    $enforceHwid = !array_key_exists('bind_hwid', $settings) || !empty($settings['bind_hwid']);
+    $targetLower = strtolower(trim($username));
+
+    return withLockedJson(USERS_FILE, [], function (&$users, &$dirty) use ($targetLower, $password, $devInfo, $clientIp, $enforceHwid) {
+        foreach ($users as $i => $u) {
+            if (strtolower(trim((string)($u['username'] ?? ''))) !== $targetLower) {
+                continue;
+            }
+            if (empty($u['is_active'])) {
+                return ['ok' => false, 'code' => 'ACCOUNT_LOCKED', 'username' => (string)$u['username'], 'error' => 'Tài khoản Seller này đã bị khóa!'];
+            }
+            if (!verifyUserPassword($password, (string)($u['password'] ?? ''))) {
+                return ['ok' => false, 'code' => 'BAD_CREDENTIALS', 'username' => (string)$u['username'], 'error' => 'Sai tài khoản hoặc mật khẩu!'];
+            }
+            $role = strtolower(trim((string)($u['role'] ?? 'member')));
+            if (!in_array($role, ['seller', 'admin'], true)) {
+                return ['ok' => false, 'code' => 'NO_SELLER_ROLE', 'username' => (string)$u['username'], 'error' => 'Tài khoản này chưa được cấp quyền Seller duyệt Key!'];
+            }
+            if (!empty($u['expiry_date']) && $u['expiry_date'] !== 'permanent') {
+                if (new DateTime() > new DateTime((string)$u['expiry_date'])) {
+                    return ['ok' => false, 'code' => 'EXPIRED', 'username' => (string)$u['username'], 'error' => 'Tài khoản Seller này đã hết hạn!'];
+                }
+            }
+
+            $boundHwid = trim((string)($u['hwid'] ?? ''));
+            if ($boundHwid !== '' && findActiveBannedDevice($boundHwid) !== null) {
+                return ['ok' => false, 'code' => 'DEVICE_BANNED', 'username' => (string)$u['username'], 'error' => 'Thiết bị liên kết với tài khoản này đang bị Ban vĩnh viễn!'];
+            }
+            if (!empty($u['is_hwid_blocked'])) {
+                return ['ok' => false, 'code' => 'HWID_BLOCKED', 'username' => (string)$u['username'], 'error' => 'Thiết bị của tài khoản này đang bị chặn truy cập!'];
+            }
+
+            if ($enforceHwid && $boundHwid !== '' && !hash_equals(strtolower($boundHwid), strtolower($devInfo['hwid']))) {
+                return [
+                    'ok' => false,
+                    'code' => 'HWID_MISMATCH',
+                    'username' => (string)$u['username'],
+                    'error' => "Tài khoản Seller chỉ đăng nhập được trên 1 thiết bị đã gắn ({$boundHwid}). Liên hệ Admin bấm Reset HWID nếu muốn đổi máy.",
+                ];
+            }
+
+            $sessToken = bin2hex(random_bytes(32));
+            $effectiveHwid = ($enforceHwid && $boundHwid !== '') ? $boundHwid : $devInfo['hwid'];
+            $users[$i]['hwid'] = $effectiveHwid;
+            $users[$i]['device_fp_hash'] = $devInfo['fp_hash'];
+            $users[$i]['device_label'] = $devInfo['label'];
+            $users[$i]['last_login'] = date('Y-m-d H:i:s');
+            $users[$i]['last_ip'] = $clientIp;
+            $users[$i]['active_session_token'] = $sessToken;
+            $users[$i]['active_ua_hash'] = $devInfo['ua_hash'];
+            $dirty = true;
+
+            return [
+                'ok' => true,
+                'code' => 'OK',
+                'username' => (string)$u['username'],
+                'role' => $role,
+                'is_master' => false,
+                'session_token' => $sessToken,
+                'hwid' => $effectiveHwid,
+                'fp_hash' => $devInfo['fp_hash'],
+                'ua_hash' => $devInfo['ua_hash'],
+                'device_label' => $devInfo['label'],
+                'error' => '',
+            ];
+        }
+        return ['ok' => false, 'code' => 'BAD_CREDENTIALS', 'username' => $username, 'error' => 'Sai tài khoản hoặc mật khẩu!'];
+    });
+}
+
+function verifyCurrentSellerSession(array $settings, array $devInfo): array {
+    if (empty($_SESSION['seller_logged_in'])) {
+        return ['valid' => false, 'reason' => ''];
+    }
+    $username = (string)($_SESSION['seller_current_user'] ?? '');
+    $sessToken = (string)($_SESSION['seller_session_token'] ?? '');
+    $sessHwid = (string)($_SESSION['seller_device_hwid'] ?? '');
+    $sessFpHash = (string)($_SESSION['seller_device_fp_hash'] ?? '');
+    $sessUaHash = (string)($_SESSION['seller_ua_hash'] ?? '');
+    $isMaster = !empty($_SESSION['seller_is_master']);
+
+    if ($username === '' || $sessToken === '' || $sessHwid === '' || $sessUaHash === '') {
+        return ['valid' => false, 'reason' => 'Phiên đăng nhập không hợp lệ. Vui lòng đăng nhập lại!'];
+    }
+    if (!hash_equals($sessUaHash, (string)($devInfo['ua_hash'] ?? ''))) {
+        return ['valid' => false, 'reason' => 'Phát hiện đổi trình duyệt/thiết bị. Phiên đã bị đăng xuất!'];
+    }
+    if (empty($devInfo['has_valid_cookie'])) {
+        return ['valid' => false, 'reason' => 'Cookie xác thực thiết bị bị mất hoặc sai chữ ký. Vui lòng đăng nhập lại!'];
+    }
+    $recomputedHwid = deriveAccountHwidFromParts((string)$devInfo['dev_id'], $sessFpHash);
+    if (!hash_equals(strtolower($sessHwid), strtolower($recomputedHwid))) {
+        return ['valid' => false, 'reason' => 'Định danh thiết bị không khớp với phiên làm việc!'];
+    }
+    if (findActiveBannedDevice($sessHwid) !== null) {
+        return ['valid' => false, 'reason' => 'Thiết bị này đã bị Ban khỏi hệ thống!'];
+    }
+
+    if ($isMaster) {
+        $master = readJsonFile(MASTER_SESSION_FILE, []);
+        $storedToken = (string)($master['seller_session_token'] ?? '');
+        if ($storedToken === '' || !hash_equals($storedToken, $sessToken)) {
+            return ['valid' => false, 'reason' => 'Phiên Seller đã hết hạn. Vui lòng đăng nhập lại!'];
+        }
+        return ['valid' => true, 'reason' => ''];
+    }
+
+    $user = findUserByUsername($username);
+    $role = strtolower(trim((string)($user['role'] ?? '')));
+    if (!$user || empty($user['is_active']) || !in_array($role, ['seller', 'admin'], true)) {
+        return ['valid' => false, 'reason' => 'Tài khoản Seller đã bị khóa hoặc thu hồi quyền!'];
+    }
+    if (!empty($user['expiry_date']) && $user['expiry_date'] !== 'permanent') {
+        if (new DateTime() > new DateTime((string)$user['expiry_date'])) {
+            return ['valid' => false, 'reason' => 'Tài khoản Seller đã hết hạn!'];
+        }
+    }
+    $storedToken = (string)($user['active_session_token'] ?? '');
+    if ($storedToken === '' || !hash_equals($storedToken, $sessToken)) {
+        return ['valid' => false, 'reason' => 'Phiên đăng nhập đã bị thu hồi hoặc vừa đăng nhập ở máy khác!'];
+    }
+    $boundHwid = trim((string)($user['hwid'] ?? ''));
+    if ($boundHwid === '' || !hash_equals(strtolower($boundHwid), strtolower($sessHwid))) {
+        return ['valid' => false, 'reason' => 'Liên kết thiết bị HWID của tài khoản Seller đã thay đổi!'];
+    }
+    return ['valid' => true, 'reason' => ''];
+}
+
+function logoutSellerSession(string $username, bool $isMaster, string $sessionToken): void {
+    if ($sessionToken === '') {
+        return;
+    }
+    if ($isMaster) {
+        withLockedJson(MASTER_SESSION_FILE, [], function (&$master, &$dirty) use ($sessionToken) {
+            if (hash_equals((string)($master['seller_session_token'] ?? ''), $sessionToken)) {
+                $master['seller_session_token'] = '';
+                $dirty = true;
+            }
+            return true;
+        });
+        return;
+    }
+    logoutAdminSession($username, false, $sessionToken);
+}
+
 function normalizeKey(&$k) {
     if (!isset($k['max_devices'])) {
         $k['max_devices'] = 1;

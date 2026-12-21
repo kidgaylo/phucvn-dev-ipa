@@ -618,7 +618,10 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
     if ($act === 'add_user') {
         $uName = strtolower(trim($_POST['username'] ?? ''));
         $uPass = trim($_POST['password'] ?? '');
-        $uRole = trim($_POST['role'] ?? 'member');
+        $uRole = strtolower(trim((string)($_POST['role'] ?? 'member')));
+        if (!in_array($uRole, ['vip', 'member', 'seller', 'admin'], true)) {
+            $uRole = 'member';
+        }
         $uHwid = trim($_POST['hwid'] ?? '');
         $uDuration = trim($_POST['duration'] ?? '30d');
 
@@ -3840,6 +3843,7 @@ if ($isLoggedIn) {
                             <select name="role" class="form-select">
                                 <option value="vip">VIP Member</option>
                                 <option value="member">Thành Viên Thường</option>
+                                <option value="seller">Seller (Chỉ duyệt Key — seller.php)</option>
                                 <option value="admin">Quản Trị Viên (Admin)</option>
                             </select>
                         </div>
@@ -3866,8 +3870,12 @@ if ($isLoggedIn) {
                         <button type="submit" class="btn btn-primary btn-sm"><i class="fa-solid fa-search"></i> Tìm</button>
                     </form>
                 </div>
-                <div style="font-size: 12px; color: #94a3b8; margin-bottom: 14px; background: rgba(6, 182, 212, 0.08); border: 1px solid rgba(6, 182, 212, 0.2); border-radius: 8px; padding: 9px 12px;">
+                <div style="font-size: 12px; color: #94a3b8; margin-bottom: 10px; background: rgba(6, 182, 212, 0.08); border: 1px solid rgba(6, 182, 212, 0.2); border-radius: 8px; padding: 9px 12px;">
                     <i class="fa-solid fa-shield-halved" style="color: #22d3ee;"></i> <strong>Chế độ 1 Tài Khoản = 1 Thiết Bị:</strong> Khi tài khoản đăng nhập lần đầu sẽ tự động khóa chặt vào HWID thiết bị đó. Mọi máy khác đăng nhập cùng tài khoản sẽ bị chặn ngay lập tức cho đến khi bạn bấm nút <strong>Reset HWID</strong> (<i class="fa-solid fa-arrows-rotate"></i>).
+                </div>
+                <div style="font-size: 12px; color: #e9d5ff; margin-bottom: 14px; background: rgba(168, 85, 247, 0.1); border: 1px solid rgba(168, 85, 247, 0.3); border-radius: 8px; padding: 9px 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+                    <span><i class="fa-solid fa-store" style="color: #c084fc;"></i> <strong>Trang duyệt Key riêng cho Seller:</strong> Tài khoản hạng <code style="color:#38bdf8;">Seller</code> đăng nhập tại <code style="color:#38bdf8;">seller.php</code> (chỉ có quyền bấm <strong>Duyệt Key</strong>, không vào được Admin).</span>
+                    <a href="seller.php" target="_blank" class="btn btn-sm" style="background: rgba(168,85,247,0.22); color: #e9d5ff; border: 1px solid rgba(168,85,247,0.45);"><i class="fa-solid fa-arrow-up-right-from-square"></i> Mở seller.php</a>
                 </div>
 
                 <div class="table-responsive">
@@ -3895,6 +3903,8 @@ if ($isLoggedIn) {
                                     <td>
                                         <?php if (($u['role'] ?? '') === 'admin'): ?>
                                             <span class="badge" style="background: rgba(239,68,68,0.2); color: #f87171;">ADMIN</span>
+                                        <?php elseif (strtolower((string)($u['role'] ?? '')) === 'seller'): ?>
+                                            <span class="badge" style="background: rgba(168,85,247,0.22); color: #c084fc; border: 1px solid rgba(168,85,247,0.4);">SELLER · DUYỆT KEY</span>
                                         <?php elseif (($u['role'] ?? '') === 'vip'): ?>
                                             <span class="badge badge-vip">VIP</span>
                                         <?php else: ?>
