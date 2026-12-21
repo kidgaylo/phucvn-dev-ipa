@@ -86,7 +86,42 @@ GET https://20-10.store/api_approve.php?action=my_approved&q=&limit=50
 X-Api-Key: SLK_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
-### E. Chỉ dành cho Master Admin API Key (`ADM_...`)
+### E. Reset Key / Reset thiết bị đổi máy (`reset_key` hoặc `reset`)
+```http
+POST https://20-10.store/api_approve.php
+Content-Type: application/json
+X-Api-Key: SLK_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+{
+  "action": "reset_key",
+  "key": "PHUCVN-30D-ABCD-EF12",
+  "mode": "hwid"
+}
+```
+- **Seller (`SLK_...`)**: mặc định `mode: "hwid"` — chỉ được reset những Key do chính Seller đó duyệt (`NOT_YOUR_KEY` nếu khác người duyệt), chỉ gỡ toàn bộ thiết bị (`devices = []`) để khách đổi máy và **giữ nguyên thời hạn đang chạy**.
+- **Admin (`ADM_...`)**: hỗ trợ cả `mode: "full"` (mặc định — reset sạch thiết bị + làm mới thời hạn về chưa sử dụng) và `mode: "hwid"` cho mọi Key.
+
+Response `200`:
+```json
+{
+  "ok": true,
+  "code": "KEY_RESET",
+  "message": "Đã Reset thiết bị HWID (giữ nguyên thời hạn hiện tại) cho Key PHUCVN-30D-ABCD-EF12 (đã gỡ 1 máy)!",
+  "data": {
+    "key": "PHUCVN-30D-ABCD-EF12",
+    "reset_mode": "hwid",
+    "devices_cleared": 1,
+    "expiry_preserved": true,
+    "status": "active",
+    "devices_count": 0,
+    "max_devices": 1,
+    "duration": "30d",
+    "duration_label": "30 Ngày"
+  }
+}
+```
+
+### F. Chỉ dành cho Master Admin API Key (`ADM_...`)
 - Hủy duyệt Key: `{ "action": "revoke", "key": "PHUCVN-30D-ABCD-EF12" }`
 - Ban tất cả Key của 1 Seller: `{ "action": "ban_seller_keys", "username": "hdungzzz06" }`
 
@@ -124,8 +159,14 @@ Gửi header HTTP ở mọi request (lưu API Key ở biến môi trường back
 - Lấy danh sách Key do chính tài khoản này đã duyệt (kèm tìm kiếm theo `q`):
   GET https://20-10.store/api_approve.php?action=my_approved&q=<TU_KHOA>&limit=50
 
+- Reset Key / Gỡ thiết bị đổi máy cho khách:
+  POST https://20-10.store/api_approve.php
+  Body JSON: { "action": "reset_key", "key": "<MA_KEY>", "mode": "hwid" }
+  (Seller chỉ reset được key do chính mình duyệt ở mode "hwid" — gỡ thiết bị, giữ nguyên thời hạn; nếu dùng Master Admin API Key thì truyền thêm "mode": "full" nếu muốn reset cả thời hạn về mới).
+
 Yêu cầu giao diện & luồng:
 - Có ô nhập Mã Key + nút "Duyệt Key" gọi backend gửi POST sang `api_approve.php` (action: `approve`).
-- Hiện kết quả duyệt rõ ràng (thời hạn, thời gian duyệt, trạng thái).
+- Có nút "Reset Key (Đổi máy)" gọi action `reset_key` (hiển thị số máy đã gỡ từ `data.devices_cleared`).
+- Hiện kết quả duyệt/reset rõ ràng (thời hạn, thời gian duyệt, trạng thái).
 - Có bảng lịch sử các Key tài khoản này đã duyệt lấy từ `action=my_approved` và ô tìm kiếm nhanh.
 ```

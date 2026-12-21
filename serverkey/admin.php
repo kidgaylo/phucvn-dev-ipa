@@ -4153,6 +4153,10 @@ Các API cần gọi:
    Body JSON: {\"action\": \"status\", \"key\": \"<MA_KEY>\"}
 4. Lấy danh sách Key tài khoản này đã duyệt (kèm tìm kiếm q):
    GET {$approveApiEndpoint}?action=my_approved&q=&limit=50
+5. Reset thiết bị / Reset Key (khách đổi máy):
+   POST {$approveApiEndpoint}
+   Body JSON: {\"action\": \"reset_key\", \"key\": \"<MA_KEY>\", \"mode\": \"hwid\"}
+   (Seller chỉ reset được key do chính mình duyệt ở mode \"hwid\" — gỡ máy, giữ hạn; Admin Master API Key dùng được cả \"full\" để reset cả thời hạn).
 
 Lưu API Key ở biến môi trường backend (không lộ ra frontend JS). Xử lý ok=true -> hiện thông tin key (duration_label, download_approved_at, download_approved_by); ok=false -> hiển thị message lỗi từ server."
                             );
@@ -4578,7 +4582,8 @@ Lưu API Key ở biến môi trường backend (không lộ ra frontend JS). X�
                 + "1. Kiểm tra kết nối: GET " + endpoint + "?action=ping\n"
                 + "2. Duyệt Key khách đưa: POST " + endpoint + " với JSON {\"action\": \"approve\", \"key\": \"<MA_KEY>\"}\n"
                 + "3. Kiểm tra trạng thái 1 Key: POST " + endpoint + " với JSON {\"action\": \"status\", \"key\": \"<MA_KEY>\"}\n"
-                + "4. Xem danh sách Key tài khoản này đã duyệt: GET " + endpoint + "?action=my_approved&q=&limit=50\n\n"
+                + "4. Xem danh sách Key tài khoản này đã duyệt: GET " + endpoint + "?action=my_approved&q=&limit=50\n"
+                + "5. Reset thiết bị Key (đổi máy cho key do seller này duyệt): POST " + endpoint + " với JSON {\"action\": \"reset_key\", \"key\": \"<MA_KEY>\", \"mode\": \"hwid\"}\n\n"
                 + "Lưu API Key ở biến môi trường backend (không lộ ra frontend JS).";
             navigator.clipboard.writeText(promptText).then(function() {
                 alert('Đã copy Prompt kết nối API (kèm sẵn API Key của ' + sellerName + ')!');

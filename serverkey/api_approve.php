@@ -291,8 +291,8 @@ if ($action === 'ban_seller_keys') {
     ]);
 }
 
-if (!in_array($action, ['approve', 'status', 'revoke'], true)) {
-    apiApproveRespond(400, ['ok' => false, 'code' => 'UNKNOWN_ACTION', 'message' => 'Action không hợp lệ. Hỗ trợ: ping, approve, status, my_approved, revoke, ban_seller_keys.']);
+if (!in_array($action, ['approve', 'status', 'revoke', 'reset_key', 'reset'], true)) {
+    apiApproveRespond(400, ['ok' => false, 'code' => 'UNKNOWN_ACTION', 'message' => 'Action không hợp lệ. Hỗ trợ: ping, approve, status, my_approved, reset_key, revoke, ban_seller_keys.']);
 }
 
 $keyCode = strtoupper(trim((string)($input['key'] ?? '')));
@@ -360,6 +360,100 @@ if ($action === 'revoke') {
     }
     addLog('API_REVOKE_KEY', $actor, "API hủy duyệt Key {$keyCode}", $clientIp);
     apiApproveRespond(200, ['ok' => true, 'code' => 'KEY_REVOKED_APPROVAL', 'message' => "Đã khóa quyền tải file của Key {$keyCode}."]);
+}
+
+if ($action === 'reset_key' || $action === 'reset') {
+    $requestedMode = strtolower(trim((string)($input['mode'] ?? ($isAdmin ? 'full' : 'hwid'))));
+    if (!in_array($requestedMode, ['hwid', 'full'], true)) {
+        apiApproveRespond(400, ['ok' => false, 'code' => 'INVALID_MODE', 'message' => 'Mode reset không hợp lệ (chỉ hỗ trợ "hwid" hoặc "full").']);
+    }
+    if (!$isAdmin && $requestedMode === 'full') {
+        apiApproveRespond(403, ['ok' => false, 'code' => 'ADMIN_ONLY', 'message' => 'Tài khoản Seller chỉ được reset thiết bị (mode: "hwid"), không được reset lại toàn bộ thời hạn.']);
+    }
+
+    $resetRes = withLockedJson(KEYS_FILE, [], function (&$keys, &$dirty) use ($keyCode, $isAdmin, $actorTag, $requestedMode) {
+        foreach ($keys as &$k) {
+            if (strtoupper(trim((string)($k['key'] ?? ''))) !== $keyCode) {
+                continue;
+            }
+            $approvedByLower = strtolower(trim((string)($k['download_approved_by'] ?? '')));
+            if (!$isAdmin && $approvedByLower !== strtolower($actorTag)) {
+                return [
+                    'ok' => false,
+                    'found' => true,
+                    'http' => 403,
+                    'code' => 'NOT_YOUR_KEY',
+                    'message' => "Bạn chỉ được phép Reset các Key do chính tài khoản {$actorTag} đã duyệt!",
+                ];
+            }
+            $status = strtolower((string)($k['status'] ?? 'active'));
+            if (!$isAdmin && in_array($status, ['banned', 'disabled', 'revoked'], true)) {
+                return [
+                    'ok' => false,
+                    'found' => true,
+                    'http' => 403,
+                    'code' => 'KEY_REVOKED',
+                    'message' => "Key {$keyCode} đang bị Admin khóa/thu hồi nên không thể Reset!",
+                ];
+            }
+
+            $clearedDevices = is_array($k['devices'] ?? null) ? count($k['devices']) : 0;
+            $k['devices'] = [];
+            $k['used_by'] = null;
+            $k['is_used'] = false;
+            unset($k['pending_attempt']);
+
+            if ($requestedMode === 'full') {
+                $k['used_at'] = null;
+                $k['activated_at'] = null;
+                $k['expiry_date'] = null;
+                $k['expiry_ts'] = 0;
+                $k['expires_at'] = null;
+                $k['bonus_seconds'] = 0;
+                $k['status'] = 'active';
+                $k['is_banned'] = false;
+                unset($k['banned_by_seller_purge'], $k['banned_at']);
+            }
+            $dirty = true;
+
+            $modeText = ($requestedMode === 'full')
+                ? 'toàn bộ về trạng thái mới (xóa thiết bị + làm mới thời hạn)'
+                : 'thiết bị HWID (giữ nguyên thời hạn hiện tại)';
+            return [
+                'ok' => true,
+                'found' => true,
+                'http' => 200,
+                'code' => 'KEY_RESET',
+                'message' => "Đã Reset {$modeText} cho Key {$keyCode} (đã gỡ {$clearedDevices} máy)!",
+                'data' => [
+                    'key' => $keyCode,
+                    'reset_mode' => $requestedMode,
+                    'devices_cleared' => $clearedDevices,
+                    'expiry_preserved' => ($requestedMode === 'hwid'),
+                    'status' => strtolower((string)($k['status'] ?? 'active')),
+                    'devices_count' => 0,
+                    'max_devices' => intval($k['max_devices'] ?? 1),
+                    'duration' => (string)($k['duration'] ?? '30d'),
+                    'duration_label' => formatDurationLabel($k['duration'] ?? ($k['days'] ?? 30)),
+                ],
+            ];
+        }
+        unset($k);
+        return ['ok' => false, 'found' => false, 'http' => 404, 'code' => 'KEY_NOT_FOUND', 'message' => "Không tìm thấy mã Key: {$keyCode}"];
+    });
+
+    if (empty($resetRes['found'])) {
+        apiApproveCheckRateBucket($missBucket, 20, 300, 600, true);
+    }
+    if (!empty($resetRes['ok'])) {
+        addLog('API_RESET_KEY', $actorTag, "Reset Key {$keyCode} qua API (mode={$requestedMode}, cleared={$resetRes['data']['devices_cleared']})", $clientIp);
+    }
+    apiApproveRespond(intval($resetRes['http'] ?? 200), [
+        'ok' => !empty($resetRes['ok']),
+        'code' => (string)($resetRes['code'] ?? 'ERROR'),
+        'message' => (string)($resetRes['message'] ?? ''),
+        'data' => $resetRes['data'] ?? null,
+    ]);
 }
 
 // action === 'approve'
