@@ -29,6 +29,15 @@ struct HomeDashboardView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     heading.appEntrance(isVisible: hasAppeared, delay: 0.00)
                     heroPanel.appEntrance(isVisible: hasAppeared, delay: 0.04)
+                    if ExploitSupportPolicy.requiresProvisioningBundleIDNotice(
+                        major: AppInfo.versionTuple.major,
+                        minor: AppInfo.versionTuple.minor,
+                        patch: AppInfo.versionTuple.patch,
+                        build: AppInfo.osBuild
+                    ) {
+                        ProvisioningBundleIDNoticeCard(language: language)
+                            .appEntrance(isVisible: hasAppeared, delay: 0.06)
+                    }
                     licenseOverview.appEntrance(isVisible: hasAppeared, delay: 0.08)
                     quickAccess.appEntrance(isVisible: hasAppeared, delay: 0.12)
                     deviceOverview.appEntrance(isVisible: hasAppeared, delay: 0.16)

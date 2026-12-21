@@ -43,6 +43,18 @@
 "modskin.studio.verifying_key" = "Verifying Key with ServerKey...";
 "patch.error.server_auth_denied" = "%@";
 "gate.download_new_build_button" = "Download New Build";
+"provision.card_title" = "Certificate Bundle App ID";
+"provision.card_instruction" = "Your device is on iOS %@. Copy the Bundle App ID extracted from embedded.mobileprovision below and re-sign this app using that exact Bundle App ID (with Siri entitlement).";
+"provision.card_missing_provision" = "Your device is on iOS %@, but embedded.mobileprovision was not found. Re-sign the IPA with a certificate profile that includes Siri.";
+"provision.bundle_label" = "BUNDLE APP ID FROM .MOBILEPROVISION";
+"provision.copy_button" = "Copy";
+"provision.copied" = "Copied!";
+"provision.matched_tag" = "Bundle ID Matched";
+"provision.mismatch_tag" = "Re-sign with this ID";
+"provision.wildcard_tag" = "Wildcard Profile (*)";
+"provision.siri_ok" = "Siri: Granted";
+"provision.siri_missing" = "Siri: Missing";
+"provision.current_bundle" = "Signed as: %@";
 
 "patch.error.wrong_password" = "Incorrect password.";
 

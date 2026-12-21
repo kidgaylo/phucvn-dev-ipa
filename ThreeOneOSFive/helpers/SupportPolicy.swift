@@ -98,15 +98,138 @@ enum ExploitSupportPolicy {
         if major >= 17 && major <= 26 {
             return true
         }
-        if major == 27 {
-            return minor <= 3
+        if major >= 27 {
+            return true
         }
         return false
+    }
+
+    /// True on iOS 18.7.2–18.7.12+ (18.7.x where x>=2 / 18.8+) and iOS 27.3 release (`24C69`) or higher,
+    /// where users must sign the IPA with the exact App Bundle ID inside `.mobileprovision` (with Siri).
+    static func requiresProvisioningBundleIDNotice(
+        major: Int,
+        minor: Int,
+        patch: Int,
+        build: String
+    ) -> Bool {
+        if major == 18 {
+            return (minor == 7 && patch >= 2) || minor > 7
+        }
+        if major == 27 {
+            if minor == 3 {
+                return patch > 0 || !supportsWorseQuery(major: major, minor: minor, patch: patch, build: build)
+            }
+            return minor > 3
+        }
+        return major > 27
     }
 
     static func isSupported(major: Int, minor: Int, patch: Int, build: String) -> Bool {
         supportsKernelExploit(major: major, minor: minor, patch: patch)
             || supportsWorseQuery(major: major, minor: minor, patch: patch, build: build)
             || supportsBlobSwap(major: major, minor: minor, patch: patch)
+    }
+}
+
+struct ProvisioningBundleInfo: Equatable {
+    let foundProvision: Bool
+    let rawApplicationIdentifier: String
+    let teamIdentifier: String
+    let bundleAppID: String
+    let currentBundleID: String
+    let profileName: String
+    let hasSiriEntitlement: Bool
+    let isWildcard: Bool
+
+    var copyableBundleID: String {
+        if !bundleAppID.isEmpty && !isWildcard {
+            return bundleAppID
+        }
+        if !currentBundleID.isEmpty {
+            return currentBundleID
+        }
+        return bundleAppID
+    }
+
+    var matchesCurrentBundleID: Bool {
+        !isWildcard && !bundleAppID.isEmpty && bundleAppID == currentBundleID
+    }
+}
+
+enum ProvisioningProfileInspector {
+    static func inspect() -> ProvisioningBundleInfo {
+        let currentBundle = Bundle.main.bundleIdentifier ?? ""
+        let provURL = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")
+            ?? {
+                let direct = Bundle.main.bundleURL.appendingPathComponent("embedded.mobileprovision")
+                return FileManager.default.fileExists(atPath: direct.path) ? direct : nil
+            }()
+
+        guard let provURL,
+              let rawData = try? Data(contentsOf: provURL),
+              let startRange = rawData.range(of: Data("<plist".utf8)),
+              let endRange = rawData.range(of: Data("</plist>".utf8), in: startRange.lowerBound..<rawData.endIndex) else {
+            return ProvisioningBundleInfo(
+                foundProvision: false,
+                rawApplicationIdentifier: "",
+                teamIdentifier: "",
+                bundleAppID: "",
+                currentBundleID: currentBundle,
+                profileName: "",
+                hasSiriEntitlement: false,
+                isWildcard: false
+            )
+        }
+
+        let plistData = rawData[startRange.lowerBound..<endRange.upperBound]
+        guard let plist = try? PropertyListSerialization.propertyList(
+            from: Data(plistData),
+            options: [],
+            format: nil
+        ) as? [String: Any] else {
+            return ProvisioningBundleInfo(
+                foundProvision: true,
+                rawApplicationIdentifier: "",
+                teamIdentifier: "",
+                bundleAppID: "",
+                currentBundleID: currentBundle,
+                profileName: "",
+                hasSiriEntitlement: false,
+                isWildcard: false
+            )
+        }
+
+        let entitlements = plist["Entitlements"] as? [String: Any] ?? [:]
+        let rawAppID = ((entitlements["application-identifier"] as? String)
+            ?? (entitlements["com.apple.application-identifier"] as? String)
+            ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let teamFromList = (plist["TeamIdentifier"] as? [String])?.first
+        let teamFromEnt = entitlements["com.apple.developer.team-identifier"] as? String
+        let teamID = (teamFromList ?? teamFromEnt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let extractedBundleID: String
+        if !teamID.isEmpty && rawAppID.hasPrefix("\(teamID).") {
+            extractedBundleID = String(rawAppID.dropFirst(teamID.count + 1))
+        } else if let dotIdx = rawAppID.firstIndex(of: ".") {
+            extractedBundleID = String(rawAppID[rawAppID.index(after: dotIdx)...])
+        } else {
+            extractedBundleID = rawAppID
+        }
+
+        let hasSiri = (entitlements["com.apple.developer.siri"] as? Bool) ?? false
+        let profileName = (plist["Name"] as? String) ?? ""
+        let isWildcard = extractedBundleID == "*" || extractedBundleID.hasSuffix(".*")
+
+        return ProvisioningBundleInfo(
+            foundProvision: true,
+            rawApplicationIdentifier: rawAppID,
+            teamIdentifier: teamID,
+            bundleAppID: extractedBundleID,
+            currentBundleID: currentBundle,
+            profileName: profileName,
+            hasSiriEntitlement: hasSiri,
+            isWildcard: isWildcard
+        )
     }
 }

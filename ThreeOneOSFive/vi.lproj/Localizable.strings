@@ -43,6 +43,18 @@
 "modskin.studio.verifying_key" = "Đang xác thực Key với ServerKey...";
 "patch.error.server_auth_denied" = "%@";
 "gate.download_new_build_button" = "Tải bản build mới";
+"provision.card_title" = "Bundle App ID chứng chỉ";
+"provision.card_instruction" = "Máy bạn đang chạy iOS %@. Hãy sao chép Bundle App ID đọc từ file .mobileprovision bên dưới rồi ký lại app (ESign / GBox / Scarlet) đúng bằng Bundle App ID này (kèm quyền Siri).";
+"provision.card_missing_provision" = "Máy bạn đang chạy iOS %@, nhưng chưa tìm thấy embedded.mobileprovision trong app. Hãy ký lại IPA bằng chứng chỉ có file .mobileprovision (kèm quyền Siri).";
+"provision.bundle_label" = "BUNDLE APP ID TRONG CHỨNG CHỈ (.MOBILEPROVISION)";
+"provision.copy_button" = "Sao chép";
+"provision.copied" = "Đã sao chép!";
+"provision.matched_tag" = "Đã khớp Bundle ID";
+"provision.mismatch_tag" = "Cần ký đúng ID này";
+"provision.wildcard_tag" = "Chứng chỉ Wildcard (*)";
+"provision.siri_ok" = "Siri: Có";
+"provision.siri_missing" = "Siri: Thiếu";
+"provision.current_bundle" = "Đang ký: %@";
 
 "patch.error.wrong_password" = "Sai mật khẩu.";
 

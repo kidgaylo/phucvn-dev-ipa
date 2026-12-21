@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Shared visual language for the PHUCVN IPA DEV interface.
 /// Presentation-only components live here; file, patch and device services are untouched.
@@ -461,5 +462,133 @@ struct AppPressableStyle: ButtonStyle {
                 reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.78),
                 value: configuration.isPressed
             )
+    }
+}
+
+struct ProvisioningBundleIDNoticeCard: View {
+    let language: AppLanguage
+    @State private var copied = false
+
+    private var info: ProvisioningBundleInfo {
+        ProvisioningProfileInspector.inspect()
+    }
+
+    var body: some View {
+        let details = info
+        let osText = "\(AppInfo.osVersion) (\(AppInfo.osBuild))"
+        let copyValue = details.copyableBundleID
+        let allReady = details.foundProvision && details.hasSiriEntitlement && (details.matchesCurrentBundleID || details.isWildcard)
+
+        StudioPanel(highlightGold: true) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    AppRowIcon(
+                        systemName: allReady ? "checkmark.seal.fill" : "exclamationmark.triangle.fill",
+                        tint: allReady ? AppTheme.success : AppTheme.warning,
+                        symbolSize: 18,
+                        frameSize: 42
+                    )
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(language.text("provision.card_title"))
+                            .font(.system(size: 14, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                        Text("iOS \(osText)")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(AppTheme.goldSoft)
+                    }
+                    Spacer(minLength: 4)
+                }
+
+                Text(
+                    details.foundProvision
+                        ? language.text("provision.card_instruction", AppInfo.osVersion)
+                        : language.text("provision.card_missing_provision", AppInfo.osVersion)
+                )
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(AppTheme.subduedText)
+                .fixedSize(horizontal: false, vertical: true)
+
+                if !copyValue.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(language.text("provision.bundle_label"))
+                                .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                .tracking(0.8)
+                                .foregroundStyle(AppTheme.goldSoft)
+                            Spacer()
+                            if details.foundProvision {
+                                Text(
+                                    details.isWildcard
+                                        ? language.text("provision.wildcard_tag")
+                                        : (details.matchesCurrentBundleID
+                                            ? language.text("provision.matched_tag")
+                                            : language.text("provision.mismatch_tag"))
+                                )
+                                .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(
+                                    details.matchesCurrentBundleID ? AppTheme.success : AppTheme.warning
+                                )
+                            }
+                        }
+
+                        HStack(spacing: 10) {
+                            Text(copyValue)
+                                .font(.system(size: 13, weight: .bold, design: .monospaced))
+                                .foregroundStyle(.white)
+                                .textSelection(.enabled)
+                                .lineLimit(2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                            Button {
+                                UIPasteboard.general.string = copyValue
+                                copied = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                                    copied = false
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                        .font(.system(size: 11, weight: .bold))
+                                    Text(language.text(copied ? "provision.copied" : "provision.copy_button"))
+                                        .font(.system(size: 11, weight: .heavy, design: .rounded))
+                                }
+                                .foregroundStyle(AppTheme.pageBackground)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(
+                                    copied ? AnyShapeStyle(AppTheme.success) : AnyShapeStyle(AppTheme.goldGradient),
+                                    in: Capsule()
+                                )
+                            }
+                            .buttonStyle(AppPressableStyle())
+                        }
+                        .padding(11)
+                        .background(AppTheme.pageBackground.opacity(0.86), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(AppTheme.gold.opacity(0.35), lineWidth: 1)
+                        }
+                    }
+                }
+
+                if details.foundProvision {
+                    HStack(spacing: 8) {
+                        AppStatusPill(
+                            title: details.hasSiriEntitlement
+                                ? language.text("provision.siri_ok")
+                                : language.text("provision.siri_missing"),
+                            tint: details.hasSiriEntitlement ? AppTheme.success : AppTheme.danger
+                        )
+                        if !details.matchesCurrentBundleID && !details.isWildcard && !details.currentBundleID.isEmpty {
+                            Text(language.text("provision.current_bundle", details.currentBundleID))
+                                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                .foregroundStyle(AppTheme.subduedText)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                }
+            }
+        }
     }
 }

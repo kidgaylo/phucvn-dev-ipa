@@ -139,6 +139,17 @@ struct SettingsView: View {
                             SettingsRowDivider()
                             siriExploitStatusRow
                         }
+
+                        if ExploitSupportPolicy.requiresProvisioningBundleIDNotice(
+                            major: AppInfo.versionTuple.major,
+                            minor: AppInfo.versionTuple.minor,
+                            patch: AppInfo.versionTuple.patch,
+                            build: AppInfo.osBuild
+                        ) {
+                            SettingsRowDivider()
+                            ProvisioningBundleIDNoticeCard(language: language)
+                                .padding(.vertical, 6)
+                        }
                     }
 
                     SettingsGroup(title: language.text("settings.tools_maintenance")) {

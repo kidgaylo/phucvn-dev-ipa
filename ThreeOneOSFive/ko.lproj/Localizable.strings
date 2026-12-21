@@ -43,6 +43,18 @@
 "modskin.studio.verifying_key" = "ServerKey에서 키 인증 확인 중...";
 "patch.error.server_auth_denied" = "%@";
 "gate.download_new_build_button" = "새 빌드 다운로드";
+"provision.card_title" = "인증서 Bundle App ID";
+"provision.card_instruction" = "현재 기기는 iOS %@입니다. 아래 .mobileprovision에서 읽은 Bundle App ID를 복사하여 해당 Bundle App ID(및 Siri 권한)로 앱을 다시 서명하세요.";
+"provision.card_missing_provision" = "현재 기기는 iOS %@이지만 embedded.mobileprovision 파일을 찾을 수 없습니다. Siri 권한이 포함된 인증서 프로파일로 IPA를 다시 서명하세요.";
+"provision.bundle_label" = ".MOBILEPROVISION의 BUNDLE APP ID";
+"provision.copy_button" = "복사";
+"provision.copied" = "복사됨!";
+"provision.matched_tag" = "Bundle ID 일치";
+"provision.mismatch_tag" = "이 ID로 재서명 필요";
+"provision.wildcard_tag" = "와일드카드 (*)";
+"provision.siri_ok" = "Siri: 있음";
+"provision.siri_missing" = "Siri: 없음";
+"provision.current_bundle" = "현재 ID: %@";
 
 "patch.error.wrong_password" = "비밀번호가 올바르지 않습니다.";
 

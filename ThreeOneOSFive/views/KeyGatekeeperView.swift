@@ -539,6 +539,14 @@ struct KeyGatekeeperView: View {
                     if !manager.deviceFP.isEmpty {
                         fingerprintCard
                     }
+                    if ExploitSupportPolicy.requiresProvisioningBundleIDNotice(
+                        major: AppInfo.versionTuple.major,
+                        minor: AppInfo.versionTuple.minor,
+                        patch: AppInfo.versionTuple.patch,
+                        build: AppInfo.osBuild
+                    ) {
+                        ProvisioningBundleIDNoticeCard(language: language)
+                    }
                 }
                 .frame(maxWidth: 480)
                 .frame(maxWidth: .infinity)
