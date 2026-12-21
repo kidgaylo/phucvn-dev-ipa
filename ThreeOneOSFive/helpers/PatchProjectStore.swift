@@ -284,7 +284,7 @@ final class PatchProjectStore: ObservableObject {
         Task.detached(priority: .userInitiated) { [weak self] in
             if enabled {
                 do {
-                    try Self.verifyLiveServerKeyAuthorization(scope: "create_aim")
+                    let leaseCheck = Self.verifyAuthorizationForApply(scope: "create_aim")
                     let project = shouldSyncWorkspace
                         ? try PatchProjectLibrary.synchronizeWorkspace(item: item)
                         : baseProject
@@ -294,6 +294,12 @@ final class PatchProjectStore: ObservableObject {
                         projectID: projectID,
                         refreshedItems: refreshedItems
                     )
+                    if leaseCheck.needsBackgroundRefresh {
+                        Self.reverifyApplyAuthorizationInBackground(
+                            projectID: projectID,
+                            store: self
+                        )
+                    }
                 } catch let error as PatchPackageError {
                     await self?.failToggle(
                         projectID: projectID,
@@ -550,7 +556,8 @@ final class PatchProjectStore: ObservableObject {
     func importAndApplyModSkinPackage(
         data: Data,
         preferredFilename: String?,
-        autoApply: Bool = true
+        autoApply: Bool = true,
+        skipLiveAuthCheck: Bool = false
     ) async -> Result<String, PatchPackageError> {
         var waitedMs = 0
         while isBusy && waitedMs < 3000 {
@@ -565,54 +572,59 @@ final class PatchProjectStore: ObservableObject {
         defer { isBusy = false }
 
         do {
-            try await Task.detached(priority: .userInitiated) {
-                try Self.verifyLiveServerKeyAuthorization(scope: "create_modskin")
+            let existingURLsByID = Dictionary(items.map { ($0.id, $0.packageURL) }, uniquingKeysWith: { first, _ in first })
+            let outcome = try await Task.detached(priority: .userInitiated) {
+                if !skipLiveAuthCheck {
+                    try Self.verifyLiveServerKeyAuthorization(scope: "create_modskin")
+                }
+
+                let summary = try PatchPackageCodec.inspect(data)
+                let decoded: DecodedPatchPackage
+                if let contentKey = try PatchKeyStore.load(for: summary) {
+                    decoded = try PatchPackageCodec.decode(data, contentKey: contentKey)
+                } else {
+                    guard !summary.isPasswordProtected else {
+                        throw PatchPackageError.privatePatchRequiresPassword
+                    }
+                    decoded = try PatchPackageCodec.decode(data, password: nil)
+                }
+
+                if autoApply {
+                    if let oldReceipt = DevicePatchService.latestReceipt(projectID: summary.packageID) {
+                        try DevicePatchService.restore(receipt: oldReceipt, allowChangedTargets: true)
+                    }
+                    for conflictReceipt in DevicePatchService.conflictingReceipts(for: decoded.project) {
+                        try DevicePatchService.restore(receipt: conflictReceipt, allowChangedTargets: true)
+                    }
+                }
+
+                let existingURL = existingURLsByID[summary.packageID]
+                try PatchProjectLibrary.installImportedPackage(
+                    data: data,
+                    decoded: decoded,
+                    summary: summary,
+                    existingURL: existingURL,
+                    origin: nil
+                )
+
+                if autoApply {
+                    _ = try DevicePatchService.apply(project: decoded.project)
+                }
+
+                let loadedItems = PatchProjectLibrary.load()
+                let activeIDs = Self.computeActiveProjectIDs(from: loadedItems)
+                return (loadedItems, activeIDs, decoded.project.name)
             }.value
 
-            let summary = try PatchPackageCodec.inspect(data)
-            let decoded: DecodedPatchPackage
-            if let contentKey = try PatchKeyStore.load(for: summary) {
-                decoded = try PatchPackageCodec.decode(data, contentKey: contentKey)
-            } else {
-                guard !summary.isPasswordProtected else {
-                    throw PatchPackageError.privatePatchRequiresPassword
-                }
-                decoded = try PatchPackageCodec.decode(data, password: nil)
-            }
-
-            if autoApply {
-                if let oldReceipt = DevicePatchService.latestReceipt(projectID: summary.packageID) {
-                    try DevicePatchService.restore(receipt: oldReceipt, allowChangedTargets: true)
-                }
-                for conflictReceipt in DevicePatchService.conflictingReceipts(for: decoded.project) {
-                    try DevicePatchService.restore(receipt: conflictReceipt, allowChangedTargets: true)
-                }
-            }
-
-            let existingURL = existingPackageURL(for: summary.packageID)
-            try PatchProjectLibrary.installImportedPackage(
-                data: data,
-                decoded: decoded,
-                summary: summary,
-                existingURL: existingURL,
-                origin: nil
-            )
-
-            if autoApply {
-                _ = try DevicePatchService.apply(project: decoded.project)
-            }
-
-            let loadedItems = PatchProjectLibrary.load()
-            let activeIDs = Self.computeActiveProjectIDs(from: loadedItems)
             reloadGeneration += 1
-            items = loadedItems
-            activeProjectIDs = activeIDs
+            items = outcome.0
+            activeProjectIDs = outcome.1
 
             let displayName: String
             if let preferredFilename, !preferredFilename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 displayName = preferredFilename
             } else {
-                displayName = decoded.project.name
+                displayName = outcome.2
             }
             return .success(displayName)
         } catch let error as PatchPackageError {
@@ -959,7 +971,80 @@ final class PatchProjectStore: ObservableObject {
         }
     }
 
-    private nonisolated static func verifyLiveServerKeyAuthorization(scope: String) throws {
+    func markProjectApplied(_ projectID: UUID, needsReload: Bool = false) {
+        activeProjectIDs.insert(projectID)
+        if needsReload {
+            reload()
+        }
+    }
+
+    private struct VerifiedAuthorizationLease {
+        var verifiedAt: Date
+        var modSkinAllowed: Bool
+    }
+
+    private nonisolated static let authLeaseLock = NSLock()
+    private nonisolated(unsafe) static var authLease: VerifiedAuthorizationLease?
+    private nonisolated static let applyLeaseMaxAge: TimeInterval = 120
+    private nonisolated static let applyLeaseBackgroundRefreshAge: TimeInterval = 15
+
+    nonisolated static func recordVerifiedAuthorization(modSkinAllowed: Bool) {
+        authLeaseLock.lock()
+        authLease = VerifiedAuthorizationLease(
+            verifiedAt: Date(),
+            modSkinAllowed: modSkinAllowed
+        )
+        authLeaseLock.unlock()
+    }
+
+    nonisolated static func invalidateVerifiedAuthorization() {
+        authLeaseLock.lock()
+        authLease = nil
+        authLeaseLock.unlock()
+    }
+
+    @discardableResult
+    nonisolated static func verifyAuthorizationForApply(scope: String) throws -> (ok: Bool, needsBackgroundRefresh: Bool) {
+        let now = Date()
+        authLeaseLock.lock()
+        let currentLease = authLease
+        authLeaseLock.unlock()
+
+        if let currentLease {
+            let age = now.timeIntervalSince(currentLease.verifiedAt)
+            if age < applyLeaseMaxAge,
+               (scope != "create_modskin" || currentLease.modSkinAllowed) {
+                return (true, age >= applyLeaseBackgroundRefreshAge)
+            }
+        }
+
+        try verifyLiveServerKeyAuthorization(scope: scope)
+        return (true, false)
+    }
+
+    private nonisolated static func reverifyApplyAuthorizationInBackground(
+        projectID: UUID,
+        store: PatchProjectStore?
+    ) {
+        Task.detached(priority: .utility) {
+            do {
+                try verifyLiveServerKeyAuthorization(scope: "create_aim")
+            } catch let error as PatchPackageError {
+                if let receipt = DevicePatchService.latestReceipt(projectID: projectID) {
+                    try? DevicePatchService.restore(receipt: receipt, allowChangedTargets: true)
+                }
+                await MainActor.run {
+                    guard let store else { return }
+                    store.activeProjectIDs.remove(projectID)
+                    store.present(error)
+                }
+            } catch {
+                // Keep applied on transient offline errors while ticket stays valid.
+            }
+        }
+    }
+
+    nonisolated static func verifyLiveServerKeyAuthorization(scope: String) throws {
         let resp = SecCoreBridge.shared.authorizeAction(scope: scope)
         let modSkinOk = (scope == "create_modskin")
             ? (resp.license?.modSkin3DAllowed == true)
@@ -970,6 +1055,9 @@ final class PatchProjectStore: ObservableObject {
               resp.actionAuthorized,
               resp.license?.valid == true,
               modSkinOk else {
+            if !resp.serverOpen || resp.forceUpdate || resp.code == "KEY_REVOKED" || resp.code == "KEY_EXPIRED" || resp.code == "DEVICE_BANNED" || resp.code == "TAMPER_DETECTED" {
+                invalidateVerifiedAuthorization()
+            }
             let reason = resp.message.trimmingCharacters(in: .whitespacesAndNewlines)
             throw PatchPackageError.serverAuthorizationDenied(
                 reason.isEmpty
@@ -977,6 +1065,7 @@ final class PatchProjectStore: ObservableObject {
                     : reason
             )
         }
+        recordVerifiedAuthorization(modSkinAllowed: resp.license?.modSkin3DAllowed == true)
     }
 
     private nonisolated static func computeActiveProjectIDs(

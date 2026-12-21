@@ -270,6 +270,9 @@ final class KeyAuthManager: ObservableObject {
 
         if isAuthorized {
             KeychainLicenseVault.saveLicenseKey(key)
+            PatchProjectStore.recordVerifiedAuthorization(
+                modSkinAllowed: resp.license?.modSkin3DAllowed == true
+            )
             if licenseInfo != resp.license {
                 licenseInfo = resp.license
             }
@@ -350,6 +353,9 @@ final class KeyAuthManager: ObservableObject {
             && SecCoreBridge.shared.isActiveTicketValid(resp.ticket)
 
         if stillValid {
+            PatchProjectStore.recordVerifiedAuthorization(
+                modSkinAllowed: resp.license?.modSkin3DAllowed == true
+            )
             if licenseInfo != resp.license {
                 licenseInfo = resp.license
             }
@@ -439,6 +445,7 @@ final class KeyAuthManager: ObservableObject {
 
     private func lockSessionOnly() {
         cancelHeartbeatAndCountdown()
+        PatchProjectStore.invalidateVerifiedAuthorization()
         SecCoreBridge.shared.setRuntimeCrashEnforcementArmed(false)
         SecCoreBridge.shared.wipeSession()
         licenseInfo = nil

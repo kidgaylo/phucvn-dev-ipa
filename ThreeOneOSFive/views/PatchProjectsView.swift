@@ -1907,13 +1907,14 @@ private struct PatchProjectDetailView: View {
         isWorking = true
         Task.detached(priority: .userInitiated) {
             do {
-                let project = item.isWorkspaceSchema && item.canInspectContents
+                _ = try PatchProjectStore.verifyAuthorizationForApply(scope: "create_aim")
+                let isWorkspace = item.isWorkspaceSchema && item.canInspectContents
+                let project = isWorkspace
                     ? try PatchProjectLibrary.synchronizeWorkspace(item: item)
                     : baseProject
                 _ = try DevicePatchService.apply(project: project)
                 await MainActor.run {
-                    store.reload()
-                    store.refreshActivationStates()
+                    store.markProjectApplied(project.id, needsReload: isWorkspace)
                     isWorking = false
                     actionAlert = PatchStoreAlert(titleKey: "common.done", messageKey: "patch.applied_message")
                 }

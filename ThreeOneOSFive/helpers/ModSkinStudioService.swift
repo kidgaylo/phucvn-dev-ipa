@@ -215,6 +215,7 @@ enum ModSkinStudioService {
                 reason.isEmpty ? "Xác thực bản quyền ServerKey thất bại." : reason
             )
         }
+        PatchProjectStore.recordVerifiedAuthorization(modSkinAllowed: true)
 
         let rawBase = authResp.modSkinStudioURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawBase.isEmpty, var comps = URLComponents(string: rawBase) else {
@@ -246,6 +247,7 @@ enum ModSkinStudioService {
                 reason.isEmpty ? "Xác thực bản quyền ServerKey thất bại." : reason
             )
         }
+        PatchProjectStore.recordVerifiedAuthorization(modSkinAllowed: true)
     }
 
     static func extractModSkinDownloadID(from url: URL) -> String? {

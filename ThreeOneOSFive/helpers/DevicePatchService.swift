@@ -156,6 +156,20 @@ enum DevicePatchService {
         return PatchTransaction.conflictingReceipts(for: project, backupRoot: backupRoot)
     }
 
+    static func prewarmGameContainers(
+        bundleIDs: [String] = [
+            PatchGameCategory.ffvn.targetBundleID,
+            PatchGameCategory.ffth.targetBundleID
+        ]
+    ) {
+        for bundleID in bundleIDs {
+            if let path = ContainerStore.resolveAppContainerPath(bundleID: bundleID),
+               ContainerStore.isApplicationContainerPath(path) {
+                _ = ContainerStore.grantContainerAccess(path)
+            }
+        }
+    }
+
     private static func orderedBundleIdentifiers(in project: PatchProject) -> [String] {
         project.allBundleIdentifiers
     }

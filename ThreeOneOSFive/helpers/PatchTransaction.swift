@@ -96,6 +96,108 @@ enum PatchTransaction {
     private static let schemaVersion = 2
     private static let journalFilename = "journal.plist"
 
+    private struct IndexedProjectEntry {
+        let receipt: PatchTransactionReceipt?
+        let targetKeys: Set<String>
+    }
+
+    private static let indexLock = NSLock()
+    private static var receiptIndexByBackupRoot: [String: [UUID: IndexedProjectEntry]] = [:]
+
+    private static func normalizedBackupRootKey(_ backupRoot: URL) -> String {
+        PatchPathValidator.canonicalFileURL(backupRoot).path
+    }
+
+    private static func updateIndexCache(
+        backupRoot: URL,
+        projectID: UUID,
+        receipt: PatchTransactionReceipt?,
+        targetKeys: Set<String>
+    ) {
+        let rootKey = normalizedBackupRootKey(backupRoot)
+        indexLock.lock()
+        var byProject = receiptIndexByBackupRoot[rootKey] ?? [:]
+        byProject[projectID] = IndexedProjectEntry(receipt: receipt, targetKeys: targetKeys)
+        receiptIndexByBackupRoot[rootKey] = byProject
+        indexLock.unlock()
+    }
+
+    private static func readCachedProjectEntry(
+        backupRoot: URL,
+        projectID: UUID
+    ) -> IndexedProjectEntry? {
+        let rootKey = normalizedBackupRootKey(backupRoot)
+        indexLock.lock()
+        let entry = receiptIndexByBackupRoot[rootKey]?[projectID]
+        indexLock.unlock()
+        if let receipt = entry?.receipt,
+           !FileManager.default.fileExists(atPath: receipt.journalURL.path) {
+            invalidateIndexCache(backupRoot: backupRoot, projectID: projectID)
+            return nil
+        }
+        return entry
+    }
+
+    static func invalidateIndexCache(backupRoot: URL, projectID: UUID? = nil) {
+        let rootKey = normalizedBackupRootKey(backupRoot)
+        indexLock.lock()
+        if let projectID {
+            receiptIndexByBackupRoot[rootKey]?.removeValue(forKey: projectID)
+        } else {
+            receiptIndexByBackupRoot.removeValue(forKey: rootKey)
+        }
+        indexLock.unlock()
+    }
+
+    private static func scanLatestJournalEntry(
+        projectID: UUID,
+        backupRoot: URL,
+        fileManager: FileManager
+    ) -> IndexedProjectEntry {
+        let projectDirectory = backupRoot.appendingPathComponent(projectID.uuidString, isDirectory: true)
+        guard let directories = try? fileManager.contentsOfDirectory(
+            at: projectDirectory,
+            includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return IndexedProjectEntry(receipt: nil, targetKeys: [])
+        }
+
+        let sortedDirs = directories.sorted { lhs, rhs in
+            let lDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            let rDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            return lDate > rDate
+        }
+
+        var best: (journal: Journal, url: URL)?
+        for directory in sortedDirs {
+            let url = directory.appendingPathComponent(journalFilename)
+            guard let journal = try? readJournal(url),
+                  (minimumSchemaVersion...schemaVersion).contains(journal.schemaVersion),
+                  journal.status == .applied || journal.status == .prepared else {
+                continue
+            }
+            if best == nil || journal.createdAt > best!.journal.createdAt {
+                best = (journal, url)
+                // Because directories are sorted newest-first, a freshly .applied entry is newest.
+                if journal.status == .applied && sortedDirs.count <= 4 {
+                    break
+                }
+            }
+        }
+
+        guard let best else {
+            return IndexedProjectEntry(receipt: nil, targetKeys: [])
+        }
+        let receipt = PatchTransactionReceipt(
+            id: best.journal.transactionID,
+            projectID: best.journal.projectID,
+            journalURL: best.url
+        )
+        let keys = Set(best.journal.records.map { $0.bundleID + "\0" + $0.relativePath })
+        return IndexedProjectEntry(receipt: receipt, targetKeys: keys)
+    }
+
     static func apply(
         project: PatchProject,
         backupRoot: URL,
@@ -233,22 +335,17 @@ enum PatchTransaction {
                 var originalDigest: Data?
                 if let backupFilename {
                     let backupURL = transactionDirectory.appendingPathComponent(backupFilename)
-                    try copyFileSafely(
+                    originalDigest = try backupFileAndDigest(
                         from: resolved.target,
                         to: backupURL,
                         containerRoot: resolved.containerRoot,
                         fileManager: fileManager
                     )
-                    originalDigest = try digestFile(backupURL)
                 }
                 let replacementDigest = digest(resolved.rule.replacementData)
                 if let appliedFilename {
                     let appliedURL = transactionDirectory.appendingPathComponent(appliedFilename)
-                    try resolved.rule.replacementData.write(to: appliedURL, options: .atomic)
-                    guard try digestFile(appliedURL) == replacementDigest else {
-                        log("patch: staged digest mismatch for \(appliedURL.lastPathComponent)")
-                        throw PatchPackageError.applyFailed
-                    }
+                    try resolved.rule.replacementData.write(to: appliedURL)
                 }
                 records.append(Record(
                     ruleID: resolved.rule.id,
@@ -280,53 +377,75 @@ enum PatchTransaction {
             createdDirectories: createdDirectories
         )
         do {
-            try writeJournal(journal, to: journalURL)
+            try writeJournal(journal, to: journalURL, atomic: false)
         } catch {
             throw PatchPackageError.applyFailed
         }
 
         do {
+            var ensuredDirectories = Set<String>()
             for resolved in resolvedDirectories {
-                ContainerStore.ensurePathChainAccess(from: resolved.containerRoot, to: resolved.target)
-                ContainerStore.ensureDirectoryAccess(resolved.target.deletingLastPathComponent())
-                ContainerStore.ensureDirectoryAccess(resolved.target)
+                let parentPath = resolved.target.deletingLastPathComponent().path
+                if ensuredDirectories.insert(parentPath).inserted {
+                    ContainerStore.ensurePathChainAccess(from: resolved.containerRoot, to: resolved.target)
+                }
                 try ensureDirectoryExists(
                     resolved.target,
                     containerRoot: resolved.containerRoot,
                     fileManager: fileManager
                 )
-                ContainerStore.ensureDirectoryAccess(resolved.target)
+                if ensuredDirectories.insert(resolved.target.path).inserted {
+                    ContainerStore.ensureDirectoryAccess(resolved.target)
+                }
             }
             for (index, resolved) in resolvedRules.enumerated() {
-                ContainerStore.ensurePathChainAccess(from: resolved.containerRoot, to: resolved.target)
                 let parentDir = resolved.target.deletingLastPathComponent()
-                try ensureDirectoryExists(
-                    parentDir,
-                    containerRoot: resolved.containerRoot,
-                    fileManager: fileManager
-                )
+                let isNewParent = ensuredDirectories.insert(parentDir.path).inserted
+                if isNewParent {
+                    ContainerStore.ensurePathChainAccess(from: resolved.containerRoot, to: resolved.target)
+                    try ensureDirectoryExists(
+                        parentDir,
+                        containerRoot: resolved.containerRoot,
+                        fileManager: fileManager
+                    )
+                } else {
+                    ContainerStore.ensureDirectoryAccess(resolved.target)
+                }
                 try beforeWrite?(index)
                 try atomicWrite(
                     resolved.rule.replacementData,
                     to: resolved.target,
                     containerRoot: resolved.containerRoot,
                     preservingExistingAttributes: true,
+                    ensureChainAccess: isNewParent,
                     fileManager: fileManager
                 )
-                guard try digestFile(resolved.target) == records[index].replacementDigest else {
-                    log("patch: target digest mismatch after write for \(resolved.target.path)")
+                guard verifyWrittenTargetSize(
+                    resolved.target,
+                    expectedByteCount: resolved.rule.replacementData.count
+                ) else {
+                    log("patch: target size verification mismatch after write for \(resolved.target.path)")
                     throw PatchPackageError.applyFailed
                 }
             }
             journal.status = .applied
-            try writeJournal(journal, to: journalURL)
-            return PatchTransactionReceipt(
+            try writeJournal(journal, to: journalURL, atomic: true)
+            let receipt = PatchTransactionReceipt(
                 id: transactionID,
                 projectID: project.id,
                 journalURL: journalURL
             )
+            let recordTargetKeys = Set(records.map { $0.bundleID + "\0" + $0.relativePath })
+            updateIndexCache(
+                backupRoot: backupRoot,
+                projectID: project.id,
+                receipt: receipt,
+                targetKeys: recordTargetKeys
+            )
+            return receipt
         } catch {
             log("patch: apply failed — \(error) (errno=\(errno))")
+            invalidateIndexCache(backupRoot: backupRoot, projectID: project.id)
             do {
                 try restoreRecords(
                     records,
@@ -337,7 +456,13 @@ enum PatchTransaction {
                     fileManager: fileManager
                 )
                 journal.status = .rolledBack
-                try writeJournal(journal, to: journalURL)
+                try writeJournal(journal, to: journalURL, atomic: false)
+                updateIndexCache(
+                    backupRoot: backupRoot,
+                    projectID: project.id,
+                    receipt: nil,
+                    targetKeys: []
+                )
             } catch {
                 // Preserve the prepared journal and backups for explicit recovery.
             }
@@ -424,9 +549,19 @@ enum PatchTransaction {
                     }
                 }
                 journal.status = .restored
-                try writeJournal(journal, to: receipt.journalURL)
+                try writeJournal(journal, to: receipt.journalURL, atomic: true)
             }
 
+            let backupRoot = receipt.journalURL
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+            updateIndexCache(
+                backupRoot: backupRoot,
+                projectID: journal.projectID,
+                receipt: nil,
+                targetKeys: []
+            )
             removeEmptyCreatedDirectories(createdDirectoryURLs, fileManager: fileManager)
         } catch let error as PatchPackageError {
             if case .restoreTargetsChanged = error { throw error }
@@ -518,29 +653,24 @@ enum PatchTransaction {
         backupRoot: URL,
         fileManager: FileManager = .default
     ) -> PatchTransactionReceipt? {
-        let projectDirectory = backupRoot.appendingPathComponent(projectID.uuidString, isDirectory: true)
-        guard let directories = try? fileManager.contentsOfDirectory(
-            at: projectDirectory,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) else { return nil }
-
-        return directories.compactMap { directory -> (Journal, URL)? in
-            let url = directory.appendingPathComponent(journalFilename)
-            guard let journal = try? readJournal(url),
-                  (minimumSchemaVersion...schemaVersion).contains(journal.schemaVersion),
-                  journal.status == .applied || journal.status == .prepared else { return nil }
-            return (journal, url)
+        if fileManager === FileManager.default,
+           let cached = readCachedProjectEntry(backupRoot: backupRoot, projectID: projectID) {
+            return cached.receipt
         }
-        .sorted { $0.0.createdAt > $1.0.createdAt }
-        .first
-        .map {
-            PatchTransactionReceipt(
-                id: $0.0.transactionID,
-                projectID: $0.0.projectID,
-                journalURL: $0.1
+        let scanned = scanLatestJournalEntry(
+            projectID: projectID,
+            backupRoot: backupRoot,
+            fileManager: fileManager
+        )
+        if fileManager === FileManager.default {
+            updateIndexCache(
+                backupRoot: backupRoot,
+                projectID: projectID,
+                receipt: scanned.receipt,
+                targetKeys: scanned.targetKeys
             )
         }
+        return scanned.receipt
     }
 
     static func appliedTargetKeys(
@@ -557,18 +687,26 @@ enum PatchTransaction {
         var keys = Set<String>()
         for directory in projectDirectories {
             guard let projectID = UUID(uuidString: directory.lastPathComponent),
-                  projectID != excludingProjectID,
-                  let receipt = latestReceipt(
-                    projectID: projectID,
-                    backupRoot: backupRoot,
-                    fileManager: fileManager
-                  ),
-                  let journal = try? readJournal(receipt.journalURL),
-                  journal.status == .applied || journal.status == .prepared
-            else { continue }
-            for record in journal.records {
-                keys.insert(record.bundleID + "\0" + record.relativePath)
+                  projectID != excludingProjectID else { continue }
+            if fileManager === FileManager.default,
+               let cached = readCachedProjectEntry(backupRoot: backupRoot, projectID: projectID) {
+                keys.formUnion(cached.targetKeys)
+                continue
             }
+            let scanned = scanLatestJournalEntry(
+                projectID: projectID,
+                backupRoot: backupRoot,
+                fileManager: fileManager
+            )
+            if fileManager === FileManager.default {
+                updateIndexCache(
+                    backupRoot: backupRoot,
+                    projectID: projectID,
+                    receipt: scanned.receipt,
+                    targetKeys: scanned.targetKeys
+                )
+            }
+            keys.formUnion(scanned.targetKeys)
         }
         return keys
     }
@@ -589,20 +727,28 @@ enum PatchTransaction {
         var receipts: [PatchTransactionReceipt] = []
         for directory in projectDirectories {
             guard let projectID = UUID(uuidString: directory.lastPathComponent),
-                  projectID != project.id,
-                  let receipt = latestReceipt(
+                  projectID != project.id else { continue }
+            let entry: IndexedProjectEntry
+            if fileManager === FileManager.default,
+               let cached = readCachedProjectEntry(backupRoot: backupRoot, projectID: projectID) {
+                entry = cached
+            } else {
+                let scanned = scanLatestJournalEntry(
                     projectID: projectID,
                     backupRoot: backupRoot,
                     fileManager: fileManager
-                  ),
-                  let journal = try? readJournal(receipt.journalURL),
-                  journal.status == .applied || journal.status == .prepared else {
-                continue
+                )
+                if fileManager === FileManager.default {
+                    updateIndexCache(
+                        backupRoot: backupRoot,
+                        projectID: projectID,
+                        receipt: scanned.receipt,
+                        targetKeys: scanned.targetKeys
+                    )
+                }
+                entry = scanned
             }
-            let touchesOverlap = journal.records.contains {
-                incomingKeys.contains($0.bundleID + "\0" + $0.relativePath)
-            }
-            if touchesOverlap {
+            if let receipt = entry.receipt, !incomingKeys.isDisjoint(with: entry.targetKeys) {
                 receipts.append(receipt)
             }
         }
@@ -1003,13 +1149,16 @@ enum PatchTransaction {
         to target: URL,
         containerRoot: URL? = nil,
         preservingExistingAttributes: Bool,
+        ensureChainAccess: Bool = true,
         fileManager: FileManager
     ) throws {
         let parentDir = target.deletingLastPathComponent()
-        if let containerRoot {
-            ContainerStore.ensurePathChainAccess(from: containerRoot, to: target)
+        if ensureChainAccess {
+            if let containerRoot {
+                ContainerStore.ensurePathChainAccess(from: containerRoot, to: target)
+            }
+            ContainerStore.ensureDirectoryAccess(parentDir)
         }
-        ContainerStore.ensureDirectoryAccess(parentDir)
         ContainerStore.ensureDirectoryAccess(target)
 
         let targetExistedBefore = fileManager.fileExists(atPath: target.path)
@@ -1022,8 +1171,13 @@ enum PatchTransaction {
         }
 
         let staging = parentDir.appendingPathComponent(".3105-patch-\(UUID().uuidString)")
-        let wroteStaging = writeDirectPOSIX(data, to: staging, createIfMissing: true)
-            || fileManager.createFile(atPath: staging.path, contents: data, attributes: nil)
+        let wroteStaging = writeDirectPOSIX(
+            data,
+            to: staging,
+            createIfMissing: true,
+            ensureParentAccess: false,
+            syncToDisk: false
+        ) || fileManager.createFile(atPath: staging.path, contents: data, attributes: nil)
         if wroteStaging {
             defer { try? fileManager.removeItem(at: staging) }
             var renamed = rename(staging.path, target.path) == 0
@@ -1060,7 +1214,13 @@ enum PatchTransaction {
         if targetExistedBefore {
             _ = chmod(target.path, 0o644)
         }
-        if writeDirectPOSIX(data, to: target, createIfMissing: true) {
+        if writeDirectPOSIX(
+            data,
+            to: target,
+            createIfMissing: true,
+            ensureParentAccess: false,
+            syncToDisk: false
+        ) {
             if !restoredAttributes.isEmpty {
                 try? fileManager.setAttributes(restoredAttributes, ofItemAtPath: target.path)
             }
@@ -1069,6 +1229,73 @@ enum PatchTransaction {
 
         log("patch: atomicWrite failed completely for \(target.path) errno=\(errno)")
         throw PatchPackageError.applyFailed
+    }
+
+    private static func verifyWrittenTargetSize(_ target: URL, expectedByteCount: Int) -> Bool {
+        var st = stat()
+        guard lstat(target.path, &st) == 0 else { return false }
+        return Int64(st.st_size) == Int64(expectedByteCount)
+    }
+
+    private static func backupFileAndDigest(
+        from source: URL,
+        to destination: URL,
+        containerRoot: URL,
+        fileManager: FileManager
+    ) throws -> Data {
+        ContainerStore.ensurePathChainAccess(from: containerRoot, to: source)
+        ContainerStore.ensureDirectoryAccess(source.deletingLastPathComponent())
+        ContainerStore.ensureDirectoryAccess(source)
+
+        if let raw = try? Data(contentsOf: source, options: .mappedIfSafe) {
+            try raw.write(to: destination)
+            return Data(SHA256.hash(data: raw))
+        }
+
+        let inFd = open(source.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        if inFd >= 0 {
+            defer { close(inFd) }
+            let outFd = open(
+                destination.path,
+                O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC,
+                mode_t(0o600)
+            )
+            if outFd >= 0 {
+                defer { close(outFd) }
+                var hasher = SHA256()
+                var buf = [UInt8](repeating: 0, count: 1_048_576)
+                while true {
+                    let n = read(inFd, &buf, buf.count)
+                    if n < 0 {
+                        if errno == EINTR { continue }
+                        throw PatchPackageError.applyFailed
+                    }
+                    if n == 0 { break }
+                    buf.withUnsafeBytes { rawBuf in
+                        if let base = rawBuf.baseAddress {
+                            hasher.update(bufferPointer: UnsafeRawBufferPointer(start: base, count: n))
+                        }
+                    }
+                    var writtenTotal = 0
+                    while writtenTotal < n {
+                        let w = buf.withUnsafeBytes { rawBuf -> Int in
+                            guard let base = rawBuf.baseAddress else { return -1 }
+                            return write(outFd, base.advanced(by: writtenTotal), n - writtenTotal)
+                        }
+                        if w < 0 {
+                            if errno == EINTR { continue }
+                            throw PatchPackageError.applyFailed
+                        }
+                        if w == 0 { throw PatchPackageError.applyFailed }
+                        writtenTotal += w
+                    }
+                }
+                return Data(hasher.finalize())
+            }
+        }
+
+        try fileManager.copyItem(at: source, to: destination)
+        return try digestFile(destination)
     }
 
     private static func ensureDirectoryExists(
@@ -1203,10 +1430,18 @@ enum PatchTransaction {
         throw PatchPackageError.restoreFailed
     }
 
-    private static func writeDirectPOSIX(_ data: Data, to target: URL, createIfMissing: Bool) -> Bool {
-        let parentDir = target.deletingLastPathComponent()
-        ContainerStore.ensureDirectoryAccess(parentDir)
-        ContainerStore.ensureDirectoryAccess(target)
+    private static func writeDirectPOSIX(
+        _ data: Data,
+        to target: URL,
+        createIfMissing: Bool,
+        ensureParentAccess: Bool = true,
+        syncToDisk: Bool = false
+    ) -> Bool {
+        if ensureParentAccess {
+            let parentDir = target.deletingLastPathComponent()
+            ContainerStore.ensureDirectoryAccess(parentDir)
+            ContainerStore.ensureDirectoryAccess(target)
+        }
         let flags: Int32 = createIfMissing
             ? (O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC)
             : (O_RDWR | O_NOFOLLOW | O_CLOEXEC)
@@ -1240,16 +1475,21 @@ enum PatchTransaction {
             return true
         }
         guard ok else { return false }
-        if fsync(fd) != 0 {
+        if syncToDisk && fsync(fd) != 0 {
             log("patch: POSIX fsync warning \(target.path) errno=\(errno)")
         }
         return true
     }
 
-    private static func writeJournal(_ journal: Journal, to url: URL) throws {
+    private static func writeJournal(_ journal: Journal, to url: URL, atomic: Bool = true) throws {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
-        try encoder.encode(journal).write(to: url, options: .atomic)
+        let encoded = try encoder.encode(journal)
+        if atomic {
+            try encoded.write(to: url, options: .atomic)
+        } else {
+            try encoded.write(to: url)
+        }
     }
 
     private static func readJournal(_ url: URL) throws -> Journal {

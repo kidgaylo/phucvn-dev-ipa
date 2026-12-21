@@ -1080,7 +1080,8 @@ struct ModSkinStudioView: View {
         let result = await store.importAndApplyModSkinPackage(
             data: data,
             preferredFilename: filename,
-            autoApply: true
+            autoApply: true,
+            skipLiveAuthCheck: true
         )
         switch result {
         case .success(let appliedName):

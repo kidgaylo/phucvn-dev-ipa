@@ -60,6 +60,9 @@ struct ThreeOneOSFiveApp: App {
                             appState.detectSupport()
                         }
                         syncServerPresetCatalog(force: true)
+                        DispatchQueue.global(qos: .utility).async {
+                            DevicePatchService.prewarmGameContainers()
+                        }
                     }
                     .onOpenURL { url in
                         patchDraftCoordinator.presentImport(url)
