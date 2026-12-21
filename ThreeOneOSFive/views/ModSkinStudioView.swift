@@ -484,7 +484,6 @@ struct ModSkinStudioView: View {
                     LazyVGrid(
                         columns: [
                             GridItem(.flexible(), spacing: 10),
-                            GridItem(.flexible(), spacing: 10),
                             GridItem(.flexible(), spacing: 10)
                         ],
                         spacing: 10
@@ -561,11 +560,27 @@ struct ModSkinStudioView: View {
                     Button {
                         activeSlotID = slot.id
                     } label: {
-                        HStack(spacing: 5) {
+                        HStack(spacing: 6) {
                             if isCustomized {
                                 Circle()
                                     .fill(AppTheme.success)
                                     .frame(width: 6, height: 6)
+                            }
+                            if let rawIcon = slot.iconUrl, let iconURL = URL(string: rawIcon) {
+                                AsyncImage(url: iconURL) { phase in
+                                    if case .success(let image) = phase {
+                                        image
+                                            .resizable()
+                                            .scaledToFit()
+                                            .frame(width: 14, height: 14)
+                                    } else {
+                                        Image(systemName: slot.sfSymbol)
+                                            .font(.system(size: 11, weight: .semibold))
+                                    }
+                                }
+                            } else {
+                                Image(systemName: slot.sfSymbol)
+                                    .font(.system(size: 11, weight: .semibold))
                             }
                             Text(slot.label)
                                 .font(.system(size: 12, weight: .bold, design: .rounded))
@@ -632,14 +647,15 @@ struct ModSkinStudioView: View {
 
     private func catalogCard(_ item: ModSkinCatalogItem) -> some View {
         let isSelected = (selections[item.slot] ?? "\(item.slot)-default") == item.id
+        let activeSlot = manifest.slots.first(where: { $0.id == item.slot })
         return Button {
             selections[item.slot] = item.id
             selectedNames[item.slot] = item.name
         } label: {
-            VStack(spacing: 6) {
+            HStack(spacing: 10) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.white.opacity(0.04))
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(isSelected ? AppTheme.gold.opacity(0.22) : Color.white.opacity(0.05))
                     if let rawURL = item.iconUrl, let imgURL = URL(string: rawURL) {
                         AsyncImage(url: imgURL) { phase in
                             switch phase {
@@ -647,33 +663,51 @@ struct ModSkinStudioView: View {
                                 image
                                     .resizable()
                                     .scaledToFit()
-                                    .padding(6)
-                            case .failure:
-                                Image(systemName: "tshirt.fill")
-                                    .font(.system(size: 22))
-                                    .foregroundStyle(AppTheme.goldSoft.opacity(0.6))
+                                    .padding(4)
                             default:
-                                ProgressView().controlSize(.mini)
+                                slotIconFallback(isDefault: item.isDefault, slot: activeSlot)
+                            }
+                        }
+                    } else if !item.isDefault,
+                              let slotIcon = activeSlot?.iconUrl,
+                              let slotURL = URL(string: slotIcon) {
+                        AsyncImage(url: slotURL) { phase in
+                            if case .success(let image) = phase {
+                                image
+                                    .resizable()
+                                    .scaledToFit()
+                                    .padding(7)
+                            } else {
+                                slotIconFallback(isDefault: false, slot: activeSlot)
                             }
                         }
                     } else {
-                        Image(systemName: item.isDefault ? "person.crop.circle" : "sparkles")
-                            .font(.system(size: 22))
-                            .foregroundStyle(AppTheme.goldSoft.opacity(0.75))
+                        slotIconFallback(isDefault: item.isDefault, slot: activeSlot)
                     }
                 }
-                .frame(height: 68)
+                .frame(width: 42, height: 42)
 
-                Text(item.name)
-                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.8)
-                    .multilineTextAlignment(.center)
-                    .frame(height: 28, alignment: .top)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.name)
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.85)
+                        .multilineTextAlignment(.leading)
+
+                    Text(item.isDefault ? "Mặc định" : "#\(item.index)")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(isSelected ? AppTheme.goldSoft : AppTheme.subduedText)
+                }
+
+                Spacer(minLength: 4)
+
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(isSelected ? AppTheme.goldSoft : AppTheme.subduedText.opacity(0.35))
             }
-            .padding(8)
-            .frame(maxWidth: .infinity)
+            .padding(10)
+            .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
             .background(
                 isSelected ? AppTheme.gold.opacity(0.16) : AppTheme.elevatedBackground,
                 in: RoundedRectangle(cornerRadius: 15, style: .continuous)
@@ -684,6 +718,12 @@ struct ModSkinStudioView: View {
             }
         }
         .buttonStyle(AppPressableStyle())
+    }
+
+    private func slotIconFallback(isDefault: Bool, slot: ModSkinSlotOption?) -> some View {
+        Image(systemName: isDefault ? "person.crop.circle" : (slot?.sfSymbol ?? "tshirt.fill"))
+            .font(.system(size: 18, weight: .semibold))
+            .foregroundStyle(AppTheme.goldSoft.opacity(0.85))
     }
 
     private var bottomExportBar: some View {

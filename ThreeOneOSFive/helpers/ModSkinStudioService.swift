@@ -64,15 +64,30 @@ struct ModSkinSlotOption: Identifiable, Hashable {
     let id: String
     let label: String
     let defaultItemID: String
+    let iconUrl: String?
+    let count: Int?
+
+    var sfSymbol: String {
+        switch id.lowercased() {
+        case "hair": return "comb.fill"
+        case "top": return "tshirt.fill"
+        case "bottom": return "figure.stand"
+        case "shoes": return "shoeprints.fill"
+        case "mask": return "theatermasks.fill"
+        case "face": return "face.smiling.fill"
+        case "action": return "figure.run"
+        default: return "sparkles"
+        }
+    }
 
     static let defaults: [ModSkinSlotOption] = [
-        ModSkinSlotOption(id: "hair", label: "Tóc", defaultItemID: "hair-default"),
-        ModSkinSlotOption(id: "top", label: "Áo", defaultItemID: "top-default"),
-        ModSkinSlotOption(id: "bottom", label: "Quần", defaultItemID: "bottom-default"),
-        ModSkinSlotOption(id: "shoes", label: "Giày", defaultItemID: "shoes-default"),
-        ModSkinSlotOption(id: "mask", label: "Mặt nạ", defaultItemID: "mask-default"),
-        ModSkinSlotOption(id: "face", label: "Khuôn mặt", defaultItemID: "face-default"),
-        ModSkinSlotOption(id: "action", label: "Hành động", defaultItemID: "action-default")
+        ModSkinSlotOption(id: "hair", label: "Tóc / Đầu", defaultItemID: "hair-default", iconUrl: "https://phuciosvn.com/modskin/assets/category-icons/hair.webp", count: 48),
+        ModSkinSlotOption(id: "top", label: "Áo", defaultItemID: "top-default", iconUrl: "https://phuciosvn.com/modskin/assets/category-icons/top.webp", count: 52),
+        ModSkinSlotOption(id: "bottom", label: "Quần", defaultItemID: "bottom-default", iconUrl: "https://phuciosvn.com/modskin/assets/category-icons/bottom.webp", count: 45),
+        ModSkinSlotOption(id: "shoes", label: "Chân / Giày", defaultItemID: "shoes-default", iconUrl: "https://phuciosvn.com/modskin/assets/category-icons/shoes.webp", count: 27),
+        ModSkinSlotOption(id: "mask", label: "Nạ", defaultItemID: "mask-default", iconUrl: "https://phuciosvn.com/modskin/assets/category-icons/mask.webp", count: 24),
+        ModSkinSlotOption(id: "face", label: "Mặt", defaultItemID: "face-default", iconUrl: "https://phuciosvn.com/modskin/assets/category-icons/face.webp", count: 3),
+        ModSkinSlotOption(id: "action", label: "Hành động", defaultItemID: "action-default", iconUrl: "https://phuciosvn.com/modskin/assets/category-icons/action.webp", count: 29)
     ]
 }
 
@@ -355,12 +370,21 @@ enum ModSkinStudioService {
 
         var parsedSlots: [ModSkinSlotOption] = []
         if let rawSlots = payload["slots"] as? [[String: Any]] {
+            let defaultsById = Dictionary(uniqueKeysWithValues: ModSkinSlotOption.defaults.map { ($0.id, $0) })
             for item in rawSlots {
                 let id = (item["id"] as? String) ?? (item["slot"] as? String) ?? ""
                 guard !id.isEmpty else { continue }
                 let label = (item["label"] as? String) ?? (item["name"] as? String) ?? id.capitalized
                 let def = (item["default"] as? String) ?? "\(id)-default"
-                parsedSlots.append(ModSkinSlotOption(id: id, label: label, defaultItemID: def))
+                let rawIcon = (item["iconUrl"] as? String) ?? defaultsById[id]?.iconUrl
+                let count = (item["count"] as? NSNumber)?.intValue
+                parsedSlots.append(ModSkinSlotOption(
+                    id: id,
+                    label: label,
+                    defaultItemID: def,
+                    iconUrl: rawIcon,
+                    count: count
+                ))
             }
         } else if let rawSlotsStr = payload["slots"] as? [String] {
             let defaultsById = Dictionary(uniqueKeysWithValues: ModSkinSlotOption.defaults.map { ($0.id, $0) })
@@ -368,7 +392,13 @@ enum ModSkinStudioService {
                 if let known = defaultsById[id] {
                     parsedSlots.append(known)
                 } else {
-                    parsedSlots.append(ModSkinSlotOption(id: id, label: id.capitalized, defaultItemID: "\(id)-default"))
+                    parsedSlots.append(ModSkinSlotOption(
+                        id: id,
+                        label: id.capitalized,
+                        defaultItemID: "\(id)-default",
+                        iconUrl: nil,
+                        count: nil
+                    ))
                 }
             }
         }
