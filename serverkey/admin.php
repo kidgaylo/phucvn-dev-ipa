@@ -2125,6 +2125,8 @@ $approvedDownloadKeysCount = 0;
 $enteredPendingApprovalCount = 0;
 $totalConnectedDevices = 0;
 $sellerKeyStats = [];
+$approverStats = [];
+$approverKeysMap = [];
 
 if ($isLoggedIn) {
     $allUsers = getUsers();
@@ -2204,6 +2206,34 @@ if ($isLoggedIn) {
             $totalConnectedDevices += $keyDevCount;
         }
         $approvedByLower = strtolower(trim((string)($k['download_approved_by'] ?? '')));
+        if ($approvedByLower !== '') {
+            if (!isset($approverStats[$approvedByLower])) {
+                $approverStats[$approvedByLower] = 0;
+            }
+            $approverStats[$approvedByLower]++;
+            $expSummary = formatKeyExpiryInfo($k, $nowTs);
+            $hwidSummaryList = [];
+            if (!empty($k['devices']) && is_array($k['devices'])) {
+                foreach ($k['devices'] as $dv) {
+                    if (!empty($dv['hwid'])) {
+                        $hwidSummaryList[] = (string)$dv['hwid'];
+                    }
+                }
+            }
+            if (!empty($k['pending_attempt']['hwid'])) {
+                $hwidSummaryList[] = (string)$k['pending_attempt']['hwid'];
+            }
+            $approverKeysMap[$approvedByLower][] = [
+                'key' => (string)($k['key'] ?? ''),
+                'duration' => strip_tags(formatDurationLabel($k['duration'] ?? ($k['days'] ?? 30))),
+                'role' => strtoupper((string)($k['role'] ?? 'vip')),
+                'status' => strtolower((string)($k['status'] ?? 'active')),
+                'life_state' => (string)($expSummary['state'] ?? ''),
+                'life_label' => (string)($expSummary['label'] ?? ''),
+                'approved_at' => (string)($k['download_approved_at'] ?? ''),
+                'hwids' => implode(', ', array_unique($hwidSummaryList)),
+            ];
+        }
         if (str_starts_with($approvedByLower, 'seller:')) {
             $sName = substr($approvedByLower, 7);
             if ($sName !== '') {
@@ -2220,6 +2250,15 @@ if ($isLoggedIn) {
             }
         }
     }
+    foreach ($allUsers as $uSeed) {
+        if (strtolower((string)($uSeed['role'] ?? '')) === 'seller') {
+            $sKey = 'seller:' . strtolower(trim((string)($uSeed['username'] ?? '')));
+            if ($sKey !== 'seller:' && !isset($approverStats[$sKey])) {
+                $approverStats[$sKey] = 0;
+            }
+        }
+    }
+    ksort($approverStats);
 }
 ?>
 <!DOCTYPE html>
@@ -2833,7 +2872,7 @@ if ($isLoggedIn) {
                 <div style="background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.06); border-radius: var(--radius-md); padding: 12px 14px; margin-bottom: 18px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: space-between;">
                     <div style="display: flex; gap: 10px; align-items: center; flex: 1; min-width: 260px; max-width: 520px; position: relative;">
                         <i class="fa-solid fa-magnifying-glass" style="position: absolute; left: 12px; color: var(--text-muted); font-size: 13px; pointer-events: none;"></i>
-                        <input type="text" id="searchKeyInput" class="form-input" placeholder="Tìm theo mã key, HWID thiết bị, gói..." style="padding-left: 36px; padding-right: 32px; height: 38px; font-size: 13px;" value="<?= htmlspecialchars($keySearch) ?>" oninput="filterKeys()" autocomplete="off">
+                        <input type="text" id="searchKeyInput" class="form-input" placeholder="Tìm theo mã key, HWID, người duyệt (vd: seller:ten)..." style="padding-left: 36px; padding-right: 32px; height: 38px; font-size: 13px;" value="<?= htmlspecialchars($keySearch) ?>" oninput="filterKeys()" autocomplete="off">
                         <button type="button" id="clearSearchKeyBtn" style="position: absolute; right: 10px; background: none; border: none; color: var(--text-muted); cursor: pointer; display: none; padding: 4px;" title="Xóa tìm kiếm" onclick="clearKeySearch()">
                             <i class="fa-solid fa-xmark"></i>
                         </button>
@@ -2872,6 +2911,20 @@ if ($isLoggedIn) {
                             <option value="7d">7 Ngày</option>
                             <option value="1d">1 Ngày</option>
                             <option value="1h">1 Giờ</option>
+                        </select>
+
+                        <!-- Lọc theo người duyệt (Admin / Seller) -->
+                        <select id="filterKeyApprover" class="form-select" style="width: auto; height: 38px; font-size: 12.5px; padding: 0 12px;" onchange="filterKeys()">
+                            <option value="all">👤 Tất cả người duyệt</option>
+                            <?php foreach ($approverStats as $apVal => $apCnt):
+                                $apDisplay = str_starts_with($apVal, 'seller:')
+                                    ? ('Seller: ' . substr($apVal, 7))
+                                    : $apVal;
+                            ?>
+                                <option value="<?= htmlspecialchars($apVal) ?>">
+                                    <?= htmlspecialchars($apDisplay) ?> (<?= (int)$apCnt ?> key)
+                                </option>
+                            <?php endforeach; ?>
                         </select>
 
                         <button type="button" class="btn btn-sm" onclick="resetKeyFilters()" style="height: 38px; background: rgba(255,255,255,0.06); color: var(--text-muted);" title="Làm mới bộ lọc">
@@ -2928,6 +2981,7 @@ if ($isLoggedIn) {
                                     data-status="<?= $statusSlug ?>"
                                     data-life="<?= htmlspecialchars($expInfo['state']) ?>"
                                     data-approved="<?= $isDownloadApproved ? '1' : '0' ?>"
+                                    data-approved-by="<?= strtolower(htmlspecialchars((string)($k['download_approved_by'] ?? ''))) ?>"
                                     data-modskin="<?= $isModSkin3DAllowed ? '1' : '0' ?>"
                                     data-entered-pending="<?= $isEnteredPendingApproval ? '1' : '0' ?>"
                                     data-hwids="<?= strtolower(htmlspecialchars($hwidsJoined)) ?>"
@@ -3991,7 +4045,9 @@ if ($isLoggedIn) {
                                         <?php endif; ?>
                                         <?php if ($isSellerRole || $uSellerStats['total'] > 0): ?>
                                             <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">
-                                                Đã duyệt: <strong style="color: #22d3ee;"><?= (int)$uSellerStats['total'] ?></strong> key
+                                                <button type="button" onclick="openSellerKeysModal('<?= htmlspecialchars($u['username'], ENT_QUOTES) ?>')" style="background: none; border: none; padding: 0; color: #cbd5e1; cursor: pointer; font-size: 11px; text-decoration: underline dotted;" title="Bấm để xem & tìm key tài khoản này đã duyệt">
+                                                    Đã duyệt: <strong style="color: #22d3ee;"><?= (int)$uSellerStats['total'] ?></strong> key
+                                                </button>
                                                 <?php if ($uSellerStats['revoked'] > 0): ?>
                                                     · <span style="color: #f87171;"><?= (int)$uSellerStats['revoked'] ?> đã ban</span>
                                                 <?php endif; ?>
@@ -4060,6 +4116,9 @@ if ($isLoggedIn) {
                                     <td>
                                         <div style="display: flex; gap: 5px; flex-wrap: wrap;">
                                             <?php if ($isSellerRole || $uSellerStats['total'] > 0): ?>
+                                                <button type="button" class="btn btn-sm" style="background: rgba(6,182,212,0.16); color: #22d3ee; border: 1px solid rgba(6,182,212,0.35); white-space: nowrap;" onclick="openSellerKeysModal('<?= htmlspecialchars($u['username'], ENT_QUOTES) ?>')" title="Xem & tìm kiếm danh sách Key do tài khoản này duyệt">
+                                                    <i class="fa-solid fa-magnifying-glass"></i> Xem Key (<?= (int)$uSellerStats['total'] ?>)
+                                                </button>
                                                 <?php if ($uSellerStats['active'] > 0 || $isSellerRole): ?>
                                                     <form method="POST" style="display:inline;" onsubmit="return confirm('BAN ALL KEY: Khóa toàn bộ <?= (int)$uSellerStats['active'] ?> key đang hoạt động do seller <?= htmlspecialchars($u['username'], ENT_QUOTES) ?> duyệt? Tất cả máy dùng các key đó sẽ bị chặn ngay.');">
                                                         <?= csrfField() ?>
@@ -4216,6 +4275,49 @@ if ($isLoggedIn) {
             </div>
         </div>
 
+        <!-- MODAL XEM & TÌM KEY CỦA SELLER ĐÃ DUYỆT -->
+        <div id="sellerKeysModal" style="display: none; position: fixed; inset: 0; background: rgba(5, 7, 12, 0.78); backdrop-filter: blur(6px); z-index: 9999; align-items: center; justify-content: center; padding: 18px;">
+            <div style="background: var(--bg-card); border: 1px solid rgba(168,85,247,0.35); border-radius: var(--radius-lg); width: 100%; max-width: 860px; max-height: 86vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,0.6);">
+                <div style="padding: 16px 20px; border-bottom: 1px solid rgba(255,255,255,0.08); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+                    <div>
+                        <div style="font-size: 15.5px; font-weight: 800; color: #fff; display: flex; align-items: center; gap: 8px;">
+                            <i class="fa-solid fa-key" style="color: #c084fc;"></i>
+                            Key đã duyệt bởi: <span id="sellerModalUsername" style="color: #22d3ee;"></span>
+                        </div>
+                        <div id="sellerModalStats" style="font-size: 12px; color: var(--text-muted); margin-top: 4px;"></div>
+                    </div>
+                    <div style="display: flex; gap: 8px; align-items: center;">
+                        <button type="button" id="sellerModalJumpBtn" class="btn btn-sm" style="background: rgba(168,85,247,0.2); color: #d8b4fe; border: 1px solid rgba(168,85,247,0.4);" onclick="jumpToSellerKeysTab()">
+                            <i class="fa-solid fa-filter"></i> Lọc ngoài Tab Key
+                        </button>
+                        <button type="button" class="btn btn-sm" style="background: rgba(255,255,255,0.08); color: #cbd5e1;" onclick="closeSellerKeysModal()">
+                            <i class="fa-solid fa-xmark"></i> Đóng
+                        </button>
+                    </div>
+                </div>
+                <div style="padding: 12px 20px; border-bottom: 1px solid rgba(255,255,255,0.06); background: rgba(255,255,255,0.02);">
+                    <div style="position: relative;">
+                        <i class="fa-solid fa-magnifying-glass" style="position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--text-muted); font-size: 13px;"></i>
+                        <input type="text" id="sellerModalSearchInput" class="form-input" placeholder="Tìm mã key, HWID, trạng thái hoặc ngày duyệt của tài khoản này..." style="padding-left: 36px; height: 38px; font-size: 13px;" oninput="renderSellerKeysModal()">
+                    </div>
+                </div>
+                <div style="overflow: auto; padding: 0 20px 18px; flex: 1;">
+                    <table style="width: 100%; border-collapse: collapse; margin-top: 10px;">
+                        <thead>
+                            <tr>
+                                <th style="text-align: left; padding: 10px 8px; font-size: 11px; color: var(--text-muted); border-bottom: 1px solid rgba(255,255,255,0.08);">MÃ KEY</th>
+                                <th style="text-align: left; padding: 10px 8px; font-size: 11px; color: var(--text-muted); border-bottom: 1px solid rgba(255,255,255,0.08);">THỜI HẠN</th>
+                                <th style="text-align: left; padding: 10px 8px; font-size: 11px; color: var(--text-muted); border-bottom: 1px solid rgba(255,255,255,0.08);">TRẠNG THÁI</th>
+                                <th style="text-align: left; padding: 10px 8px; font-size: 11px; color: var(--text-muted); border-bottom: 1px solid rgba(255,255,255,0.08);">THIẾT BỊ (HWID)</th>
+                                <th style="text-align: left; padding: 10px 8px; font-size: 11px; color: var(--text-muted); border-bottom: 1px solid rgba(255,255,255,0.08);">THỜI GIAN DUYỆT</th>
+                            </tr>
+                        </thead>
+                        <tbody id="sellerModalTableBody"></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
         <!-- TAB 4: LOGS -->
         <div id="logsTab" class="tab-pane" style="display: none;">
             <div class="content-card">
@@ -4265,11 +4367,100 @@ if ($isLoggedIn) {
     </div>
 
     <script>
+        var SELLER_KEYS_MAP = <?= json_encode($approverKeysMap, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?>;
+        var currentSellerModalKey = '';
+
+        function escapeHtmlClient(str) {
+            return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        }
+
+        function openSellerKeysModal(username) {
+            var uLower = String(username || '').trim().toLowerCase();
+            currentSellerModalKey = 'seller:' + uLower;
+            var modal = document.getElementById('sellerKeysModal');
+            var titleEl = document.getElementById('sellerModalUsername');
+            var searchEl = document.getElementById('sellerModalSearchInput');
+            if (titleEl) titleEl.textContent = username;
+            if (searchEl) searchEl.value = '';
+            renderSellerKeysModal();
+            if (modal) modal.style.display = 'flex';
+            if (searchEl) setTimeout(function() { searchEl.focus(); }, 50);
+        }
+
+        function closeSellerKeysModal() {
+            var modal = document.getElementById('sellerKeysModal');
+            if (modal) modal.style.display = 'none';
+        }
+
+        function renderSellerKeysModal() {
+            var list = (SELLER_KEYS_MAP && SELLER_KEYS_MAP[currentSellerModalKey]) ? SELLER_KEYS_MAP[currentSellerModalKey] : [];
+            var q = (document.getElementById('sellerModalSearchInput')?.value || '').trim().toLowerCase();
+            var tbody = document.getElementById('sellerModalTableBody');
+            var statsEl = document.getElementById('sellerModalStats');
+            if (!tbody) return;
+
+            var activeCnt = 0;
+            var revokedCnt = 0;
+            list.forEach(function(item) {
+                if (item.status === 'revoked' || item.status === 'banned' || item.status === 'disabled') revokedCnt++;
+                else activeCnt++;
+            });
+            var filtered = list.filter(function(item) {
+                if (!q) return true;
+                var hay = [item.key, item.duration, item.role, item.status, item.life_label, item.hwids, item.approved_at].join(' ').toLowerCase();
+                return hay.indexOf(q) !== -1;
+            });
+
+            if (statsEl) {
+                statsEl.innerHTML = 'Tổng: <strong style="color:#fff;">' + list.length + '</strong> key · Hoạt động: <strong style="color:#34d399;">' + activeCnt + '</strong> · Đã ban: <strong style="color:#f87171;">' + revokedCnt + '</strong>' + (q ? (' · Đang lọc: <strong style="color:#fbbf24;">' + filtered.length + '</strong>') : '');
+            }
+
+            if (filtered.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding: 28px; color: var(--text-muted);">' + (list.length === 0 ? 'Tài khoản này chưa duyệt mã key nào.' : 'Không tìm thấy key nào khớp với "' + escapeHtmlClient(q) + '".') + '</td></tr>';
+                return;
+            }
+
+            var html = '';
+            filtered.slice().reverse().forEach(function(item) {
+                var isRevoked = (item.status === 'revoked' || item.status === 'banned' || item.status === 'disabled');
+                var statusBadge = isRevoked
+                    ? '<span class="badge badge-blocked" style="font-size:10.5px;">Đã Ban / Khóa</span>'
+                    : '<span class="badge badge-active" style="font-size:10.5px;">' + escapeHtmlClient(item.life_label || 'Hoạt động') + '</span>';
+                html += '<tr>'
+                    + '<td style="padding:10px 8px; white-space:nowrap;">'
+                    + '<span class="code-box">' + escapeHtmlClient(item.key) + '</span> '
+                    + '<button type="button" class="btn btn-sm" style="padding:3px 6px;background:rgba(255,255,255,0.06);color:#cbd5e1;" data-copy-key="' + escapeHtmlClient(item.key) + '" onclick="navigator.clipboard.writeText(this.getAttribute(\'data-copy-key\'))" title="Sao chép key"><i class="fa-regular fa-copy"></i></button>'
+                    + '</td>'
+                    + '<td style="padding:10px 8px; font-size:12px; color:#38bdf8; font-weight:700;">' + escapeHtmlClient(item.duration) + ' <span style="color:#94a3b8;font-weight:500;">(' + escapeHtmlClient(item.role) + ')</span></td>'
+                    + '<td style="padding:10px 8px;">' + statusBadge + '</td>'
+                    + '<td style="padding:10px 8px; font-size:11.5px; color:#cbd5e1; max-width:220px; word-break:break-all;">' + (item.hwids ? '<span class="code-box">' + escapeHtmlClient(item.hwids) + '</span>' : '<span style="color:#64748b;">Chưa gắn máy</span>') + '</td>'
+                    + '<td style="padding:10px 8px; font-size:11.5px; color:var(--text-muted); white-space:nowrap;">' + escapeHtmlClient(item.approved_at || 'N/A') + '</td>'
+                    + '</tr>';
+            });
+            tbody.innerHTML = html;
+        }
+
+        function jumpToSellerKeysTab() {
+            var targetApprover = currentSellerModalKey;
+            closeSellerKeysModal();
+            var keysBtn = document.querySelector('.tab-btn[onclick*="keysTab"]');
+            switchTab('keysTab', keysBtn);
+            var approverSelect = document.getElementById('filterKeyApprover');
+            var searchInput = document.getElementById('searchKeyInput');
+            if (approverSelect) approverSelect.value = targetApprover;
+            if (searchInput) searchInput.value = '';
+            filterKeys();
+            if (approverSelect && approverSelect.scrollIntoView) {
+                approverSelect.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+        }
+
         function filterKeys() {
             var query = (document.getElementById('searchKeyInput')?.value || '').trim().toLowerCase();
             var statusFilter = document.getElementById('filterKeyStatus')?.value || 'all';
             var roleFilter = document.getElementById('filterKeyRole')?.value || 'all';
             var durationFilter = document.getElementById('filterKeyDuration')?.value || 'all';
+            var approverFilter = document.getElementById('filterKeyApprover')?.value || 'all';
             var clearBtn = document.getElementById('clearSearchKeyBtn');
 
             if (clearBtn) {
@@ -4287,11 +4478,12 @@ if ($isLoggedIn) {
                 var status = row.getAttribute('data-status') || '';
                 var life = row.getAttribute('data-life') || '';
                 var approved = row.getAttribute('data-approved') || '1';
+                var approvedBy = row.getAttribute('data-approved-by') || '';
                 var modskin = row.getAttribute('data-modskin') || '0';
                 var enteredPending = row.getAttribute('data-entered-pending') || '0';
                 var textContent = row.textContent.toLowerCase();
 
-                var matchesQuery = !query || key.includes(query) || hwids.includes(query) || textContent.includes(query);
+                var matchesQuery = !query || key.includes(query) || hwids.includes(query) || approvedBy.includes(query) || textContent.includes(query);
                 var matchesStatus = (statusFilter === 'all')
                     || (statusFilter === 'entered_pending_approval' && enteredPending === '1')
                     || (statusFilter === 'pending_approval' && approved === '0')
@@ -4302,6 +4494,7 @@ if ($isLoggedIn) {
                         ? (life === statusFilter)
                         : (status === statusFilter));
                 var matchesRole = (roleFilter === 'all') || (role === roleFilter);
+                var matchesApprover = (approverFilter === 'all') || (approvedBy === approverFilter);
 
                 var matchesDuration = true;
                 if (durationFilter !== 'all') {
@@ -4318,7 +4511,7 @@ if ($isLoggedIn) {
                     }
                 }
 
-                if (matchesQuery && matchesStatus && matchesRole && matchesDuration) {
+                if (matchesQuery && matchesStatus && matchesRole && matchesDuration && matchesApprover) {
                     row.style.display = '';
                     visibleCount++;
                 } else {
@@ -4381,10 +4574,12 @@ if ($isLoggedIn) {
             var statusSelect = document.getElementById('filterKeyStatus');
             var roleSelect = document.getElementById('filterKeyRole');
             var durationSelect = document.getElementById('filterKeyDuration');
+            var approverSelect = document.getElementById('filterKeyApprover');
             if (searchInput) searchInput.value = '';
             if (statusSelect) statusSelect.value = 'all';
             if (roleSelect) roleSelect.value = 'all';
             if (durationSelect) durationSelect.value = 'all';
+            if (approverSelect) approverSelect.value = 'all';
             filterKeys();
         }
 
@@ -4393,10 +4588,12 @@ if ($isLoggedIn) {
             var statusSelect = document.getElementById('filterKeyStatus');
             var roleSelect = document.getElementById('filterKeyRole');
             var durationSelect = document.getElementById('filterKeyDuration');
+            var approverSelect = document.getElementById('filterKeyApprover');
             if (searchInput) searchInput.value = '';
             if (statusSelect) statusSelect.value = 'entered_pending_approval';
             if (roleSelect) roleSelect.value = 'all';
             if (durationSelect) durationSelect.value = 'all';
+            if (approverSelect) approverSelect.value = 'all';
             filterKeys();
             if (statusSelect && statusSelect.scrollIntoView) {
                 statusSelect.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -4782,9 +4979,21 @@ if ($isLoggedIn) {
                 filterPresetFeature(savedFeat, featBtn);
             }
 
-            // Kích hoạt bộ lọc tìm kiếm key nếu có sẵn query
-            if (document.getElementById('searchKeyInput')?.value) {
+            var urlApprover = (params.get('approver') || '').trim().toLowerCase();
+            if (urlApprover) {
+                var apEl = document.getElementById('filterKeyApprover');
+                if (apEl) apEl.value = urlApprover;
+            }
+            // Kích hoạt bộ lọc tìm kiếm key nếu có sẵn query hoặc approver
+            if (document.getElementById('searchKeyInput')?.value || urlApprover) {
                 filterKeys();
+            }
+
+            var sellerModalEl = document.getElementById('sellerKeysModal');
+            if (sellerModalEl) {
+                sellerModalEl.addEventListener('click', function(e) {
+                    if (e.target === sellerModalEl) closeSellerKeysModal();
+                });
             }
         });
     </script>
