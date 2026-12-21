@@ -479,7 +479,7 @@ struct ProvisioningBundleIDNoticeCard: View {
         let copyValue = details.copyableBundleID
         let allReady = details.foundProvision && details.hasSiriEntitlement && (details.matchesCurrentBundleID || details.isWildcard)
 
-        StudioPanel(highlightGold: true) {
+        StudioPanel {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {
                     AppRowIcon(
