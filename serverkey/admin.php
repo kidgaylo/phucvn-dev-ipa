@@ -739,6 +739,60 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         }
     }
 
+    // 4c. Ban / Mở khóa tất cả Key đã được duyệt bởi một Seller cụ thể
+    elseif ($act === 'ban_seller_approved_keys' || $act === 'unban_seller_approved_keys') {
+        $targetSeller = strtolower(trim((string)($_POST['username'] ?? '')));
+        if ($targetSeller === '') {
+            $error = 'Thiếu tên tài khoản Seller!';
+        } else {
+            $isBan = ($act === 'ban_seller_approved_keys');
+            $sellerTag = 'seller:' . $targetSeller;
+            $nowStr = date('Y-m-d H:i:s');
+            $stats = withLockedJson(KEYS_FILE, [], function (&$keys, &$dirty) use ($sellerTag, $isBan, $actor, $nowStr) {
+                $matched = 0;
+                $changed = 0;
+                foreach ($keys as &$k) {
+                    $approvedBy = strtolower(trim((string)($k['download_approved_by'] ?? '')));
+                    if ($approvedBy !== $sellerTag) {
+                        continue;
+                    }
+                    $matched++;
+                    $curSt = strtolower((string)($k['status'] ?? 'active'));
+                    if ($isBan) {
+                        if (!in_array($curSt, ['banned', 'disabled', 'revoked'], true)) {
+                            $k['status'] = 'revoked';
+                            $k['banned_by_seller_purge'] = $actor;
+                            $k['banned_at'] = $nowStr;
+                            $changed++;
+                            $dirty = true;
+                        }
+                    } else {
+                        if (in_array($curSt, ['banned', 'disabled', 'revoked'], true)) {
+                            $k['status'] = 'active';
+                            unset($k['banned_by_seller_purge'], $k['banned_at']);
+                            $changed++;
+                            $dirty = true;
+                        }
+                    }
+                }
+                unset($k);
+                return ['matched' => $matched, 'changed' => $changed];
+            });
+
+            $matched = intval($stats['matched'] ?? 0);
+            $changed = intval($stats['changed'] ?? 0);
+            if ($matched === 0) {
+                $error = "Seller {$targetSeller} chưa duyệt Key nào trong hệ thống.";
+            } elseif ($isBan) {
+                addLog('BAN_SELLER_KEYS', $actor, "Ban toàn bộ {$changed}/{$matched} key được duyệt bởi seller {$targetSeller}");
+                $msg = "Đã BAN {$changed} key (tổng {$matched} key) do Seller {$targetSeller} duyệt!";
+            } else {
+                addLog('UNBAN_SELLER_KEYS', $actor, "Mở khóa {$changed}/{$matched} key được duyệt bởi seller {$targetSeller}");
+                $msg = "Đã mở khóa lại {$changed} key (tổng {$matched} key) do Seller {$targetSeller} duyệt!";
+            }
+        }
+    }
+
     // 5. Gia hạn thời gian sử dụng
     elseif ($act === 'extend_user') {
         $uName = strtolower(trim($_POST['username'] ?? ''));
@@ -2070,6 +2124,7 @@ $pendingApprovalKeysCount = 0;
 $approvedDownloadKeysCount = 0;
 $enteredPendingApprovalCount = 0;
 $totalConnectedDevices = 0;
+$sellerKeyStats = [];
 
 if ($isLoggedIn) {
     $allUsers = getUsers();
@@ -2147,6 +2202,22 @@ if ($isLoggedIn) {
         }
         if ($keyDevCount > 0) {
             $totalConnectedDevices += $keyDevCount;
+        }
+        $approvedByLower = strtolower(trim((string)($k['download_approved_by'] ?? '')));
+        if (str_starts_with($approvedByLower, 'seller:')) {
+            $sName = substr($approvedByLower, 7);
+            if ($sName !== '') {
+                if (!isset($sellerKeyStats[$sName])) {
+                    $sellerKeyStats[$sName] = ['total' => 0, 'active' => 0, 'revoked' => 0];
+                }
+                $sellerKeyStats[$sName]['total']++;
+                $kSt = strtolower((string)($k['status'] ?? 'active'));
+                if (in_array($kSt, ['banned', 'disabled', 'revoked'], true)) {
+                    $sellerKeyStats[$sName]['revoked']++;
+                } else {
+                    $sellerKeyStats[$sName]['active']++;
+                }
+            }
         }
     }
 }
@@ -2922,6 +2993,9 @@ if ($isLoggedIn) {
                                                 <span class="badge badge-active" style="font-size: 10px; background: rgba(16,185,129,0.16); color: #34d399; border: 1px solid rgba(16,185,129,0.35);">
                                                     <i class="fa-solid fa-cloud-arrow-down"></i> Đã duyệt tải AIM/ESP/ModSkin
                                                 </span>
+                                                <?php if (!empty($k['download_approved_by'])): ?>
+                                                    <span style="font-size: 10px; color: #94a3b8;">Duyệt bởi: <strong style="color: #c084fc;"><?= htmlspecialchars((string)$k['download_approved_by']) ?></strong></span>
+                                                <?php endif; ?>
                                             <?php elseif ($isEnteredPendingApproval): ?>
                                                 <span class="badge" style="font-size: 10px; background: rgba(249,115,22,0.20); color: #fb923c; border: 1px solid rgba(249,115,22,0.50); font-weight: 700;">
                                                     <i class="fa-solid fa-bell"></i> Đã nhập key · Chờ duyệt
@@ -3901,14 +3975,27 @@ if ($isLoggedIn) {
                                         <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">Tạo: <?= htmlspecialchars($u['created_at'] ?? 'N/A') ?></div>
                                     </td>
                                     <td>
+                                        <?php
+                                            $uLower = strtolower(trim((string)($u['username'] ?? '')));
+                                            $uSellerStats = $sellerKeyStats[$uLower] ?? ['total' => 0, 'active' => 0, 'revoked' => 0];
+                                            $isSellerRole = strtolower((string)($u['role'] ?? '')) === 'seller';
+                                        ?>
                                         <?php if (($u['role'] ?? '') === 'admin'): ?>
                                             <span class="badge" style="background: rgba(239,68,68,0.2); color: #f87171;">ADMIN</span>
-                                        <?php elseif (strtolower((string)($u['role'] ?? '')) === 'seller'): ?>
+                                        <?php elseif ($isSellerRole): ?>
                                             <span class="badge" style="background: rgba(168,85,247,0.22); color: #c084fc; border: 1px solid rgba(168,85,247,0.4);">SELLER · DUYỆT KEY</span>
                                         <?php elseif (($u['role'] ?? '') === 'vip'): ?>
                                             <span class="badge badge-vip">VIP</span>
                                         <?php else: ?>
                                             <span class="badge badge-member">MEMBER</span>
+                                        <?php endif; ?>
+                                        <?php if ($isSellerRole || $uSellerStats['total'] > 0): ?>
+                                            <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">
+                                                Đã duyệt: <strong style="color: #22d3ee;"><?= (int)$uSellerStats['total'] ?></strong> key
+                                                <?php if ($uSellerStats['revoked'] > 0): ?>
+                                                    · <span style="color: #f87171;"><?= (int)$uSellerStats['revoked'] ?> đã ban</span>
+                                                <?php endif; ?>
+                                            </div>
                                         <?php endif; ?>
                                     </td>
                                     <td>
@@ -3971,7 +4058,31 @@ if ($isLoggedIn) {
                                         <?php endif; ?>
                                     </td>
                                     <td>
-                                        <div style="display: flex; gap: 5px;">
+                                        <div style="display: flex; gap: 5px; flex-wrap: wrap;">
+                                            <?php if ($isSellerRole || $uSellerStats['total'] > 0): ?>
+                                                <?php if ($uSellerStats['active'] > 0 || $isSellerRole): ?>
+                                                    <form method="POST" style="display:inline;" onsubmit="return confirm('BAN ALL KEY: Khóa toàn bộ <?= (int)$uSellerStats['active'] ?> key đang hoạt động do seller <?= htmlspecialchars($u['username'], ENT_QUOTES) ?> duyệt? Tất cả máy dùng các key đó sẽ bị chặn ngay.');">
+                                                        <?= csrfField() ?>
+                                                        <input type="hidden" name="action" value="ban_seller_approved_keys">
+                                                        <input type="hidden" name="return_tab" value="usersTab">
+                                                        <input type="hidden" name="username" value="<?= htmlspecialchars($u['username']) ?>">
+                                                        <button type="submit" class="btn btn-danger btn-sm" style="white-space: nowrap;" title="Ban tất cả Key đã được duyệt bởi seller này">
+                                                            <i class="fa-solid fa-gavel"></i> Ban All Key (<?= (int)$uSellerStats['active'] ?>)
+                                                        </button>
+                                                    </form>
+                                                <?php endif; ?>
+                                                <?php if ($uSellerStats['revoked'] > 0): ?>
+                                                    <form method="POST" style="display:inline;" onsubmit="return confirm('Mở khóa lại <?= (int)$uSellerStats['revoked'] ?> key đã bị ban của seller <?= htmlspecialchars($u['username'], ENT_QUOTES) ?>?');">
+                                                        <?= csrfField() ?>
+                                                        <input type="hidden" name="action" value="unban_seller_approved_keys">
+                                                        <input type="hidden" name="return_tab" value="usersTab">
+                                                        <input type="hidden" name="username" value="<?= htmlspecialchars($u['username']) ?>">
+                                                        <button type="submit" class="btn btn-success btn-sm" style="white-space: nowrap;" title="Mở khóa lại toàn bộ Key của seller này">
+                                                            <i class="fa-solid fa-unlock-keyhole"></i> Mở Key (<?= (int)$uSellerStats['revoked'] ?>)
+                                                        </button>
+                                                    </form>
+                                                <?php endif; ?>
+                                            <?php endif; ?>
                                             <!-- Khóa / Mở -->
                                             <form method="POST" style="display:inline;">
                                                 <?= csrfField() ?>
