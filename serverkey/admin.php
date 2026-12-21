@@ -2973,6 +2973,11 @@ if ($isLoggedIn) {
                                 if ($pendingAttempt && !empty($pendingAttempt['hwid'])) {
                                     $hwidsJoined = trim($hwidsJoined . ' ' . $pendingAttempt['hwid']);
                                 }
+                                $approvedByRaw = trim((string)($k['download_approved_by'] ?? ''));
+                                $approvedByLowerRow = strtolower($approvedByRaw);
+                                $approvedAtRaw = trim((string)($k['download_approved_at'] ?? ''));
+                                $isSellerApproved = str_starts_with($approvedByLowerRow, 'seller:');
+                                $approverDisplayName = $isSellerApproved ? substr($approvedByRaw, 7) : $approvedByRaw;
                             ?>
                                 <tr class="key-row" 
                                     data-key="<?= strtolower(htmlspecialchars($k['key'])) ?>"
@@ -2992,6 +2997,34 @@ if ($isLoggedIn) {
                                             <button type="button" class="btn btn-sm" style="padding: 4px 7px; background: rgba(255,255,255,0.06); color: var(--text-muted); border-radius: 5px;" title="Sao chép key" onclick="navigator.clipboard.writeText('<?= addslashes($k['key']) ?>'); const orig = this.innerHTML; this.innerHTML='<i class=\'fa-solid fa-check\' style=\'color: #34d399;\'></i>'; setTimeout(() => this.innerHTML = orig, 1500);">
                                                 <i class="fa-regular fa-copy"></i>
                                             </button>
+                                        </div>
+                                        <div style="margin-top: 6px;">
+                                            <?php if ($isDownloadApproved): ?>
+                                                <?php if ($isSellerApproved): ?>
+                                                    <button type="button" onclick="filterByApproverValue('<?= htmlspecialchars($approvedByLowerRow, ENT_QUOTES) ?>')" title="Bấm để lọc tất cả key do tài khoản này duyệt" style="display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 6px; background: rgba(168,85,247,0.18); border: 1px solid rgba(168,85,247,0.45); color: #e9d5ff; font-size: 11px; font-weight: 700; cursor: pointer;">
+                                                        <i class="fa-solid fa-store" style="color: #c084fc;"></i>
+                                                        Seller duyệt: <span style="color: #22d3ee;"><?= htmlspecialchars($approverDisplayName) ?></span>
+                                                    </button>
+                                                <?php elseif ($approverDisplayName !== ''): ?>
+                                                    <button type="button" onclick="filterByApproverValue('<?= htmlspecialchars($approvedByLowerRow, ENT_QUOTES) ?>')" title="Bấm để lọc tất cả key do tài khoản này duyệt" style="display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 6px; background: rgba(56,189,248,0.14); border: 1px solid rgba(56,189,248,0.38); color: #bae6fd; font-size: 11px; font-weight: 700; cursor: pointer;">
+                                                        <i class="fa-solid fa-user-shield" style="color: #38bdf8;"></i>
+                                                        Admin duyệt: <span style="color: #fff;"><?= htmlspecialchars($approverDisplayName) ?></span>
+                                                    </button>
+                                                <?php else: ?>
+                                                    <span style="display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 6px; background: rgba(16,185,129,0.12); border: 1px solid rgba(16,185,129,0.3); color: #6ee7b7; font-size: 11px; font-weight: 600;">
+                                                        <i class="fa-solid fa-user-check"></i> Đã duyệt (Admin cũ)
+                                                    </span>
+                                                <?php endif; ?>
+                                                <?php if ($approvedAtRaw !== ''): ?>
+                                                    <div style="font-size: 10px; color: #64748b; margin-top: 3px;">
+                                                        <i class="fa-regular fa-clock"></i> Duyệt lúc: <?= htmlspecialchars($approvedAtRaw) ?>
+                                                    </div>
+                                                <?php endif; ?>
+                                            <?php else: ?>
+                                                <span style="display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 6px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); color: #94a3b8; font-size: 10.5px;">
+                                                    <i class="fa-regular fa-hourglass"></i> Chưa ai duyệt
+                                                </span>
+                                            <?php endif; ?>
                                         </div>
                                     </td>
                                     <td>
@@ -3047,8 +3080,13 @@ if ($isLoggedIn) {
                                                 <span class="badge badge-active" style="font-size: 10px; background: rgba(16,185,129,0.16); color: #34d399; border: 1px solid rgba(16,185,129,0.35);">
                                                     <i class="fa-solid fa-cloud-arrow-down"></i> Đã duyệt tải AIM/ESP/ModSkin
                                                 </span>
-                                                <?php if (!empty($k['download_approved_by'])): ?>
-                                                    <span style="font-size: 10px; color: #94a3b8;">Duyệt bởi: <strong style="color: #c084fc;"><?= htmlspecialchars((string)$k['download_approved_by']) ?></strong></span>
+                                                <?php if ($approverDisplayName !== ''): ?>
+                                                    <span style="font-size: 10.5px; color: #cbd5e1;">
+                                                        Tài khoản duyệt:
+                                                        <strong style="color: <?= $isSellerApproved ? '#22d3ee' : '#c084fc' ?>;">
+                                                            <?= htmlspecialchars($isSellerApproved ? ('Seller · ' . $approverDisplayName) : ('Admin · ' . $approverDisplayName)) ?>
+                                                        </strong>
+                                                    </span>
                                                 <?php endif; ?>
                                             <?php elseif ($isEnteredPendingApproval): ?>
                                                 <span class="badge" style="font-size: 10px; background: rgba(249,115,22,0.20); color: #fb923c; border: 1px solid rgba(249,115,22,0.50); font-weight: 700;">
@@ -4448,6 +4486,19 @@ if ($isLoggedIn) {
             var approverSelect = document.getElementById('filterKeyApprover');
             var searchInput = document.getElementById('searchKeyInput');
             if (approverSelect) approverSelect.value = targetApprover;
+            if (searchInput) searchInput.value = '';
+            filterKeys();
+            if (approverSelect && approverSelect.scrollIntoView) {
+                approverSelect.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+        }
+
+        function filterByApproverValue(approverVal) {
+            var approverSelect = document.getElementById('filterKeyApprover');
+            if (approverSelect) {
+                approverSelect.value = approverVal || 'all';
+            }
+            var searchInput = document.getElementById('searchKeyInput');
             if (searchInput) searchInput.value = '';
             filterKeys();
             if (approverSelect && approverSelect.scrollIntoView) {
