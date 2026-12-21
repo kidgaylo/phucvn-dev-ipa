@@ -25,6 +25,7 @@ struct PatchProjectsView: View {
     @State private var showCreate = false
     @State private var showImporter = false
     @State private var showWallpaperImporter = false
+    @State private var showModSkinStudio = false
     @State private var showCleaner = false
     @State private var wallpaperPackages: [WallpaperStagedPackage] = []
     @State private var activeAlert: PatchProjectsAlert?
@@ -89,12 +90,7 @@ struct PatchProjectsView: View {
     }
 
     private var visibleFeatureCategories: [PatchLibraryCategory] {
-        PatchLibraryCategory.allCases.filter { category in
-            if category == .modskin {
-                return selectedGameCategory == .ffvn || !projectItems(for: .modskin).isEmpty
-            }
-            return true
-        }
+        PatchLibraryCategory.allCases
     }
 
     private var activeGameHeaderCount: Int {
@@ -232,6 +228,9 @@ struct PatchProjectsView: View {
                                         }
                                     }
                                 } else {
+                                    if selectedCategory == .modskin {
+                                        modSkinStudioBanner
+                                    }
                                     let sectionItems = projectItems(for: selectedCategory)
                                     VStack(alignment: .leading, spacing: 12) {
                                         categorySectionHeader(
@@ -349,6 +348,11 @@ struct PatchProjectsView: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
                         Button {
+                            showModSkinStudio = true
+                        } label: {
+                            Label(language.text("modskin.studio.open_button"), systemImage: "wand.and.stars")
+                        }
+                        Button {
                             showCreate = true
                         } label: {
                             Label(language.text("patch.new"), systemImage: "doc.badge.plus")
@@ -398,6 +402,11 @@ struct PatchProjectsView: View {
                     }
                 )
                 .ignoresSafeArea()
+            }
+            .fullScreenCover(isPresented: $showModSkinStudio) {
+                ModSkinStudioView(initialGameCategory: selectedGameCategory)
+                    .environmentObject(store)
+                    .environment(\.appLanguage, language)
             }
             .sheet(isPresented: $showCreate) {
                 PatchProjectEditorView(
@@ -909,18 +918,53 @@ struct PatchProjectsView: View {
         .buttonStyle(AppPressableStyle())
     }
 
+    private var modSkinStudioBanner: some View {
+        Button {
+            showModSkinStudio = true
+        } label: {
+            HStack(spacing: 14) {
+                AppRowIcon(
+                    systemName: "wand.and.stars",
+                    tint: AppTheme.gold,
+                    symbolSize: 20,
+                    frameSize: 48
+                )
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(language.text("modskin.studio.banner_title"))
+                        .font(.system(size: 15, weight: .heavy, design: .rounded))
+                        .foregroundStyle(.white)
+                    Text(language.text("modskin.studio.banner_detail"))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(AppTheme.subduedText)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 6)
+                Text(language.text("modskin.studio.open_short"))
+                    .font(.system(size: 11, weight: .heavy, design: .rounded))
+                    .foregroundStyle(AppTheme.pageBackground)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(AppTheme.goldGradient, in: Capsule())
+            }
+            .padding(14)
+            .background(
+                LinearGradient(
+                    colors: [AppTheme.gold.opacity(0.14), AppTheme.consoleBackground],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+            )
+            .overlay { StudioGlassHighlight(cornerRadius: 20, intensity: 0.9) }
+            .overlay { AppCardBorder(cornerRadius: 20, highlightGold: true) }
+        }
+        .buttonStyle(AppPressableStyle())
+    }
+
     private func selectGameCategory(_ gameCategory: PatchGameCategory) {
         if selectedGameCategory != gameCategory {
             withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84)) {
                 selectedGameCategory = gameCategory
-                if gameCategory != .ffvn && selectedCategory == .modskin {
-                    let hasCustomModskin = allProjectItems.contains {
-                        $0.gameCategory == gameCategory && $0.category == .modskin
-                    }
-                    if !hasCustomModskin {
-                        selectedCategory = .aim
-                    }
-                }
             }
         }
         store.loadBundledCategory(gameCategory)

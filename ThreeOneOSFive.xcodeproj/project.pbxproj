@@ -75,6 +75,8 @@
 		3105N201 /* threeone_pvrtc.c in Sources */ = {isa = PBXBuildFile; fileRef = 3105N102; };
 		3105N202 /* ModSkin3DLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105N104; };
 		3105N203 /* ModSkin3DPreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105N105; };
+		3105MS01 /* ModSkinStudioService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105MS10; };
+		3105MS02 /* ModSkinStudioView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105MS11; };
 		3105Q200 /* wq_worse_query.m in Sources */ = {isa = PBXBuildFile; fileRef = 3105Q101; };
 		3105BS01 /* blob_swap.m in Sources */ = {isa = PBXBuildFile; fileRef = 3105BS10; };
 		3105BS02 /* bookmark.m in Sources */ = {isa = PBXBuildFile; fileRef = 3105BS12; };
@@ -177,6 +179,8 @@
 		3105N103 /* threeone_pvrtc.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = threeone_pvrtc.h; sourceTree = "<group>"; };
 		3105N104 /* ModSkin3DLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModSkin3DLoader.swift; sourceTree = "<group>"; };
 		3105N105 /* ModSkin3DPreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModSkin3DPreviewView.swift; sourceTree = "<group>"; };
+		3105MS10 /* ModSkinStudioService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModSkinStudioService.swift; sourceTree = "<group>"; };
+		3105MS11 /* ModSkinStudioView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModSkinStudioView.swift; sourceTree = "<group>"; };
 		3105Q100 /* wq_worse_query.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = wq_worse_query.h; sourceTree = "<group>"; };
 		3105Q101 /* wq_worse_query.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = wq_worse_query.m; sourceTree = "<group>"; };
 		3105BS10 /* blob_swap.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = blob_swap.m; sourceTree = "<group>"; };
@@ -292,6 +296,7 @@
 				3105F108 /* OnboardingView.swift */,
 				3105M101 /* HomeDashboardView.swift */,
 				3105N105 /* ModSkin3DPreviewView.swift */,
+				3105MS11 /* ModSkinStudioView.swift */,
 				3105S105 /* KeyGatekeeperView.swift */,
 			);
 			path = views;
@@ -319,6 +324,7 @@
 				3105B119 /* PatchProjectLibrary.swift */,
 				3105B120 /* PatchProjectStore.swift */,
 				3105N104 /* ModSkin3DLoader.swift */,
+				3105MS10 /* ModSkinStudioService.swift */,
 				3105G103 /* PatchWorkspaceService.swift */,
 				3105H100 /* AppTabNavigationState.swift */,
 				3105C100 /* PatchDraftService.swift */,
@@ -520,6 +526,8 @@
 				3105N201,
 				3105N202,
 				3105N203,
+				3105MS01,
+				3105MS02,
 				3105Q200,
 				3105BS01,
 				3105BS02,

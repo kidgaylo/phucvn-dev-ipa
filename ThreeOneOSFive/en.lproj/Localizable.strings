@@ -13,6 +13,26 @@
 "common.next" = "Next";
 "common.back" = "Back";
 "common.finish" = "Finish";
+"common.retry" = "Retry";
+
+/* Mod Skin 3D Studio */
+"modskin.studio.title" = "Mod Skin 3D";
+"modskin.studio.subtitle" = "Free FF 3D outfit mixer & direct apply (.3105)";
+"modskin.studio.mode_web" = "3D Studio";
+"modskin.studio.mode_native" = "Native Picker";
+"modskin.studio.open_button" = "Create Mod Skin 3D";
+"modskin.studio.open_short" = "Open Studio";
+"modskin.studio.banner_title" = "Create FF 3D Mod Skin";
+"modskin.studio.banner_detail" = "Mix 7 3D outfit slots for free, export .3105 and apply directly";
+"modskin.studio.search_placeholder" = "Search skins in selected slot...";
+"modskin.studio.loading_catalog" = "Loading Mod Skin catalog...";
+"modskin.studio.load_more" = "Load More";
+"modskin.studio.selected_slots" = "Customized %lld / 7 slots";
+"modskin.studio.create_and_apply" = "Create & Apply Mod";
+"modskin.studio.exporting" = "Exporting Mod Skin (.3105)...";
+"modskin.studio.downloading" = "Downloading .3105 package...";
+"modskin.studio.applying" = "Installing & applying Mod Skin to game...";
+"modskin.studio.applied_success" = "Created & applied Mod Skin: %@";
 
 "patch.error.wrong_password" = "Incorrect password.";
 

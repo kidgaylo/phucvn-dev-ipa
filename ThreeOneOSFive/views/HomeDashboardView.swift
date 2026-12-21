@@ -11,6 +11,7 @@ struct HomeDashboardView: View {
     @State private var heroOrbitRotation: Double = -5
     @State private var heroAuraScale: CGFloat = 1
     @State private var entranceGeneration = 0
+    @State private var showModSkinStudio = false
 
     let isActive: Bool
     let onSelectSection: (AppSection) -> Void
@@ -449,6 +450,26 @@ struct HomeDashboardView: View {
                     )
                 }
                 .buttonStyle(AppPressableStyle())
+
+                Button {
+                    showModSkinStudio = true
+                } label: {
+                    HomeToolCard(
+                        symbol: "wand.and.stars",
+                        title: language.text("modskin.studio.title"),
+                        detail: language.text("modskin.studio.subtitle"),
+                        tint: AppTheme.gold,
+                        isVisible: hasAppeared,
+                        entranceDelay: 0.25,
+                        sheenDelay: 0.12
+                    )
+                }
+                .buttonStyle(AppPressableStyle())
+                .fullScreenCover(isPresented: $showModSkinStudio) {
+                    ModSkinStudioView(initialGameCategory: .ffvn)
+                        .environmentObject(patchStore)
+                        .environment(\.appLanguage, language)
+                }
 
                 Button {
                     onSelectSection(.files)

@@ -288,7 +288,7 @@ enum BundledPatchCatalog {
         }
         let haystack = (item.packageURL.deletingPathExtension().lastPathComponent + " " + (item.project?.name ?? ""))
             .lowercased()
-        if haystack.contains("modskin") {
+        if haystack.contains("modskin") || haystack.contains("mod skin") || haystack.contains("mod_skin") || haystack.contains("phuciosvn") {
             return .modskin
         }
         if haystack.contains("aim") || haystack.contains("can_check") || haystack.contains("cân check") {
@@ -296,6 +296,9 @@ enum BundledPatchCatalog {
         }
         if haystack.contains("dinhvi") || haystack.contains("định vị") || haystack.contains("chams") || haystack.contains("antena") || haystack.contains("esp") {
             return .esp
+        }
+        if item.project?.rules.contains(where: { $0.relativePath.lowercased().contains("optionalavatarres") }) == true {
+            return .modskin
         }
         return nil
     }

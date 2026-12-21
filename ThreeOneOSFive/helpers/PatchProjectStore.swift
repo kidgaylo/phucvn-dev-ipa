@@ -543,6 +543,67 @@ final class PatchProjectStore: ObservableObject {
         present(error)
     }
 
+    func importAndApplyModSkinPackage(
+        data: Data,
+        preferredFilename: String?,
+        autoApply: Bool = true
+    ) async -> Result<String, PatchPackageError> {
+        guard !isBusy else {
+            return .failure(.applyFailed)
+        }
+        isBusy = true
+        defer { isBusy = false }
+
+        do {
+            let summary = try PatchPackageCodec.inspect(data)
+            let decoded: DecodedPatchPackage
+            if let contentKey = try PatchKeyStore.load(for: summary) {
+                decoded = try PatchPackageCodec.decode(data, contentKey: contentKey)
+            } else {
+                guard !summary.isPasswordProtected else {
+                    throw PatchPackageError.privatePatchRequiresPassword
+                }
+                decoded = try PatchPackageCodec.decode(data, password: nil)
+            }
+
+            if autoApply,
+               let oldReceipt = DevicePatchService.latestReceipt(projectID: summary.packageID) {
+                try DevicePatchService.restore(receipt: oldReceipt, allowChangedTargets: true)
+            }
+
+            let existingURL = existingPackageURL(for: summary.packageID)
+            try PatchProjectLibrary.installImportedPackage(
+                data: data,
+                decoded: decoded,
+                summary: summary,
+                existingURL: existingURL,
+                origin: nil
+            )
+
+            if autoApply {
+                _ = try DevicePatchService.apply(project: decoded.project)
+            }
+
+            let loadedItems = PatchProjectLibrary.load()
+            let activeIDs = Self.computeActiveProjectIDs(from: loadedItems)
+            reloadGeneration += 1
+            items = loadedItems
+            activeProjectIDs = activeIDs
+
+            let displayName: String
+            if let preferredFilename, !preferredFilename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                displayName = preferredFilename
+            } else {
+                displayName = decoded.project.name
+            }
+            return .success(displayName)
+        } catch let error as PatchPackageError {
+            return .failure(error)
+        } catch {
+            return .failure(.applyFailed)
+        }
+    }
+
     func importPackage(from source: PatchImportSource) {
         switch source {
         case .file(let url):

@@ -13,6 +13,26 @@
 "common.next" = "Tiếp theo";
 "common.back" = "Quay lại";
 "common.finish" = "Hoàn thành";
+"common.retry" = "Thử lại";
+
+/* Mod Skin 3D Studio */
+"modskin.studio.title" = "Mod Skin 3D";
+"modskin.studio.subtitle" = "Phối đồ FF 3D miễn phí & áp dụng (.3105)";
+"modskin.studio.mode_web" = "3D Studio";
+"modskin.studio.mode_native" = "Chọn Nhanh API";
+"modskin.studio.open_button" = "Tạo Mod Skin 3D";
+"modskin.studio.open_short" = "Mở Studio";
+"modskin.studio.banner_title" = "Tạo Mod Skin FF 3D";
+"modskin.studio.banner_detail" = "Phối 7 món trang phục 3D miễn phí, xuất .3105 và áp dụng ngay";
+"modskin.studio.search_placeholder" = "Tìm tên skin trong mục đang chọn...";
+"modskin.studio.loading_catalog" = "Đang tải danh sách Mod Skin...";
+"modskin.studio.load_more" = "Tải thêm";
+"modskin.studio.selected_slots" = "Đã tùy chỉnh %lld / 7 món";
+"modskin.studio.create_and_apply" = "Tạo & Áp dụng Mod";
+"modskin.studio.exporting" = "Đang đóng gói Mod Skin (.3105)...";
+"modskin.studio.downloading" = "Đang tải file .3105 về máy...";
+"modskin.studio.applying" = "Đang cài đặt & áp dụng Mod Skin vào game...";
+"modskin.studio.applied_success" = "Đã tạo & áp dụng Mod Skin thành công: %@";
 
 "patch.error.wrong_password" = "Sai mật khẩu.";
 
