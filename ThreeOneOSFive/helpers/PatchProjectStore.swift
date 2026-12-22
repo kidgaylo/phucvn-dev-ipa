@@ -284,7 +284,7 @@ final class PatchProjectStore: ObservableObject {
         Task.detached(priority: .userInitiated) { [weak self] in
             if enabled {
                 do {
-                    let leaseCheck = Self.verifyAuthorizationForApply(scope: "create_aim")
+                    let leaseCheck = try Self.verifyAuthorizationForApply(scope: "create_aim")
                     let project = shouldSyncWorkspace
                         ? try PatchProjectLibrary.synchronizeWorkspace(item: item)
                         : baseProject
@@ -1026,7 +1026,7 @@ final class PatchProjectStore: ObservableObject {
         projectID: UUID,
         store: PatchProjectStore?
     ) {
-        Task.detached(priority: .utility) {
+        Task.detached(priority: .utility) { [weak store] in
             do {
                 try verifyLiveServerKeyAuthorization(scope: "create_aim")
             } catch let error as PatchPackageError {
