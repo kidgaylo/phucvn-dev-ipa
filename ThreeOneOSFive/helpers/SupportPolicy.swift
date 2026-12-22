@@ -4,7 +4,7 @@ enum ExploitSupportPolicy {
     static let verifiedIOS17Range = "17.0–17.7.x"
     static let verifiedIOS18Range = "18.0–18.7.1"
     static let verifiedIOS26Range = "26.0–26.7.2"
-    static let verifiedIOS27Range = "27.0–27.3"
+    static let verifiedIOS27Range = "27.0–27.3.1"
 
     static let verifiedIOS27Builds: [(label: String, build: String)] = [
         ("27.0 Beta 1", "24A5355q"),
@@ -14,7 +14,8 @@ enum ExploitSupportPolicy {
         ("27.0.1", "24A350"),
         ("27.2.1", "24B85"),
         ("27.3 Beta 1", "24C5037i"),
-        ("27.3 (Siri)", "24C69")
+        ("27.3 (Siri)", "24C69"),
+        ("27.3.1 (Siri)", "24C101")
     ]
 
     /// Matches `WQWorseQueryPatchedBuild` in WQFiles: Apple patched `worse_query`

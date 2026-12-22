@@ -89,14 +89,14 @@
 "dashboard.device_name" = "Tên thiết bị";
 "dashboard.hardware_model" = "Model phần cứng";
 "dashboard.access_footer" = "App chỉ báo thành công sau khi tệp hệ thống thực sự mở được ở chế độ đọc và ghi.";
-"dashboard.unsupported_footer" = "iOS %@ (%@) nằm ngoài phạm vi hỗ trợ. Hỗ trợ: iOS 17.0–27.3 (yêu cầu chứng chỉ có quyền Siri cho 18.7.2+ / 27.3 chính thức).";
+"dashboard.unsupported_footer" = "iOS %@ (%@) nằm ngoài phạm vi hỗ trợ. Hỗ trợ: iOS 16–27.3.1 (yêu cầu chứng chỉ có quyền Siri cho 18.7.2+ và 27.3 / 27.3.1 chính thức).";
 "dashboard.app_browser" = "Duyệt dữ liệu ứng dụng";
 "dashboard.browser" = "Trình duyệt file";
 "dashboard.open_browser" = "Mở trình duyệt file";
 "dashboard.browser_footer" = "Duyệt và đọc dữ liệu từ mọi ứng dụng và system container trên thiết bị.";
 "dashboard.device_actions_warning" = "Hãy lưu thay đổi trước khi khởi động lại thiết bị.";
 "dashboard.unsupported_device" = "Thiết bị không được hỗ trợ";
-"dashboard.unsupported_message" = "iOS %@ chưa được hỗ trợ.\n\nCác phiên bản hiện được hỗ trợ:\n• iOS 17.0–17.7.x / 18.0–18.7.1\n• iOS 26.0–26.7.2 / 27.0–27.3 beta 1\n• iOS 18.7.2+ & 27.3 chính thức (cần chứng chỉ có quyền Siri)";
+"dashboard.unsupported_message" = "iOS %@ chưa được hỗ trợ.\n\nCác phiên bản hiện được hỗ trợ:\n• iOS 17.0–17.7.x / 18.0–18.7.1\n• iOS 26.0–26.7.2 / 27.0–27.3 beta 1\n• iOS 16–18.7.12 & 27.3–27.3.1 chính thức (cần chứng chỉ có quyền Siri)";
 "dashboard.installation" = "Cài đặt ứng dụng";
 "dashboard.kernel_status" = "Trạng thái kernel";
 "dashboard.kernel_running" = "Đang kích hoạt…";
@@ -284,7 +284,7 @@
 "settings.beta_build" = "Beta %lld · %@";
 "settings.developer_beta_build" = "Developer Beta %lld · %@";
 "settings.developer_public_beta_build" = "Developer Beta %lld / Public Beta %lld · %@";
-"settings.supported_range_summary" = "Đã hỗ trợ: iOS 17.0–27.3 (tới 27.3 beta 1 qua worse_query; 27.3 chính thức / 24C69 qua Siri blobswap).";
+"settings.supported_range_summary" = "Đã hỗ trợ: iOS 16–27.3.1 (tới 27.3 beta 1 qua worse_query; 27.3 / 27.3.1 chính thức qua Siri blobswap).";
 
 "kernel.section_title" = "Kernel Exploit";
 "kernel.run_exploit" = "Chạy Kernel Exploit";
@@ -294,7 +294,7 @@
 "kernel.footer_warning" = "Chỉ chạy trong RAM (không tồn tại sau reboot). Nếu thất bại, hãy mở lại app rồi thử lại.";
 "kernel.auto_run" = "Tự chạy khi mở app";
 "kernel.failed_requires_relaunch" = "Mở lại app trước khi thử lại.";
-"settings.supported_versions_footer" = "Hỗ trợ iOS 26.0–27.3 beta 1 qua worse_query, và iOS 17.0–27.3 (gồm 27.3 chính thức 24C69) qua hotd0g/blobswap khi ký chứng chỉ có entitlement Siri.";
+"settings.supported_versions_footer" = "Hỗ trợ iOS 26.0–27.3 beta 1 qua worse_query, và iOS 16–27.3.1 (gồm 27.3 24C69 & 27.3.1 24C101) qua hotd0g/blobswap khi ký chứng chỉ có entitlement Siri.";
 "settings.sandbox_token" = "Token sandbox";
 "settings.generate_token" = "Tạo token";
 "settings.token_footer" = "Khả dụng sau khi exploit cấp quyền thành công.";
