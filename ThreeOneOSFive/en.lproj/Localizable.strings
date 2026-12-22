@@ -641,6 +641,7 @@
 "projects.files_count_short" = "%lld files";
 "projects.active_badge" = "Active";
 "projects.active_with_author" = "Active · %@";
+"projects.active_risk_with_author" = "Active (Risk) · %@";
 "projects.quick_toggle_section" = "Quick Activation";
 "projects.toggle_on_title" = "Enabled (Applied)";
 "projects.toggle_off_title" = "Disabled (Original Files)";
@@ -761,6 +762,8 @@
 "menu.status_maintenance" = "Menu Under Maintenance";
 "menu.maintenance_badge" = "MAINTENANCE";
 "menu.maintenance_blocked" = "This preset is currently under maintenance on ServerKey.";
+"menu.risk_badge" = "RISK";
+"menu.risk_notice" = "This preset has a risk warning, but can still be enabled.";
 "menu.modules_heading" = "PHUCVN EXE Menu Modules";
 "menu.no_custom_files" = "Imported .3105 menu packs will appear below.";
 "menu.toggle_active" = "Active · Applied";

@@ -641,6 +641,7 @@
 "projects.files_count_short" = "파일 %lld개";
 "projects.active_badge" = "활성화됨";
 "projects.active_with_author" = "활성 · %@";
+"projects.active_risk_with_author" = "활성 (위험) · %@";
 "projects.quick_toggle_section" = "빠른 전환";
 "projects.toggle_on_title" = "켜짐 (적용됨)";
 "projects.toggle_off_title" = "꺼짐 (원본 파일)";
@@ -761,6 +762,8 @@
 "menu.status_maintenance" = "메뉴 점검 중";
 "menu.maintenance_badge" = "점검 중";
 "menu.maintenance_blocked" = "이 프리셋은 ServerKey에서 점검 중으로 설정되어 있습니다.";
+"menu.risk_badge" = "위험";
+"menu.risk_notice" = "이 프리셋은 위험 경고가 있지만 계속 켤 수 있습니다.";
 "menu.modules_heading" = "PHUCVN EXE 메뉴 모듈";
 "menu.no_custom_files" = "추가한 .3105 메뉴 패키지가 아래에 표시됩니다.";
 "menu.toggle_active" = "켜짐 · 적용됨";

@@ -646,6 +646,7 @@
 "projects.files_count_short" = "%lld tệp";
 "projects.active_badge" = "Đang bật";
 "projects.active_with_author" = "Đang bật · %@";
+"projects.active_risk_with_author" = "Đang bật (Rủi ro) · %@";
 "projects.quick_toggle_section" = "Kích hoạt nhanh";
 "projects.toggle_on_title" = "Đang bật (đã áp dụng)";
 "projects.toggle_off_title" = "Đang tắt (tệp gốc)";
@@ -766,6 +767,8 @@
 "menu.status_maintenance" = "Menu đang bảo trì";
 "menu.maintenance_badge" = "BẢO TRÌ";
 "menu.maintenance_blocked" = "Tính năng này hiện đang bảo trì trên ServerKey.";
+"menu.risk_badge" = "RỦI RO";
+"menu.risk_notice" = "File mod này đang có cảnh báo rủi ro nhưng vẫn cho phép bật.";
 "menu.modules_heading" = "Tính năng Menu PHUCVN EXE";
 "menu.no_custom_files" = "Tệp .3105 thuộc Menu bạn nhập thêm sẽ hiển thị ở bên dưới.";
 "menu.toggle_active" = "Đang bật · Đã áp dụng";

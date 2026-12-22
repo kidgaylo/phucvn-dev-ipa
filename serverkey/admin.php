@@ -1491,7 +1491,8 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $fCat = in_array(($_POST['custom_feature_category'] ?? ''), ['aim', 'esp', 'modskin'], true)
             ? (string)$_POST['custom_feature_category']
             : 'aim';
-        $st = (($_POST['custom_status'] ?? 'stable') === 'maintenance') ? 'maintenance' : 'stable';
+        $rawUploadSt = strtolower(trim((string)($_POST['custom_status'] ?? 'stable')));
+        $st = in_array($rawUploadSt, ['maintenance', 'risk'], true) ? $rawUploadSt : 'stable';
         $pMsg = trim((string)($_POST['custom_message'] ?? ''));
         $totalSelected = max(0, intval($_POST['total_selected_files'] ?? 0));
 
@@ -1940,6 +1941,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $oldPolicies = is_array($settings['preset_policies'] ?? null) ? $settings['preset_policies'] : [];
         $newPolicies = [];
         $maintCount = 0;
+        $riskCount = 0;
 
         foreach (CoreEngine::BUNDLED_PRESETS as $fname) {
             $prev = is_array($oldPolicies[$fname] ?? null) ? $oldPolicies[$fname] : [];
@@ -1949,9 +1951,11 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                 continue;
             }
             $rawSt = strtolower(trim((string)($statusesIn[$fname] ?? ($prev['status'] ?? 'stable'))));
-            $st = ($rawSt === 'maintenance') ? 'maintenance' : 'stable';
+            $st = in_array($rawSt, ['maintenance', 'risk'], true) ? $rawSt : 'stable';
             if ($st === 'maintenance') {
                 $maintCount++;
+            } elseif ($st === 'risk') {
+                $riskCount++;
             }
             $inferred = CoreEngine::inferPresetCategories($fname);
             $gCat = in_array(($gamesIn[$fname] ?? ''), ['ffvn', 'ffth', 'ffmax'], true)
@@ -1980,9 +1984,11 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                 if (!is_array($cp)) continue;
                 $formKey = 'custom:' . $cid;
                 $rawSt = strtolower(trim((string)($statusesIn[$formKey] ?? ($cp['status'] ?? 'stable'))));
-                $st = ($rawSt === 'maintenance') ? 'maintenance' : 'stable';
+                $st = in_array($rawSt, ['maintenance', 'risk'], true) ? $rawSt : 'stable';
                 if ($st === 'maintenance') {
                     $maintCount++;
+                } elseif ($st === 'risk') {
+                    $riskCount++;
                 }
                 if (in_array(($gamesIn[$formKey] ?? ''), ['ffvn', 'ffth', 'ffmax'], true)) {
                     $newGame = (string)$gamesIn[$formKey];
@@ -2018,9 +2024,12 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         }
 
         saveSettings($settings);
-        addLog('PRESET_POLICY', $actor, 'Cập nhật trạng thái/danh mục ' . (count($newPolicies) + count($settings['custom_presets'] ?? [])) . " file mod (Bảo trì: {$maintCount})");
-        $msg = $maintCount > 0
-            ? "Đã lưu cấu hình file mod ({$maintCount} file đang Bảo trì)."
+        addLog('PRESET_POLICY', $actor, 'Cập nhật trạng thái/danh mục ' . (count($newPolicies) + count($settings['custom_presets'] ?? [])) . " file mod (Bảo trì: {$maintCount} · Rủi ro: {$riskCount})");
+        $msgParts = [];
+        if ($maintCount > 0) $msgParts[] = "{$maintCount} file Bảo trì";
+        if ($riskCount > 0) $msgParts[] = "{$riskCount} file Rủi ro";
+        $msg = !empty($msgParts)
+            ? 'Đã lưu cấu hình file mod (' . implode(' · ', $msgParts) . ').'
             : 'Đã lưu cấu hình & danh mục toàn bộ file mod!';
     }
 
@@ -3535,6 +3544,7 @@ if ($isLoggedIn) {
                             <label class="form-label">Trạng Thái Ban Đầu</label>
                             <select name="custom_status" class="form-input">
                                 <option value="stable">Đang ổn định (Cho phép bật)</option>
+                                <option value="risk">Rủi ro (Cảnh báo · Vẫn bật được)</option>
                                 <option value="maintenance">Bảo trì (Tạm khóa)</option>
                             </select>
                         </div>
@@ -3576,6 +3586,7 @@ if ($isLoggedIn) {
                 ];
                 $groupedPresets = ['ffvn' => [], 'ffth' => [], 'ffmax' => []];
                 $groupedMaintCounts = ['ffvn' => 0, 'ffth' => 0, 'ffmax' => 0];
+                $groupedRiskCounts = ['ffvn' => 0, 'ffth' => 0, 'ffmax' => 0];
                 $deletedBundledList = [];
                 $loggedFfthIds = collectLoggedFfthPresetIds(is_array($allLogs ?? null) ? $allLogs : []);
                 $ffthRecoverableCount = 0;
@@ -3590,6 +3601,8 @@ if ($isLoggedIn) {
                     $groupedPresets[$gKey][] = $pItem;
                     if (($pItem['status'] ?? 'stable') === 'maintenance') {
                         $groupedMaintCounts[$gKey]++;
+                    } elseif (($pItem['status'] ?? 'stable') === 'risk') {
+                        $groupedRiskCounts[$gKey]++;
                     }
                     $pSrcTmp = (string)($pItem['source'] ?? 'bundled');
                     $pKeyTmp = ($pSrcTmp === 'remote') ? (string)($pItem['bundle_id'] ?? '') : (string)($pItem['file_name'] ?? '');
@@ -3609,6 +3622,7 @@ if ($isLoggedIn) {
                             <?php foreach ($presetGroupMeta as $gKey => $gMeta):
                                 $gTotal = count($groupedPresets[$gKey]);
                                 $gMaint = $groupedMaintCounts[$gKey];
+                                $gRisk = $groupedRiskCounts[$gKey];
                             ?>
                                 <button type="button"
                                     class="btn btn-sm preset-cat-btn<?= $gKey === 'ffvn' ? ' active' : '' ?>"
@@ -3618,6 +3632,9 @@ if ($isLoggedIn) {
                                     <i class="fa-solid <?= $gMeta['icon'] ?>"></i>
                                     <strong><?= $gMeta['title'] ?></strong>
                                     <span style="opacity:0.8;font-size:11px;">(<?= $gTotal ?>)</span>
+                                    <?php if ($gRisk > 0): ?>
+                                        <span class="badge" style="font-size:10px;padding:2px 6px;margin-left:2px;background:rgba(245,158,11,0.22);color:#fbbf24;border:1px solid rgba(245,158,11,0.45);"><?= $gRisk ?> rủi ro</span>
+                                    <?php endif; ?>
                                     <?php if ($gMaint > 0): ?>
                                         <span class="badge badge-blocked" style="font-size:10px;padding:2px 6px;margin-left:2px;"><?= $gMaint ?> bảo trì</span>
                                     <?php endif; ?>
@@ -3647,6 +3664,9 @@ if ($isLoggedIn) {
                             <?php endif; ?>
                             <button type="button" class="btn btn-success btn-sm" onclick="bulkSetActivePresetCategory('stable')" title="Đặt toàn bộ file trong danh mục đang xem sang Đang ổn định">
                                 <i class="fa-solid fa-check"></i> Ổn định hết
+                            </button>
+                            <button type="button" class="btn btn-warning btn-sm" onclick="bulkSetActivePresetCategory('risk')" title="Đặt toàn bộ file trong danh mục đang xem sang Rủi ro (vẫn bật được)">
+                                <i class="fa-solid fa-triangle-exclamation"></i> Rủi ro hết
                             </button>
                             <button type="button" class="btn btn-danger btn-sm" onclick="bulkSetActivePresetCategory('maintenance')" title="Đặt toàn bộ file trong danh mục đang xem sang Bảo trì">
                                 <i class="fa-solid fa-wrench"></i> Bảo trì hết
@@ -3685,7 +3705,9 @@ if ($isLoggedIn) {
                                             $pLabel = (string)$pItem['label'];
                                             $pGame = (string)($pItem['game_category'] ?? $gKey);
                                             $pFeat = (string)($pItem['feature_category'] ?? 'aim');
-                                            $isMaint = ($pItem['status'] === 'maintenance');
+                                            $pStatus = (string)($pItem['status'] ?? 'stable');
+                                            $isMaint = ($pStatus === 'maintenance');
+                                            $isRisk = ($pStatus === 'risk');
                                             $rawMsg = ($pSrc === 'remote')
                                                 ? trim((string)(($settings['custom_presets'][$pBid]['message'] ?? '')))
                                                 : trim((string)(($settings['preset_policies'][$pFile]['message'] ?? '')));
@@ -3723,17 +3745,22 @@ if ($isLoggedIn) {
                                                 </td>
                                                 <td style="min-width:165px;">
                                                     <div style="margin-bottom:6px;">
-                                                        <?= $isMaint
-                                                            ? '<span class="badge badge-blocked">Đang bảo trì</span>'
-                                                            : '<span class="badge badge-active">Đang ổn định</span>' ?>
+                                                        <?php if ($isMaint): ?>
+                                                            <span class="badge badge-blocked">Đang bảo trì</span>
+                                                        <?php elseif ($isRisk): ?>
+                                                            <span class="badge" style="background:rgba(245,158,11,0.22);color:#fbbf24;border:1px solid rgba(245,158,11,0.45);"><i class="fa-solid fa-triangle-exclamation"></i> Rủi ro (Vẫn bật)</span>
+                                                        <?php else: ?>
+                                                            <span class="badge badge-active">Đang ổn định</span>
+                                                        <?php endif; ?>
                                                     </div>
                                                     <select name="preset_status[<?= htmlspecialchars($formKey) ?>]" class="form-input preset-status-select">
-                                                        <option value="stable" <?= !$isMaint ? 'selected' : '' ?>>Đang ổn định</option>
+                                                        <option value="stable" <?= (!$isMaint && !$isRisk) ? 'selected' : '' ?>>Đang ổn định</option>
+                                                        <option value="risk" <?= $isRisk ? 'selected' : '' ?>>Rủi ro (Vẫn bật được)</option>
                                                         <option value="maintenance" <?= $isMaint ? 'selected' : '' ?>>Bảo trì (Tạm khóa)</option>
                                                     </select>
                                                 </td>
                                                 <td style="min-width:190px;">
-                                                    <input type="text" name="preset_message[<?= htmlspecialchars($formKey) ?>]" class="form-input" value="<?= htmlspecialchars($rawMsg) ?>" placeholder="VD: Đang bảo trì cập nhật...">
+                                                    <input type="text" name="preset_message[<?= htmlspecialchars($formKey) ?>]" class="form-input" value="<?= htmlspecialchars($rawMsg) ?>" placeholder="VD: Đang bảo trì hoặc cảnh báo rủi ro...">
                                                 </td>
                                                 <td>
                                                     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">

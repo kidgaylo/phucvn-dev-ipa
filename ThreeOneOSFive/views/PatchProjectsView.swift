@@ -1078,7 +1078,7 @@ struct PatchProjectsView: View {
         }
     }
 
-    private func maintenanceInfo(for item: PatchLibraryItem) -> (isMaintenance: Bool, message: String) {
+    private func maintenanceInfo(for item: PatchLibraryItem) -> (isMaintenance: Bool, isRisk: Bool, message: String) {
         PresetMaintenancePolicy.info(
             for: item,
             statuses: keyAuthManager.presetStatuses,
@@ -1090,6 +1090,7 @@ struct PatchProjectsView: View {
     private func itemCard(_ item: PatchLibraryItem) -> some View {
         let maint = maintenanceInfo(for: item)
         let isMaintenance = maint.isMaintenance
+        let isRisk = maint.isRisk
         let maintenanceMsg = maint.message
         if item.isLocked {
             Button { store.requestUnlock(for: item) } label: {
@@ -1097,6 +1098,7 @@ struct PatchProjectsView: View {
                     item: item,
                     isApplied: false,
                     isMaintenance: isMaintenance,
+                    isRisk: isRisk,
                     language: language
                 )
             }
@@ -1117,6 +1119,7 @@ struct PatchProjectsView: View {
                     item: item,
                     isApplied: store.isApplied(item.id),
                     isMaintenance: isMaintenance,
+                    isRisk: isRisk,
                     language: language
                 )
                 }
@@ -1126,6 +1129,7 @@ struct PatchProjectsView: View {
                     isOn: store.isApplied(item.id),
                     isLoading: store.isToggling(item.id),
                     isMaintenance: isMaintenance,
+                    isRisk: isRisk,
                     accessibilityLabel: language.text(
                         store.isApplied(item.id)
                             ? "projects.toggle_disable_hint"
@@ -1192,20 +1196,24 @@ private enum PresetMaintenancePolicy {
         for item: PatchLibraryItem?,
         statuses: [String: SecPresetStatus],
         language: AppLanguage
-    ) -> (isMaintenance: Bool, message: String) {
+    ) -> (isMaintenance: Bool, isRisk: Bool, message: String) {
         guard let item else {
-            return (false, language.text("menu.maintenance_blocked"))
+            return (false, false, language.text("menu.maintenance_blocked"))
         }
         let bid = PatchProjectLibrary.serverBundleID(for: item)
             ?? SecCoreBridge.bundleIDHex(forPresetFileName: item.packageURL.lastPathComponent)
         let status = statuses[bid]
         let isMaint = (status?.status == "maintenance")
+        let isRisk = (status?.status == "risk")
         let rawMsg = status?.message.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let isDefaultVietnameseMaint = rawMsg.hasPrefix("File mod này đang được bảo trì")
-        let msg = (!rawMsg.isEmpty && (language == .vietnamese || !isDefaultVietnameseMaint))
+        let isDefaultVietnameseRisk = rawMsg.hasPrefix("File mod này đang có cảnh báo rủi ro")
+        let fallbackKey = isRisk ? "menu.risk_notice" : "menu.maintenance_blocked"
+        let isDefaultVi = isDefaultVietnameseMaint || isDefaultVietnameseRisk
+        let msg = (!rawMsg.isEmpty && (language == .vietnamese || !isDefaultVi))
             ? rawMsg
-            : language.text("menu.maintenance_blocked")
-        return (isMaint, msg)
+            : language.text(fallbackKey)
+        return (isMaint, isRisk, msg)
     }
 }
 
@@ -1233,11 +1241,13 @@ private struct PatchProjectGridCard: View {
     let item: PatchLibraryItem
     let isApplied: Bool
     let isMaintenance: Bool
+    var isRisk: Bool = false
     let language: AppLanguage
 
     private var iconTint: Color {
         if isMaintenance { return AppTheme.warning }
         if isApplied { return AppTheme.success }
+        if isRisk { return AppTheme.warning }
         switch item.category {
         case .aim: return AppTheme.gold
         case .esp: return AppTheme.info
@@ -1255,6 +1265,9 @@ private struct PatchProjectGridCard: View {
             return language.text("menu.maintenance_badge")
         }
         if isApplied {
+            if isRisk {
+                return language.text("projects.active_risk_with_author", item.displayAuthor ?? AppBrand.author)
+            }
             return language.text("projects.active_with_author", item.displayAuthor ?? AppBrand.author)
         }
         if item.isLocked {
@@ -1283,15 +1296,33 @@ private struct PatchProjectGridCard: View {
             Spacer(minLength: 0)
 
             VStack(alignment: .leading, spacing: 5) {
-                if isRemoteServerPack {
-                    Text("SERVER")
-                        .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
-                        .tracking(0.8)
-                        .foregroundStyle(AppTheme.goldSoft)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(AppTheme.gold.opacity(0.16), in: Capsule())
-                        .overlay { Capsule().strokeBorder(AppTheme.gold.opacity(0.35), lineWidth: 0.7) }
+                if isRemoteServerPack || isRisk {
+                    HStack(spacing: 4) {
+                        if isRemoteServerPack {
+                            Text("SERVER")
+                                .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                                .tracking(0.8)
+                                .foregroundStyle(AppTheme.goldSoft)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(AppTheme.gold.opacity(0.16), in: Capsule())
+                                .overlay { Capsule().strokeBorder(AppTheme.gold.opacity(0.35), lineWidth: 0.7) }
+                        }
+                        if isRisk && !isMaintenance {
+                            HStack(spacing: 3) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 8, weight: .bold))
+                                Text(language.text("menu.risk_badge"))
+                                    .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                                    .tracking(0.6)
+                            }
+                            .foregroundStyle(AppTheme.warning)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(AppTheme.warning.opacity(0.18), in: Capsule())
+                            .overlay { Capsule().strokeBorder(AppTheme.warning.opacity(0.5), lineWidth: 0.7) }
+                        }
+                    }
                 }
 
                 Text(item.displayName(fallback: language.text("patch.locked_project"), language: language))
@@ -1308,13 +1339,13 @@ private struct PatchProjectGridCard: View {
                             .font(.system(size: 10.5, weight: .bold))
                             .foregroundStyle(AppTheme.danger)
                     } else if isApplied {
-                        Image(systemName: "checkmark.circle.fill")
+                        Image(systemName: isRisk ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                             .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(AppTheme.success)
+                            .foregroundStyle(isRisk ? AppTheme.warning : AppTheme.success)
                     }
                     Text(subtitleText)
                         .font(.system(size: 10.5, weight: (isApplied || isMaintenance) ? .bold : .medium))
-                        .foregroundStyle(isMaintenance ? AppTheme.warning : (isApplied ? AppTheme.success : AppTheme.subduedText))
+                        .foregroundStyle(isMaintenance ? AppTheme.warning : (isApplied ? (isRisk ? AppTheme.warning : AppTheme.success) : AppTheme.subduedText))
                         .lineLimit(1)
                         .minimumScaleFactor(0.82)
                 }
@@ -1340,12 +1371,15 @@ private struct PatchProjectGridCard: View {
                             .strokeBorder(AppTheme.warning.opacity(0.45), lineWidth: 1.15)
                     } else if isApplied {
                         RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .strokeBorder(AppTheme.success.opacity(0.55), lineWidth: 1.25)
+                            .strokeBorder((isRisk ? AppTheme.warning : AppTheme.success).opacity(0.55), lineWidth: 1.25)
+                    } else if isRisk {
+                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            .strokeBorder(AppTheme.warning.opacity(0.42), lineWidth: 1.0)
                     } else {
                         AppCardBorder(cornerRadius: 22, highlightGold: isRemoteServerPack)
                     }
                 }
-                .shadow(color: isApplied && !isMaintenance ? AppTheme.success.opacity(0.14) : .black.opacity(0.22), radius: 10, y: 4)
+                .shadow(color: isApplied && !isMaintenance ? (isRisk ? AppTheme.warning : AppTheme.success).opacity(0.14) : .black.opacity(0.22), radius: 10, y: 4)
         }
     }
 }
@@ -1484,7 +1518,7 @@ private struct PatchProjectDetailView: View {
         store.isApplied(projectID) || receipt != nil
     }
 
-    private var maintenanceInfo: (isMaintenance: Bool, message: String) {
+    private var maintenanceInfo: (isMaintenance: Bool, isRisk: Bool, message: String) {
         PresetMaintenancePolicy.info(
             for: item,
             statuses: keyAuthManager.presetStatuses,
@@ -1525,6 +1559,27 @@ private struct PatchProjectDetailView: View {
                         }
                         .padding(.vertical, 4)
                     }
+                } else if maint.isRisk {
+                    Section {
+                        HStack(spacing: 12) {
+                            AppRowIcon(
+                                systemName: "exclamationmark.triangle.fill",
+                                tint: AppTheme.warning,
+                                symbolSize: 18,
+                                frameSize: 40
+                            )
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(language.text("menu.risk_badge"))
+                                    .font(.subheadline.weight(.heavy))
+                                    .foregroundStyle(AppTheme.warning)
+                                Text(maint.message)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
                 }
 
                 Section(language.text("projects.quick_toggle_section")) {
@@ -1532,10 +1587,14 @@ private struct PatchProjectDetailView: View {
                         AppRowIcon(
                             systemName: maint.isMaintenance
                                 ? "xmark.circle.fill"
-                                : (isApplied ? "checkmark.circle.fill" : "power.circle"),
+                                : (maint.isRisk && isApplied
+                                    ? "exclamationmark.triangle.fill"
+                                    : (isApplied ? "checkmark.circle.fill" : "power.circle")),
                             tint: maint.isMaintenance
                                 ? AppTheme.danger
-                                : (isApplied ? AppTheme.success : AppTheme.accentSoft),
+                                : (maint.isRisk && isApplied
+                                    ? AppTheme.warning
+                                    : (isApplied ? AppTheme.success : AppTheme.accentSoft)),
                             symbolSize: 18,
                             frameSize: 40
                         )
@@ -1543,15 +1602,16 @@ private struct PatchProjectDetailView: View {
                             Text(language.text(isApplied ? "projects.toggle_on_title" : "projects.toggle_off_title"))
                                 .font(.subheadline.weight(.bold))
                                 .foregroundStyle(.primary)
-                            Text(maint.isMaintenance ? maint.message : language.text("projects.toggle_subtitle"))
+                            Text(maint.isMaintenance || maint.isRisk ? maint.message : language.text("projects.toggle_subtitle"))
                                 .font(.caption)
-                                .foregroundStyle(maint.isMaintenance ? AppTheme.warning : .secondary)
+                                .foregroundStyle(maint.isMaintenance || maint.isRisk ? AppTheme.warning : .secondary)
                         }
                         Spacer(minLength: 8)
                         PatchPowerSwitch(
                             isOn: isApplied,
                             isLoading: store.isToggling(item.id),
                             isMaintenance: maint.isMaintenance,
+                            isRisk: maint.isRisk,
                             accessibilityLabel: language.text(
                                 isApplied
                                     ? "projects.toggle_disable_hint"
@@ -2421,6 +2481,7 @@ private struct PatchPowerSwitch: View {
     let isOn: Bool
     let isLoading: Bool
     var isMaintenance: Bool = false
+    var isRisk: Bool = false
     let accessibilityLabel: String
     let onToggle: (Bool) -> Void
 
@@ -2438,8 +2499,16 @@ private struct PatchPowerSwitch: View {
             )
         }
         if isOn {
+            let tint = isRisk ? AppTheme.warning : AppTheme.success
             return LinearGradient(
-                colors: [AppTheme.success, AppTheme.success.opacity(0.82)],
+                colors: [tint, tint.opacity(0.82)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        }
+        if isRisk {
+            return LinearGradient(
+                colors: [AppTheme.warning.opacity(0.22), AppTheme.warning.opacity(0.10)],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
@@ -2454,6 +2523,9 @@ private struct PatchPowerSwitch: View {
     private var borderColor: Color {
         if isMaintenance && !isOn {
             return AppTheme.danger.opacity(maintenanceRejected ? 0.85 : 0.55)
+        }
+        if isRisk {
+            return AppTheme.warning.opacity(isOn ? 0.75 : 0.52)
         }
         return isOn ? Color.white.opacity(0.35) : Color.white.opacity(0.18)
     }

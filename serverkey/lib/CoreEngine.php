@@ -276,13 +276,14 @@ final class CoreEngine {
             if ($deleted) {
                 $status = 'deleted';
             } else {
-                $status = strtolower(trim((string)($cfg['status'] ?? 'stable'))) === 'maintenance'
-                    ? 'maintenance'
-                    : 'stable';
+                $rawSt = strtolower(trim((string)($cfg['status'] ?? 'stable')));
+                $status = in_array($rawSt, ['maintenance', 'risk'], true) ? $rawSt : 'stable';
             }
             $msg = trim((string)($cfg['message'] ?? ''));
             if ($status === 'maintenance' && $msg === '') {
                 $msg = 'File mod này đang được bảo trì để cập nhật. Vui lòng dùng tính năng khác hoặc quay lại sau.';
+            } elseif ($status === 'risk' && $msg === '') {
+                $msg = 'File mod này đang có cảnh báo rủi ro nhưng vẫn cho phép bật.';
             }
             $inferred = self::inferPresetCategories($fname);
             $gCat = in_array(($cfg['game_category'] ?? ''), ['ffvn', 'ffth', 'ffmax'], true)
@@ -322,12 +323,13 @@ final class CoreEngine {
             if ($fname === '' || !preg_match('/^[0-9a-f]{64}$/', $sha)) {
                 continue;
             }
-            $st = strtolower(trim((string)($cp['status'] ?? 'stable'))) === 'maintenance'
-                ? 'maintenance'
-                : 'stable';
+            $rawCustomSt = strtolower(trim((string)($cp['status'] ?? 'stable')));
+            $st = in_array($rawCustomSt, ['maintenance', 'risk'], true) ? $rawCustomSt : 'stable';
             $msg = trim((string)($cp['message'] ?? ''));
             if ($st === 'maintenance' && $msg === '') {
                 $msg = 'File mod này đang được bảo trì để cập nhật. Vui lòng dùng tính năng khác hoặc quay lại sau.';
+            } elseif ($st === 'risk' && $msg === '') {
+                $msg = 'File mod này đang có cảnh báo rủi ro nhưng vẫn cho phép bật.';
             }
             $gCat = in_array(($cp['game_category'] ?? ''), ['ffvn', 'ffth', 'ffmax'], true)
                 ? (string)$cp['game_category']
