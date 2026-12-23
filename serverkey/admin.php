@@ -1449,6 +1449,16 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         if (isset($_POST['dl_max_unique_24h'])) {
             $settings['dl_max_unique_24h'] = max(0, min(2000, intval($_POST['dl_max_unique_24h'])));
         }
+        if (isset($_POST['modskin_max_10m'])) {
+            $settings['modskin_max_10m'] = max(0, min(500, intval($_POST['modskin_max_10m'])));
+        }
+        if (isset($_POST['modskin_max_24h'])) {
+            $settings['modskin_max_24h'] = max(0, min(2000, intval($_POST['modskin_max_24h'])));
+        }
+        if (isset($_POST['anti_share_max_subnets_15m'])) {
+            $settings['anti_share_max_subnets_15m'] = max(0, min(100, intval($_POST['anti_share_max_subnets_15m'])));
+        }
+        $settings['auto_ban_on_share'] = !empty($_POST['auto_ban_on_share']);
         saveSettings($settings);
         addLog('SECURITY_POLICY', $actor, 'Cập nhật Kill-Switch (' . ($isOpen ? 'OPEN' : 'CLOSED') . '), min_ver=' . $settings['min_required_version']);
         $msg = $isOpen ? 'Đã MỞ Server & lưu chính sách cập nhật thành công!' : 'CẢNH BÁO: Đã ĐÓNG Server toàn hệ thống! App sẽ khóa mọi truy cập ngay lập tức.';
@@ -3486,6 +3496,28 @@ if ($isLoggedIn) {
                             <label style="display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--bg-input);border-radius:var(--radius-md);border:1px solid rgba(255,255,255,0.1);cursor:pointer;">
                                 <input type="checkbox" name="auto_ban_on_leech" value="1" <?= !empty($settings['auto_ban_on_leech']) ? 'checked' : '' ?>>
                                 <strong>Ban luôn Key nếu tải dồn dập vượt ngưỡng Anti-Leech</strong>
+                            </label>
+                        </div>
+                    </div>
+
+                    <div class="form-row">
+                        <div>
+                            <label class="form-label">Anti-Leech ModSkin 3D / 10 phút (0 = tắt)</label>
+                            <input type="number" name="modskin_max_10m" min="0" max="500" class="form-input" value="<?= intval($settings['modskin_max_10m'] ?? 10) ?>">
+                        </div>
+                        <div>
+                            <label class="form-label">Anti-Leech ModSkin 3D / 24 giờ (0 = tắt)</label>
+                            <input type="number" name="modskin_max_24h" min="0" max="2000" class="form-input" value="<?= intval($settings['modskin_max_24h'] ?? 40) ?>">
+                        </div>
+                        <div>
+                            <label class="form-label">Anti-Share: Số dải IP (/24) tối đa / 15 phút (0 = tắt)</label>
+                            <input type="number" name="anti_share_max_subnets_15m" min="0" max="100" class="form-input" value="<?= intval($settings['anti_share_max_subnets_15m'] ?? 5) ?>">
+                        </div>
+                        <div>
+                            <label class="form-label">Tự Động Ban Khi Share / Giả HWID Đa IP</label>
+                            <label style="display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--bg-input);border-radius:var(--radius-md);border:1px solid rgba(255,255,255,0.1);cursor:pointer;">
+                                <input type="checkbox" name="auto_ban_on_share" value="1" <?= !empty($settings['auto_ban_on_share']) ? 'checked' : '' ?>>
+                                <strong>Ban HWID + Key nếu vượt ngưỡng đổi dải IP bất thường</strong>
                             </label>
                         </div>
                     </div>

@@ -238,28 +238,34 @@ final class CoreEngine {
 
     public static function signPresetDownloadPath(string $idHex, string $sha256, int $exp, string $keyHash = ''): string {
         $kh = strtolower(trim($keyHash));
+        $jti = bin2hex(random_bytes(8));
         $payload = $kh !== ''
-            ? "PDL|{$idHex}|{$sha256}|{$exp}|{$kh}"
-            : "PDL|{$idHex}|{$sha256}|{$exp}";
+            ? "PDL|{$idHex}|{$sha256}|{$exp}|{$kh}|{$jti}"
+            : "PDL|{$idHex}|{$sha256}|{$exp}|{$jti}";
         $sig = hash_hmac('sha256', $payload, self::downloadHmacKey());
-        $url = '/preset_dl.php?id=' . rawurlencode($idHex) . '&exp=' . $exp;
+        $url = '/preset_dl.php?id=' . rawurlencode($idHex) . '&exp=' . $exp . '&jti=' . rawurlencode($jti);
         if ($kh !== '') {
             $url .= '&kh=' . rawurlencode($kh);
         }
         return $url . '&sig=' . $sig;
     }
 
-    public static function verifyPresetDownloadSig(string $idHex, string $sha256, int $exp, string $sig, string $keyHash = ''): bool {
+    public static function verifyPresetDownloadSig(string $idHex, string $sha256, int $exp, string $sig, string $keyHash = '', string $jti = ''): bool {
         $kh = strtolower(trim($keyHash));
-        if ($exp < time() || !preg_match('/^[0-9a-f]{32}$/i', $idHex) || !preg_match('/^[0-9a-f]{64}$/i', $sha256) || !preg_match('/^[0-9a-f]{64}$/i', $sig)) {
+        $cleanJti = strtolower(trim($jti));
+        if ($exp < time()
+            || !preg_match('/^[0-9a-f]{32}$/i', $idHex)
+            || !preg_match('/^[0-9a-f]{64}$/i', $sha256)
+            || !preg_match('/^[0-9a-f]{64}$/i', $sig)
+            || !preg_match('/^[0-9a-f]{16}$/', $cleanJti)) {
             return false;
         }
         if ($kh !== '' && !preg_match('/^[0-9a-f]{16}$/', $kh)) {
             return false;
         }
         $payload = $kh !== ''
-            ? 'PDL|' . strtolower($idHex) . '|' . strtolower($sha256) . '|' . $exp . '|' . $kh
-            : 'PDL|' . strtolower($idHex) . '|' . strtolower($sha256) . '|' . $exp;
+            ? 'PDL|' . strtolower($idHex) . '|' . strtolower($sha256) . '|' . $exp . '|' . $kh . '|' . $cleanJti
+            : 'PDL|' . strtolower($idHex) . '|' . strtolower($sha256) . '|' . $exp . '|' . $cleanJti;
         $expected = hash_hmac('sha256', $payload, self::downloadHmacKey());
         return hash_equals($expected, strtolower($sig));
     }
@@ -311,7 +317,7 @@ final class CoreEngine {
         $customList = (isset($settings['custom_presets']) && is_array($settings['custom_presets']))
             ? $settings['custom_presets']
             : [];
-        $expTs = time() + 7200;
+        $expTs = time() + 180;
         foreach ($customList as $cid => $cp) {
             if (!is_array($cp)) {
                 continue;
@@ -992,6 +998,31 @@ final class CoreEngine {
             return $sendV3($denialStatus, $outcome['code'], true, false, $policy, $outcome['msg']);
         }
 
+        if (!$securityApproved) {
+            $shareBaseMax = intval($settings['anti_share_max_subnets_15m'] ?? 5);
+            if ($shareBaseMax > 0) {
+                $keyHash = (string)($outcome['key_hash'] ?? '');
+                $maxDevCfg = max(1, intval($outcome['summary']['max_devices'] ?? 1));
+                $keyShareLimit = max($shareBaseMax, $maxDevCfg * 4);
+                $hwidShare = checkAndRecordMultiIpShare('h:' . $fpHex, $clientIp, $shareBaseMax);
+                $keyShare = $keyHash !== ''
+                    ? checkAndRecordMultiIpShare('k:' . $keyHash, $clientIp, $keyShareLimit)
+                    : ['allowed' => true, 'subnets' => 0];
+                if (empty($hwidShare['allowed']) || empty($keyShare['allowed'])) {
+                    $subCount = max(intval($hwidShare['subnets'] ?? 0), intval($keyShare['subnets'] ?? 0));
+                    $shareMsg = "Phát hiện nghi vấn chia sẻ / dùng chung Key hoặc giả mạo HWID qua nhiều IP ({$subCount} dải mạng / 15 phút).";
+                    addLog('MULTI_IP_SHARE_DETECTED', $outcome['summary']['key_masked'], $shareMsg, $clientIp, $fpHex);
+                    if (!empty($settings['auto_ban_on_share'])) {
+                        $banReason = "Auto-Ban Anti-Share: {$subCount} dải IP khác nhau / 15 phút";
+                        banDeviceHwid($fpHex, $banReason, 'auto-security', $outcome['summary']['key_masked']);
+                        banKeysLinkedToCrack($cleanKey, $fpHex, $banReason);
+                        return $sendV3('device_banned', 'DEVICE_BANNED', true, false, $policy, $shareMsg . ' Thiết bị & Key đã bị khóa!');
+                    }
+                    return $sendV3('denied', 'ANTI_SHARE_DENIED', true, false, $policy, $shareMsg);
+                }
+            }
+        }
+
         $ephKey = bin2hex(random_bytes(32));
         $presetStatusesSigned = self::resolvePresetPolicies($settings, true, (string)($outcome['key_hash'] ?? ''));
         $bundleKeys = $this->deriveBundleKeys($presetStatusesSigned);
@@ -1066,6 +1097,36 @@ final class CoreEngine {
                     $presetStatusesSigned,
                     ['action_authorized' => false, 'action_scope' => 'create_modskin']
                 );
+            }
+            if (in_array($msAct, ['export', 'download'], true)) {
+                $base10m = max(0, intval($settings['modskin_max_10m'] ?? 10));
+                $base24h = max(0, intval($settings['modskin_max_24h'] ?? 40));
+                $eff10m = ($msAct === 'download' && $base10m > 0) ? max($base10m * 2, 20) : $base10m;
+                $eff24h = ($msAct === 'download' && $base24h > 0) ? max($base24h * 2, 80) : $base24h;
+                $msQuota = checkAndRecordModSkinQuota((string)($outcome['key_hash'] ?? ''), $msAct, $eff10m, $eff24h);
+                if (empty($msQuota['allowed'])) {
+                    addLog(
+                        'MODSKIN_LEECH_BLOCKED',
+                        $outcome['summary']['key_masked'],
+                        "Blocked modskin {$msAct} window={$msQuota['reason']} 10m={$msQuota['count_10m']} 24h={$msQuota['count_24h']}",
+                        $clientIp,
+                        $fpHex
+                    );
+                    return $sendV3(
+                        'denied',
+                        'FILE_DOWNLOAD_BLOCKED',
+                        true,
+                        false,
+                        $policy,
+                        'Bạn đã tạo/tải quá nhiều gói Mod Skin 3D liên tiếp. Hệ thống tạm giới hạn để chống cào dữ liệu!',
+                        null,
+                        null,
+                        [],
+                        $outcome['summary'],
+                        $presetStatusesSigned,
+                        ['action_authorized' => false, 'action_scope' => 'create_modskin']
+                    );
+                }
             }
             $msResult = self::forwardModSkinApiRequest($inner);
             if (empty($msResult['ok'])) {

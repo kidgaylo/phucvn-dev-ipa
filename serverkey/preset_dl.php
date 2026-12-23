@@ -19,9 +19,10 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
 $idHex = strtolower(trim((string)($_GET['id'] ?? '')));
 $exp = intval($_GET['exp'] ?? 0);
 $kh = strtolower(trim((string)($_GET['kh'] ?? '')));
+$jti = strtolower(trim((string)($_GET['jti'] ?? '')));
 $sig = strtolower(trim((string)($_GET['sig'] ?? '')));
 
-if (!preg_match('/^[0-9a-f]{32}$/', $idHex) || $exp <= 0 || !preg_match('/^[0-9a-f]{64}$/', $sig) || ($kh !== '' && !preg_match('/^[0-9a-f]{16}$/', $kh))) {
+if (!preg_match('/^[0-9a-f]{32}$/', $idHex) || $exp <= 0 || !preg_match('/^[0-9a-f]{16}$/', $jti) || !preg_match('/^[0-9a-f]{64}$/', $sig) || ($kh !== '' && !preg_match('/^[0-9a-f]{16}$/', $kh))) {
     http_response_code(400);
     header('Content-Type: application/json; charset=utf-8');
     echo json_encode(['error' => 'Invalid download parameters']);
@@ -59,10 +60,13 @@ if (!empty($record['download_blocked'])) {
 }
 
 $sha = strtolower(trim((string)($record['sha256'] ?? '')));
-if (!CoreEngine::verifyPresetDownloadSig($idHex, $sha, $exp, $sig, $kh)) {
+if (!CoreEngine::verifyPresetDownloadSig($idHex, $sha, $exp, $sig, $kh, $jti)) {
     http_response_code(403);
     header('Content-Type: application/json; charset=utf-8');
-    echo json_encode(['error' => 'Invalid or expired signature']);
+    echo json_encode([
+        'error' => 'Liên kết tải file đã hết hạn. Vui lòng bấm Áp dụng lại trong App!',
+        'code' => 'FILE_DOWNLOAD_BLOCKED',
+    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     exit;
 }
 
@@ -112,6 +116,16 @@ if (empty($quotaRes['allowed'])) {
     header('Content-Type: application/json; charset=utf-8');
     echo json_encode([
         'error' => 'Bạn đã tải quá nhiều file khác nhau liên tiếp. Hệ thống tạm giới hạn tải để bảo vệ dữ liệu!',
+        'code' => 'FILE_DOWNLOAD_BLOCKED',
+    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+
+if (!consumeOneTimePresetToken($jti, $exp)) {
+    http_response_code(403);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode([
+        'error' => 'Liên kết tải file chỉ dùng 1 lần và đã được sử dụng. Vui lòng bấm Áp dụng lại trong App!',
         'code' => 'FILE_DOWNLOAD_BLOCKED',
     ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     exit;

@@ -296,7 +296,11 @@ final class PatchProjectStore: ObservableObject {
                     let leaseCheck = try Self.verifyAuthorizationForApply(scope: "create_aim")
                     let project: PatchProject
                     if isRemoteOnDemand {
-                        let liveStatus = remoteBundleID.flatMap { leaseCheck.presetStatuses[$0] }
+                        let liveStatus = try Self.resolveAndConsumeRemoteDownloadStatus(
+                            bundleID: remoteBundleID,
+                            initialStatuses: leaseCheck.presetStatuses,
+                            cachedMeta: item.remoteMetadata
+                        )
                         project = try PatchProjectLibrary.downloadAndPrepareRemoteProject(
                             for: item,
                             liveStatus: liveStatus,
@@ -1022,6 +1026,7 @@ final class PatchProjectStore: ObservableObject {
 
     private nonisolated static let authLeaseLock = NSLock()
     private nonisolated(unsafe) static var authLease: VerifiedAuthorizationLease?
+    private nonisolated(unsafe) static var consumedDownloadPaths = Set<String>()
     private nonisolated static let applyLeaseMaxAge: TimeInterval = 8
     private nonisolated static let applyLeaseBackgroundRefreshAge: TimeInterval = 4
 
@@ -1043,6 +1048,52 @@ final class PatchProjectStore: ObservableObject {
         authLeaseLock.lock()
         authLease = nil
         authLeaseLock.unlock()
+    }
+
+    /// Ensures one-time `jti` + 180s `exp` download URLs are never reused after being consumed or nearing expiry.
+    nonisolated static func resolveAndConsumeRemoteDownloadStatus(
+        bundleID: String?,
+        initialStatuses: [String: SecPresetStatus],
+        cachedMeta: PatchRemoteCatalogMetadata?
+    ) throws -> SecPresetStatus? {
+        guard let bundleID, !bundleID.isEmpty else {
+            return nil
+        }
+        let candidate = initialStatuses[bundleID]
+        let candidatePath = candidate?.downloadPath ?? cachedMeta?.downloadPath ?? ""
+
+        var needsRefresh = candidatePath.isEmpty
+        if !needsRefresh, let comps = URLComponents(string: "https://host" + candidatePath),
+           let expStr = comps.queryItems?.first(where: { $0.name == "exp" })?.value,
+           let expTs = TimeInterval(expStr) {
+            if expTs - Date().timeIntervalSince1970 < 20 {
+                needsRefresh = true
+            }
+        }
+        if !needsRefresh {
+            authLeaseLock.lock()
+            if consumedDownloadPaths.contains(candidatePath) {
+                needsRefresh = true
+            } else {
+                consumedDownloadPaths.insert(candidatePath)
+                if consumedDownloadPaths.count > 256 {
+                    consumedDownloadPaths.removeAll(keepingCapacity: true)
+                }
+            }
+            authLeaseLock.unlock()
+        }
+
+        if needsRefresh {
+            let freshStatuses = try verifyLiveServerKeyAuthorizationWithStatuses(scope: "create_aim")
+            let fresh = freshStatuses[bundleID]
+            if let freshPath = fresh?.downloadPath, !freshPath.isEmpty {
+                authLeaseLock.lock()
+                consumedDownloadPaths.insert(freshPath)
+                authLeaseLock.unlock()
+            }
+            return fresh
+        }
+        return candidate
     }
 
     @discardableResult

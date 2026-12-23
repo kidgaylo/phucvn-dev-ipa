@@ -1999,7 +1999,11 @@ private struct PatchProjectDetailView: View {
                 let isWorkspace = !isRemoteOnDemand && item.isWorkspaceSchema && item.canInspectContents
                 let project: PatchProject
                 if isRemoteOnDemand {
-                    let liveStatus = remoteBundleID.flatMap { leaseCheck.presetStatuses[$0] }
+                    let liveStatus = try PatchProjectStore.resolveAndConsumeRemoteDownloadStatus(
+                        bundleID: remoteBundleID,
+                        initialStatuses: leaseCheck.presetStatuses,
+                        cachedMeta: item.remoteMetadata
+                    )
                     project = try PatchProjectLibrary.downloadAndPrepareRemoteProject(
                         for: item,
                         liveStatus: liveStatus,

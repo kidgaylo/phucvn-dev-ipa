@@ -379,6 +379,10 @@ function getSettings(): array {
         'auto_ban_on_leech' => false,
         'dl_max_unique_10m' => 12,
         'dl_max_unique_24h' => 35,
+        'modskin_max_10m' => 10,
+        'modskin_max_24h' => 40,
+        'anti_share_max_subnets_15m' => 5,
+        'auto_ban_on_share' => false,
         'block_file_downloads' => false,
         'block_download_message' => 'Admin đã bật chặn tải file xuống trên ServerKey. Vui lòng thử lại sau!',
         'modskin_3d_allowed_durations' => ['7d', '30d', '90d', '365d', 'permanent'],
@@ -1672,6 +1676,114 @@ function checkAndRecordPresetDownloadQuota(string $bucketKey, string $presetIdHe
         $data[$bucketKey] = ['u10' => $u10, 'u24' => $u24];
         $dirty = true;
         return ['allowed' => true, 'reason' => '', 'count_10m' => count($u10), 'count_24h' => count($u24)];
+    });
+}
+
+function consumeOneTimePresetToken(string $jti, int $exp): bool {
+    if (!preg_match('/^[0-9a-f]{16}$/i', $jti)) {
+        return false;
+    }
+    $cleanJti = strtolower($jti);
+    $tokenFile = DATA_DIR . '/dl_tokens.json';
+    $now = time();
+    return withLockedJson($tokenFile, [], function (&$used, &$dirty) use ($cleanJti, $exp, $now) {
+        foreach ($used as $k => $ts) {
+            if (intval($ts) < $now) {
+                unset($used[$k]);
+                $dirty = true;
+            }
+        }
+        if (isset($used[$cleanJti])) {
+            return false;
+        }
+        $used[$cleanJti] = max($now + 60, $exp);
+        $dirty = true;
+        return true;
+    });
+}
+
+function checkAndRecordModSkinQuota(string $keyHash, string $act, int $max10m, int $max24h): array {
+    if ($max10m <= 0 && $max24h <= 0) {
+        return ['allowed' => true, 'count_10m' => 0, 'count_24h' => 0];
+    }
+    $quotaFile = DATA_DIR . '/modskin_quota.json';
+    $now = time();
+    $bucket = strtolower(trim($act)) . ':' . $keyHash;
+    return withLockedJson($quotaFile, [], function (&$data, &$dirty) use ($bucket, $max10m, $max24h, $now) {
+        foreach ($data as $k => $list) {
+            if (!is_array($list) || empty($list)) {
+                unset($data[$k]);
+                $dirty = true;
+            }
+        }
+        $rawList = is_array($data[$bucket] ?? null) ? $data[$bucket] : [];
+        $list24 = array_values(array_filter(array_map('intval', $rawList), static fn($ts) => ($now - $ts) < 86400));
+        $list10 = array_values(array_filter($list24, static fn($ts) => ($now - $ts) < 600));
+        if ($max10m > 0 && count($list10) >= $max10m) {
+            $data[$bucket] = $list24;
+            $dirty = true;
+            return ['allowed' => false, 'reason' => '10m', 'count_10m' => count($list10), 'count_24h' => count($list24)];
+        }
+        if ($max24h > 0 && count($list24) >= $max24h) {
+            $data[$bucket] = $list24;
+            $dirty = true;
+            return ['allowed' => false, 'reason' => '24h', 'count_10m' => count($list10), 'count_24h' => count($list24)];
+        }
+        $list24[] = $now;
+        $data[$bucket] = $list24;
+        $dirty = true;
+        return ['allowed' => true, 'reason' => '', 'count_10m' => count($list10) + 1, 'count_24h' => count($list24)];
+    });
+}
+
+function clientIpSubnetPrefix(string $ip): string {
+    $clean = trim($ip);
+    if ($clean === '') {
+        return 'unknown';
+    }
+    $packed = @inet_pton($clean);
+    if ($packed === false) {
+        return $clean;
+    }
+    if (strlen($packed) === 4) {
+        return bin2hex(substr($packed, 0, 3)); // /24 IPv4
+    }
+    if (strlen($packed) === 16) {
+        return bin2hex(substr($packed, 0, 6)); // /48 IPv6
+    }
+    return $clean;
+}
+
+function checkAndRecordMultiIpShare(string $bucketKey, string $ip, int $maxSubnets15m): array {
+    if ($maxSubnets15m <= 0 || $bucketKey === '') {
+        return ['allowed' => true, 'subnets' => 0];
+    }
+    $subnet = clientIpSubnetPrefix($ip);
+    $shareFile = DATA_DIR . '/share_guard.json';
+    $now = time();
+    return withLockedJson($shareFile, [], function (&$data, &$dirty) use ($bucketKey, $subnet, $maxSubnets15m, $now) {
+        foreach ($data as $k => $map) {
+            if (!is_array($map) || empty($map)) {
+                unset($data[$k]);
+                $dirty = true;
+            }
+        }
+        $rawMap = is_array($data[$bucketKey] ?? null) ? $data[$bucketKey] : [];
+        $active = [];
+        foreach ($rawMap as $sub => $ts) {
+            if (($now - intval($ts)) < 900) {
+                $active[(string)$sub] = intval($ts);
+            }
+        }
+        if (!isset($active[$subnet]) && count($active) >= $maxSubnets15m) {
+            $data[$bucketKey] = $active;
+            $dirty = true;
+            return ['allowed' => false, 'subnets' => count($active)];
+        }
+        $active[$subnet] = $now;
+        $data[$bucketKey] = $active;
+        $dirty = true;
+        return ['allowed' => true, 'subnets' => count($active)];
     });
 }
 
