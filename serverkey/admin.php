@@ -1446,6 +1446,20 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $msg = $isOpen ? 'Đã MỞ Server & lưu chính sách cập nhật thành công!' : 'CẢNH BÁO: Đã ĐÓNG Server toàn hệ thống! App sẽ khóa mọi truy cập ngay lập tức.';
     }
 
+    elseif ($act === 'toggle_block_file_downloads') {
+        $blockDownloads = !empty($_POST['block_file_downloads']);
+        $blockMsg = trim((string)($_POST['block_download_message'] ?? ''));
+        $settings['block_file_downloads'] = $blockDownloads;
+        if ($blockMsg !== '') {
+            $settings['block_download_message'] = $blockMsg;
+        }
+        saveSettings($settings);
+        addLog('BLOCK_FILE_DOWNLOADS', $actor, $blockDownloads ? 'BẬT chặn tải file xuống toàn ServerKey' : 'TẮT chặn tải file xuống (Mở lại tải file)');
+        $msg = $blockDownloads
+            ? 'ĐÃ BẬT CHẶN TẢI FILE XUỐNG trên ServerKey! Mọi lượt tải file .3105 và ModSkin 3D từ server đều bị từ chối ngay lập tức.'
+            : 'Đã MỞ LẠI cho phép tải file xuống từ ServerKey cho các Key đã duyệt.';
+    }
+
     // 10. Cấu hình Kill-Switch / Force Update theo từng Gói App (Bundle ID)
     elseif ($act === 'upsert_package_policy') {
         $pkgId = trim($_POST['package_id'] ?? '');
@@ -1938,10 +1952,12 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $gamesIn = is_array($_POST['preset_game'] ?? null) ? $_POST['preset_game'] : [];
         $featuresIn = is_array($_POST['preset_feature'] ?? null) ? $_POST['preset_feature'] : [];
         $labelsIn = is_array($_POST['preset_label'] ?? null) ? $_POST['preset_label'] : [];
+        $dlBlockedIn = is_array($_POST['preset_download_blocked'] ?? null) ? $_POST['preset_download_blocked'] : [];
         $oldPolicies = is_array($settings['preset_policies'] ?? null) ? $settings['preset_policies'] : [];
         $newPolicies = [];
         $maintCount = 0;
         $riskCount = 0;
+        $dlBlockedCount = 0;
 
         foreach (CoreEngine::BUNDLED_PRESETS as $fname) {
             $prev = is_array($oldPolicies[$fname] ?? null) ? $oldPolicies[$fname] : [];
@@ -1975,7 +1991,11 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                 'feature_category' => $fCat,
                 'label' => ($customLabel === $defaultLabel) ? '' : $customLabel,
                 'deleted' => false,
+                'download_blocked' => !empty($dlBlockedIn[$fname]),
             ];
+            if (!empty($newPolicies[$fname]['download_blocked'])) {
+                $dlBlockedCount++;
+            }
         }
         $settings['preset_policies'] = $newPolicies;
 
@@ -2019,15 +2039,20 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                     $cp['message'] = trim((string)$messagesIn[$formKey]);
                 }
                 $cp['status'] = $st;
+                $cp['download_blocked'] = !empty($dlBlockedIn[$formKey]);
+                if (!empty($cp['download_blocked'])) {
+                    $dlBlockedCount++;
+                }
             }
             unset($cp);
         }
 
         saveSettings($settings);
-        addLog('PRESET_POLICY', $actor, 'Cập nhật trạng thái/danh mục ' . (count($newPolicies) + count($settings['custom_presets'] ?? [])) . " file mod (Bảo trì: {$maintCount} · Rủi ro: {$riskCount})");
+        addLog('PRESET_POLICY', $actor, 'Cập nhật trạng thái/danh mục ' . (count($newPolicies) + count($settings['custom_presets'] ?? [])) . " file mod (Bảo trì: {$maintCount} · Rủi ro: {$riskCount} · Chặn tải: {$dlBlockedCount})");
         $msgParts = [];
         if ($maintCount > 0) $msgParts[] = "{$maintCount} file Bảo trì";
         if ($riskCount > 0) $msgParts[] = "{$riskCount} file Rủi ro";
+        if ($dlBlockedCount > 0) $msgParts[] = "{$dlBlockedCount} file Chặn tải";
         $msg = !empty($msgParts)
             ? 'Đã lưu cấu hình file mod (' . implode(' · ', $msgParts) . ').'
             : 'Đã lưu cấu hình & danh mục toàn bộ file mod!';
@@ -2144,7 +2169,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $tabParam = 'usersTab';
     } elseif (in_array($act, ['update_settings', 'reset_master_hwid'])) {
         $tabParam = 'settingsTab';
-    } elseif (in_array($act, ['update_security_policy', 'upsert_package_policy', 'delete_package_policy', 'save_preset_policies', 'upload_custom_preset', 'clone_custom_preset', 'restore_ffth_presets', 'delete_preset', 'delete_presets_bulk', 'restore_bundled_preset', 'restore_all_bundled_presets', 'add_build_manifest', 'toggle_manifest_revoke', 'delete_manifest', 'ban_device', 'unban_device', 'approve_security_device', 'revoke_security_device'])) {
+    } elseif (in_array($act, ['update_security_policy', 'toggle_block_file_downloads', 'upsert_package_policy', 'delete_package_policy', 'save_preset_policies', 'upload_custom_preset', 'clone_custom_preset', 'restore_ffth_presets', 'delete_preset', 'delete_presets_bulk', 'restore_bundled_preset', 'restore_all_bundled_presets', 'add_build_manifest', 'toggle_manifest_revoke', 'delete_manifest', 'ban_device', 'unban_device', 'approve_security_device', 'revoke_security_device'])) {
         $tabParam = 'securityTab';
     }
 
@@ -2163,6 +2188,8 @@ $allApprovedDevices = [];
 $approvedHwidMap = [];
 $pendingSecurityHwids = [];
 $isServerOpenGlobal = !empty($settings['server_open']) && empty($settings['system_paused']);
+$isDownloadGloballyBlocked = isFileDownloadGloballyBlocked($settings);
+$blockDownloadMessageVal = getBlockDownloadMessage($settings);
 $search = strtolower(trim($_GET['q'] ?? ''));
 $keySearch = strtolower(trim($_GET['key_q'] ?? ''));
 $filteredUsers = [];
@@ -2546,6 +2573,8 @@ if ($isLoggedIn) {
                 <i class="fa-solid fa-shield-halved"></i> Server & Cập Nhật
                 <?php if (!$isServerOpenGlobal): ?>
                     <span class="badge badge-blocked" style="margin-left:4px;">CLOSED</span>
+                <?php elseif ($isDownloadGloballyBlocked): ?>
+                    <span class="badge badge-blocked" style="margin-left:4px;">CHẶN TẢI</span>
                 <?php elseif (!empty($settings['force_update'])): ?>
                     <span class="badge" style="background:rgba(245,158,11,0.2);color:#fbbf24;margin-left:4px;">UPDATE</span>
                 <?php endif; ?>
@@ -2604,6 +2633,35 @@ if ($isLoggedIn) {
             </div>
             <?php
                 };
+                $renderBlockDownloadCard = static function(string $returnTabName) use ($isDownloadGloballyBlocked, $blockDownloadMessageVal): void {
+            ?>
+            <div class="content-card" style="border: 1px solid <?= $isDownloadGloballyBlocked ? 'rgba(239, 68, 68, 0.55)' : 'rgba(6, 182, 212, 0.35)' ?>; background: linear-gradient(180deg, <?= $isDownloadGloballyBlocked ? 'rgba(239, 68, 68, 0.11)' : 'rgba(6, 182, 212, 0.07)' ?> 0%, var(--bg-surface) 100%);">
+                <div class="card-header">
+                    <span class="card-title" style="color: <?= $isDownloadGloballyBlocked ? '#fca5a5' : '#67e8f9' ?>;">
+                        <i class="fa-solid fa-cloud-arrow-down"></i> Chặn Tải File Xuống Ngay Trên ServerKey
+                    </span>
+                    <span class="badge <?= $isDownloadGloballyBlocked ? 'badge-blocked' : 'badge-active' ?>">
+                        <?= $isDownloadGloballyBlocked ? 'ĐANG CHẶN TẢI FILE XUỐNG' : 'ĐANG CHO PHÉP TẢI FILE' ?>
+                    </span>
+                </div>
+                <form method="POST" style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;justify-content:space-between;">
+                    <?= csrfField() ?>
+                    <input type="hidden" name="action" value="toggle_block_file_downloads">
+                    <input type="hidden" name="return_tab" value="<?= htmlspecialchars($returnTabName) ?>">
+                    <input type="hidden" name="block_file_downloads" value="<?= $isDownloadGloballyBlocked ? '0' : '1' ?>">
+                    <div style="flex:1;min-width:260px;">
+                        <label class="form-label">Thông báo khi ServerKey chặn tải file (áp dụng cho tải preset `.3105` &amp; xuất/tải ModSkin 3D)</label>
+                        <input type="text" name="block_download_message" class="form-input" value="<?= htmlspecialchars($blockDownloadMessageVal) ?>" placeholder="VD: Hệ thống đang khóa tải file tạm thời...">
+                    </div>
+                    <button type="submit" class="btn <?= $isDownloadGloballyBlocked ? 'btn-success' : 'btn-danger' ?>" style="font-weight:700;height:40px;" onclick="return confirm('<?= $isDownloadGloballyBlocked ? 'MỞ LẠI quyền tải file xuống từ ServerKey cho các Key đã duyệt?' : 'BẬT CHẶN TẢI FILE XUỐNG? Mọi lượt tải file .3105 và ModSkin 3D từ ServerKey sẽ bị chặn ngay lập tức (vẫn giữ nguyên danh sách Key đã duyệt).' ?>');">
+                        <i class="fa-solid <?= $isDownloadGloballyBlocked ? 'fa-lock-open' : 'fa-ban' ?>"></i>
+                        <?= $isDownloadGloballyBlocked ? 'Mở Lại Cho Tải File' : 'Chặn Tải File Xuống Ngay' ?>
+                    </button>
+                </form>
+            </div>
+            <?php
+                };
+                $renderBlockDownloadCard('keysTab');
                 $renderModSkinPolicyCard('keysTab');
             ?>
             <div class="content-card">
@@ -3428,6 +3486,7 @@ if ($isLoggedIn) {
                 </form>
             </div>
 
+            <?php $renderBlockDownloadCard('securityTab'); ?>
             <?php $renderModSkinPolicyCard('securityTab'); ?>
 
             <div class="content-card">
@@ -3708,6 +3767,9 @@ if ($isLoggedIn) {
                                             $pStatus = (string)($pItem['status'] ?? 'stable');
                                             $isMaint = ($pStatus === 'maintenance');
                                             $isRisk = ($pStatus === 'risk');
+                                            $isDlBlockedItem = ($pSrc === 'remote')
+                                                ? !empty($settings['custom_presets'][$pBid]['download_blocked'])
+                                                : !empty($settings['preset_policies'][$pFile]['download_blocked']);
                                             $rawMsg = ($pSrc === 'remote')
                                                 ? trim((string)(($settings['custom_presets'][$pBid]['message'] ?? '')))
                                                 : trim((string)(($settings['preset_policies'][$pFile]['message'] ?? '')));
@@ -3758,6 +3820,10 @@ if ($isLoggedIn) {
                                                         <option value="risk" <?= $isRisk ? 'selected' : '' ?>>Rủi ro (Vẫn bật được)</option>
                                                         <option value="maintenance" <?= $isMaint ? 'selected' : '' ?>>Bảo trì (Tạm khóa)</option>
                                                     </select>
+                                                    <label style="display:inline-flex;align-items:center;gap:6px;margin-top:6px;font-size:11.5px;color:<?= $isDlBlockedItem ? '#f87171' : '#94a3b8' ?>;cursor:pointer;">
+                                                        <input type="checkbox" name="preset_download_blocked[<?= htmlspecialchars($formKey) ?>]" value="1" <?= $isDlBlockedItem ? 'checked' : '' ?> style="accent-color:#ef4444;">
+                                                        <span><i class="fa-solid fa-ban"></i> Chặn tải file này</span>
+                                                    </label>
                                                 </td>
                                                 <td style="min-width:190px;">
                                                     <input type="text" name="preset_message[<?= htmlspecialchars($formKey) ?>]" class="form-input" value="<?= htmlspecialchars($rawMsg) ?>" placeholder="VD: Đang bảo trì hoặc cảnh báo rủi ro...">

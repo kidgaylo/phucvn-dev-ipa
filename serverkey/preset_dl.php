@@ -29,12 +29,32 @@ if (!preg_match('/^[0-9a-f]{32}$/', $idHex) || $exp <= 0 || !preg_match('/^[0-9a
 }
 
 $settings = getSettings();
+if (isFileDownloadGloballyBlocked($settings)) {
+    http_response_code(403);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode([
+        'error' => getBlockDownloadMessage($settings),
+        'code' => 'FILE_DOWNLOAD_BLOCKED',
+    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+
 $customList = $settings['custom_presets'] ?? [];
 $record = (isset($customList[$idHex]) && is_array($customList[$idHex])) ? $customList[$idHex] : null;
 if ($record === null) {
     http_response_code(404);
     header('Content-Type: application/json; charset=utf-8');
     echo json_encode(['error' => 'Preset not found']);
+    exit;
+}
+
+if (!empty($record['download_blocked'])) {
+    http_response_code(403);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode([
+        'error' => 'File này hiện đang bị Admin chặn tải xuống trên ServerKey.',
+        'code' => 'PRESET_DOWNLOAD_BLOCKED',
+    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     exit;
 }
 

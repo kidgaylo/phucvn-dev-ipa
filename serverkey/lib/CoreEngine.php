@@ -268,6 +268,7 @@ final class CoreEngine {
         $raw = (isset($settings['preset_policies']) && is_array($settings['preset_policies']))
             ? $settings['preset_policies']
             : [];
+        $globalDownloadBlocked = isFileDownloadGloballyBlocked($settings);
         $out = [];
         foreach (self::BUNDLED_PRESETS as $fname) {
             $bidHex = bin2hex(substr(hash('sha256', 'BUNDLE|' . $fname, true), 0, 16));
@@ -301,6 +302,7 @@ final class CoreEngine {
                 'message' => $msg,
                 'source' => 'bundled',
                 'deleted' => $deleted,
+                'download_blocked' => ($globalDownloadBlocked || !empty($cfg['download_blocked'])),
                 'game_category' => $gCat,
                 'feature_category' => $fCat,
             ];
@@ -341,6 +343,7 @@ final class CoreEngine {
             if ($label === '') {
                 $label = pathinfo($fname, PATHINFO_FILENAME);
             }
+            $entryDlBlocked = ($globalDownloadBlocked || !empty($cp['download_blocked']));
             $entry = [
                 'bundle_id' => $cidHex,
                 'file_name' => $fname,
@@ -349,13 +352,14 @@ final class CoreEngine {
                 'message' => $msg,
                 'source' => 'remote',
                 'deleted' => false,
+                'download_blocked' => $entryDlBlocked,
                 'game_category' => $gCat,
                 'feature_category' => $fCat,
                 'target_bundle_id' => !empty($cp['target_bundle_id']) ? trim((string)$cp['target_bundle_id']) : null,
                 'sha256' => $sha,
                 'size_bytes' => max(0, intval($cp['size_bytes'] ?? 0)),
             ];
-            if ($includeDownloadUrls) {
+            if ($includeDownloadUrls && !$entryDlBlocked) {
                 $entry['download_path'] = self::signPresetDownloadPath($cidHex, $sha, $expTs, $keyHash);
             }
             $out[$cidHex] = $entry;
@@ -919,8 +923,27 @@ final class CoreEngine {
         $presetStatusesSigned = self::resolvePresetPolicies($settings, true, (string)($outcome['key_hash'] ?? ''));
         $bundleKeys = $this->deriveBundleKeys($presetStatusesSigned);
         $sessionToken = hash('sha256', "{$ephKey}|{$fpHex}|{$pkg}|{$now}");
+        $globalDownloadBlocked = isFileDownloadGloballyBlocked($settings);
 
         if ($op === 'authorize_action') {
+            if ($globalDownloadBlocked && $actionScope === 'create_modskin') {
+                $blkMsg = getBlockDownloadMessage($settings);
+                addLog('FILE_DOWNLOAD_BLOCKED', $outcome['summary']['key_masked'], "Blocked authorize_action scope={$actionScope}", $clientIp, $fpHex);
+                return $sendV3(
+                    'denied',
+                    'FILE_DOWNLOAD_BLOCKED',
+                    true,
+                    false,
+                    $policy,
+                    $blkMsg,
+                    null,
+                    null,
+                    [],
+                    $outcome['summary'],
+                    $presetStatusesSigned,
+                    ['action_authorized' => false, 'action_scope' => $actionScope]
+                );
+            }
             $permitMac = hash_hmac(
                 'sha256',
                 "PERMIT|{$actionScope}|{$fpHex}|{$pkg}|{$now}|{$outcome['key_hash']}",
@@ -952,6 +975,25 @@ final class CoreEngine {
         }
 
         if ($op === 'modskin_api') {
+            $msAct = strtolower(trim((string)($inner['modskin_action'] ?? '')));
+            if ($globalDownloadBlocked && in_array($msAct, ['export', 'download'], true)) {
+                $blkMsg = getBlockDownloadMessage($settings);
+                addLog('FILE_DOWNLOAD_BLOCKED', $outcome['summary']['key_masked'], "Blocked modskin_api action={$msAct}", $clientIp, $fpHex);
+                return $sendV3(
+                    'denied',
+                    'FILE_DOWNLOAD_BLOCKED',
+                    true,
+                    false,
+                    $policy,
+                    $blkMsg,
+                    null,
+                    null,
+                    [],
+                    $outcome['summary'],
+                    $presetStatusesSigned,
+                    ['action_authorized' => false, 'action_scope' => 'create_modskin']
+                );
+            }
             $msResult = self::forwardModSkinApiRequest($inner);
             if (empty($msResult['ok'])) {
                 $errMsg = (string)($msResult['msg'] ?? 'Không thể kết nối máy chủ Mod Skin 3D.');
