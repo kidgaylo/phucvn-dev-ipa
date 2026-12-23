@@ -201,6 +201,7 @@ enum PatchTransaction {
     static func apply(
         project: PatchProject,
         backupRoot: URL,
+        skipAppliedCopy: Bool = false,
         containerResolver: (String) throws -> URL,
         beforeWrite: ((Int) throws -> Void)? = nil,
         fileManager: FileManager = .default
@@ -329,7 +330,7 @@ enum PatchTransaction {
             for resolved in resolvedRules {
                 let existed = fileManager.fileExists(atPath: resolved.target.path)
                 let backupFilename = existed ? "\(resolved.rule.id.uuidString).original" : nil
-                let appliedFilename = project.isPrivate
+                let appliedFilename = (project.isPrivate || skipAppliedCopy)
                     ? nil
                     : "\(resolved.rule.id.uuidString).applied"
                 var originalDigest: Data?
@@ -563,6 +564,12 @@ enum PatchTransaction {
                 targetKeys: []
             )
             removeEmptyCreatedDirectories(createdDirectoryURLs, fileManager: fileManager)
+            try? fileManager.removeItem(at: transactionDirectory)
+            let projectBackupDir = transactionDirectory.deletingLastPathComponent()
+            if let remaining = try? fileManager.contentsOfDirectory(atPath: projectBackupDir.path),
+               remaining.isEmpty {
+                try? fileManager.removeItem(at: projectBackupDir)
+            }
         } catch let error as PatchPackageError {
             if case .restoreTargetsChanged = error { throw error }
             throw PatchPackageError.restoreFailed

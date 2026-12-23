@@ -118,6 +118,9 @@ final class PatchProjectStore: ObservableObject {
         downloader: @escaping (String, String) -> Data?
     ) {
         guard !entries.isEmpty else { return }
+        if entries.values.contains(where: { $0.downloadBlocked }) {
+            Self.invalidateVerifiedAuthorization()
+        }
         if isServerSyncInFlight {
             pendingSyncEntries = entries
             pendingSyncForce = pendingSyncForce || force
@@ -271,24 +274,50 @@ final class PatchProjectStore: ObservableObject {
 
     func setEnabled(_ enabled: Bool, for item: PatchLibraryItem) {
         guard !togglingProjectIDs.contains(item.id),
-              let baseProject = item.project else {
+              item.project != nil || item.isRemoteOnDemand else {
             return
         }
         togglingProjectIDs.insert(item.id)
         let projectID = item.id
-        let projectName = item.displayName(fallback: baseProject.name)
-        let isPrivate = baseProject.isPrivate
+        let fallbackName = item.remoteMetadata?.label ?? item.packageURL.deletingPathExtension().lastPathComponent
+        let projectName = item.displayName(fallback: item.project?.name ?? fallbackName)
+        let isPrivate = item.project?.isPrivate ?? false
         let isAuthorCopy = item.isAuthorCopy
-        let shouldSyncWorkspace = item.isWorkspaceSchema && item.canInspectContents
+        let isRemoteOnDemand = item.isRemoteOnDemand
+        let isRemoteLocal = PatchProjectLibrary.isRemoteServerPreset(for: item)
+        let shouldSyncWorkspace = !isRemoteOnDemand && item.isWorkspaceSchema && item.canInspectContents
+        let baseProject = item.project
+        let remoteBundleID = item.remoteMetadata?.serverBundleID
+            ?? PatchProjectLibrary.serverBundleID(for: item)
 
         Task.detached(priority: .userInitiated) { [weak self] in
             if enabled {
                 do {
                     let leaseCheck = try Self.verifyAuthorizationForApply(scope: "create_aim")
-                    let project = shouldSyncWorkspace
-                        ? try PatchProjectLibrary.synchronizeWorkspace(item: item)
-                        : baseProject
-                    _ = try DevicePatchService.apply(project: project)
+                    let project: PatchProject
+                    if isRemoteOnDemand {
+                        let liveStatus = remoteBundleID.flatMap { leaseCheck.presetStatuses[$0] }
+                        project = try PatchProjectLibrary.downloadAndPrepareRemoteProject(
+                            for: item,
+                            liveStatus: liveStatus,
+                            download: { dlPath, sha in
+                                SecCoreBridge.shared.downloadRemotePresetResult(
+                                    path: dlPath,
+                                    expectedSHA256: sha
+                                )
+                            }
+                        )
+                    } else if shouldSyncWorkspace {
+                        project = try PatchProjectLibrary.synchronizeWorkspace(item: item)
+                    } else if let baseProject {
+                        project = baseProject
+                    } else {
+                        throw PatchPackageError.invalidProject
+                    }
+                    _ = try DevicePatchService.apply(
+                        project: project,
+                        skipAppliedCopy: isRemoteOnDemand || isRemoteLocal
+                    )
                     let refreshedItems = shouldSyncWorkspace ? PatchProjectLibrary.load() : nil
                     await self?.finishToggleApply(
                         projectID: projectID,
@@ -301,6 +330,9 @@ final class PatchProjectStore: ObservableObject {
                         )
                     }
                 } catch let error as PatchPackageError {
+                    if case .serverAuthorizationDenied = error {
+                        Self.invalidateVerifiedAuthorization()
+                    }
                     await self?.failToggle(
                         projectID: projectID,
                         isPrivate: isPrivate,
@@ -608,7 +640,7 @@ final class PatchProjectStore: ObservableObject {
                 )
 
                 if autoApply {
-                    _ = try DevicePatchService.apply(project: decoded.project)
+                    _ = try DevicePatchService.apply(project: decoded.project, skipAppliedCopy: true)
                 }
 
                 let loadedItems = PatchProjectLibrary.load()
@@ -763,6 +795,10 @@ final class PatchProjectStore: ObservableObject {
     }
 
     func delete(_ item: PatchLibraryItem) {
+        guard !item.isRemoteOnDemand,
+              !PatchProjectLibrary.isRemoteServerPreset(for: item) else {
+            return
+        }
         do {
             try PatchProjectLibrary.delete(item)
             items.removeAll { $0.id == item.id }
@@ -981,18 +1017,24 @@ final class PatchProjectStore: ObservableObject {
     private struct VerifiedAuthorizationLease {
         var verifiedAt: Date
         var modSkinAllowed: Bool
+        var presetStatuses: [String: SecPresetStatus]
     }
 
     private nonisolated static let authLeaseLock = NSLock()
     private nonisolated(unsafe) static var authLease: VerifiedAuthorizationLease?
-    private nonisolated static let applyLeaseMaxAge: TimeInterval = 120
-    private nonisolated static let applyLeaseBackgroundRefreshAge: TimeInterval = 15
+    private nonisolated static let applyLeaseMaxAge: TimeInterval = 8
+    private nonisolated static let applyLeaseBackgroundRefreshAge: TimeInterval = 4
 
-    nonisolated static func recordVerifiedAuthorization(modSkinAllowed: Bool) {
+    nonisolated static func recordVerifiedAuthorization(
+        modSkinAllowed: Bool,
+        presetStatuses: [String: SecPresetStatus] = [:]
+    ) {
         authLeaseLock.lock()
+        let preservedStatuses = presetStatuses.isEmpty ? (authLease?.presetStatuses ?? [:]) : presetStatuses
         authLease = VerifiedAuthorizationLease(
             verifiedAt: Date(),
-            modSkinAllowed: modSkinAllowed
+            modSkinAllowed: modSkinAllowed,
+            presetStatuses: preservedStatuses
         )
         authLeaseLock.unlock()
     }
@@ -1004,7 +1046,9 @@ final class PatchProjectStore: ObservableObject {
     }
 
     @discardableResult
-    nonisolated static func verifyAuthorizationForApply(scope: String) throws -> (ok: Bool, needsBackgroundRefresh: Bool) {
+    nonisolated static func verifyAuthorizationForApply(
+        scope: String
+    ) throws -> (ok: Bool, needsBackgroundRefresh: Bool, presetStatuses: [String: SecPresetStatus]) {
         let now = Date()
         authLeaseLock.lock()
         let currentLease = authLease
@@ -1014,12 +1058,12 @@ final class PatchProjectStore: ObservableObject {
             let age = now.timeIntervalSince(currentLease.verifiedAt)
             if age < applyLeaseMaxAge,
                (scope != "create_modskin" || currentLease.modSkinAllowed) {
-                return (true, age >= applyLeaseBackgroundRefreshAge)
+                return (true, age >= applyLeaseBackgroundRefreshAge, currentLease.presetStatuses)
             }
         }
 
-        try verifyLiveServerKeyAuthorization(scope: scope)
-        return (true, false)
+        let statuses = try verifyLiveServerKeyAuthorizationWithStatuses(scope: scope)
+        return (true, false, statuses)
     }
 
     private nonisolated static func reverifyApplyAuthorizationInBackground(
@@ -1045,6 +1089,13 @@ final class PatchProjectStore: ObservableObject {
     }
 
     nonisolated static func verifyLiveServerKeyAuthorization(scope: String) throws {
+        _ = try verifyLiveServerKeyAuthorizationWithStatuses(scope: scope)
+    }
+
+    @discardableResult
+    nonisolated static func verifyLiveServerKeyAuthorizationWithStatuses(
+        scope: String
+    ) throws -> [String: SecPresetStatus] {
         let resp = SecCoreBridge.shared.authorizeAction(scope: scope)
         let modSkinOk = (scope == "create_modskin")
             ? (resp.license?.modSkin3DAllowed == true)
@@ -1055,7 +1106,7 @@ final class PatchProjectStore: ObservableObject {
               resp.actionAuthorized,
               resp.license?.valid == true,
               modSkinOk else {
-            if !resp.serverOpen || resp.forceUpdate || resp.code == "KEY_REVOKED" || resp.code == "KEY_EXPIRED" || resp.code == "DEVICE_BANNED" || resp.code == "TAMPER_DETECTED" {
+            if !resp.serverOpen || resp.forceUpdate || resp.code == "KEY_REVOKED" || resp.code == "KEY_EXPIRED" || resp.code == "DEVICE_BANNED" || resp.code == "TAMPER_DETECTED" || resp.code == "FILE_DOWNLOAD_BLOCKED" {
                 invalidateVerifiedAuthorization()
             }
             let reason = resp.message.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1065,7 +1116,11 @@ final class PatchProjectStore: ObservableObject {
                     : reason
             )
         }
-        recordVerifiedAuthorization(modSkinAllowed: resp.license?.modSkin3DAllowed == true)
+        recordVerifiedAuthorization(
+            modSkinAllowed: resp.license?.modSkin3DAllowed == true,
+            presetStatuses: resp.presetStatuses
+        )
+        return resp.presetStatuses
     }
 
     private nonisolated static func computeActiveProjectIDs(

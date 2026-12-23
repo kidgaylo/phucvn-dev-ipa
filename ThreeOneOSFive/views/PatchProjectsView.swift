@@ -1149,10 +1149,12 @@ struct PatchProjectsView: View {
                 .padding(6)
             }
             .contextMenu {
-                Button(role: .destructive) {
-                    store.delete(item)
-                } label: {
-                    Label(language.text("common.delete"), systemImage: "trash")
+                if !item.isRemoteOnDemand && !PatchProjectLibrary.isRemoteServerPreset(for: item) {
+                    Button(role: .destructive) {
+                        store.delete(item)
+                    } label: {
+                        Label(language.text("common.delete"), systemImage: "trash")
+                    }
                 }
             }
         }
@@ -1272,6 +1274,14 @@ private struct PatchProjectGridCard: View {
         }
         if item.isLocked {
             return language.text("patch.tap_to_unlock")
+        }
+        if item.isRemoteOnDemand {
+            let author = item.displayAuthor ?? AppBrand.author
+            if let bytes = item.remoteMetadata?.sizeBytes, bytes > 0 {
+                let formatted = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+                return "\(author) · \(formatted)"
+            }
+            return "\(author) · Server"
         }
         if item.project?.isPrivate == true, !item.isAuthorCopy {
             return language.text("patch.private_received")
@@ -1536,7 +1546,8 @@ private struct PatchProjectDetailView: View {
 
     var body: some View {
         List {
-            if let item, let project = item.project {
+            if let item, item.project != nil || item.isRemoteOnDemand {
+                let project = item.project
                 let maint = maintenanceInfo
                 if maint.isMaintenance {
                     Section {
@@ -1632,7 +1643,7 @@ private struct PatchProjectDetailView: View {
                     .padding(.vertical, 4)
                 }
 
-                if item.category == .modskin, item.canInspectContents {
+                if item.category == .modskin, item.canInspectContents, let project {
                     ModSkinPreviewSection(
                         title: item.displayName(fallback: project.name, language: language),
                         project: project,
@@ -1647,16 +1658,25 @@ private struct PatchProjectDetailView: View {
                             value: author
                         )
                     }
+                    let isPrivatePack = project?.isPrivate ?? true
                     patchInfoRow(label: language.text("patch.privacy")) {
                         Label(
-                            language.text(project.isPrivate
+                            language.text(isPrivatePack
                                 ? "patch.private"
                                 : "patch.public"),
-                            systemImage: project.isPrivate
+                            systemImage: isPrivatePack
                                 ? "eye.slash.fill"
                                 : "eye"
                         )
-                        .foregroundStyle(project.isPrivate ? AppTheme.accent : Color.secondary)
+                        .foregroundStyle(isPrivatePack ? AppTheme.accent : Color.secondary)
+                    }
+                    if item.isRemoteOnDemand,
+                       let bytes = item.remoteMetadata?.sizeBytes,
+                       bytes > 0 {
+                        patchInfoRow(
+                            label: language.text("patch.files"),
+                            value: ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+                        )
                     }
                     if let origin = item.origin {
                         patchInfoRow(
@@ -1666,7 +1686,7 @@ private struct PatchProjectDetailView: View {
                     }
                 }
 
-                if project.isPrivate && !item.canInspectContents {
+                if item.isRemoteOnDemand || ((project?.isPrivate == true) && !item.canInspectContents) {
                     Section {
                         VStack(spacing: 10) {
                             Image(systemName: "lock.shield.fill")
@@ -1682,7 +1702,7 @@ private struct PatchProjectDetailView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 20)
                     }
-                } else if isWorkspaceProject {
+                } else if isWorkspaceProject, let project {
                     Section {
                         ForEach(project.allBundleIdentifiers, id: \.self) { bundleID in
                             Label {
@@ -1718,7 +1738,7 @@ private struct PatchProjectDetailView: View {
                     } footer: {
                         Text(language.text("patch.workspace_detail_footer"))
                     }
-                } else {
+                } else if let project {
                     Section {
                         ForEach(project.rules) { rule in
                             Button {
@@ -1775,12 +1795,14 @@ private struct PatchProjectDetailView: View {
                     .disabled(isBusyAny || receipt != nil)
 
                     if receipt != nil {
-                        Button {
-                            showResetConfirmation = true
-                        } label: {
-                            actionLabel("patch.reset", systemImage: "arrow.counterclockwise.circle")
+                        if project != nil && !item.isRemoteOnDemand {
+                            Button {
+                                showResetConfirmation = true
+                            } label: {
+                                actionLabel("patch.reset", systemImage: "arrow.counterclockwise.circle")
+                            }
+                            .disabled(isBusyAny)
                         }
-                        .disabled(isBusyAny)
 
                         Button(role: .destructive) {
                             showRestoreConfirmation = true
@@ -1790,10 +1812,12 @@ private struct PatchProjectDetailView: View {
                         .disabled(isBusyAny)
                     }
 
-                    Button(action: prepareExport) {
-                        actionLabel("patch.export", systemImage: "square.and.arrow.up")
+                    if !item.isRemoteOnDemand && !PatchProjectLibrary.isRemoteServerPreset(for: item) {
+                        Button(action: prepareExport) {
+                            actionLabel("patch.export", systemImage: "square.and.arrow.up")
+                        }
+                        .disabled(isBusyAny)
                     }
-                    .disabled(isBusyAny)
                 } footer: {
                     Text(language.text("patch.apply_footer"))
                 }
@@ -1963,22 +1987,49 @@ private struct PatchProjectDetailView: View {
             )
             return
         }
-        guard let item, let baseProject = item.project else { return }
+        guard let item, item.project != nil || item.isRemoteOnDemand else { return }
+        let isRemoteOnDemand = item.isRemoteOnDemand
+        let isRemoteLocal = PatchProjectLibrary.isRemoteServerPreset(for: item)
+        let remoteBundleID = item.remoteMetadata?.serverBundleID
+            ?? PatchProjectLibrary.serverBundleID(for: item)
         isWorking = true
         Task.detached(priority: .userInitiated) {
             do {
-                _ = try PatchProjectStore.verifyAuthorizationForApply(scope: "create_aim")
-                let isWorkspace = item.isWorkspaceSchema && item.canInspectContents
-                let project = isWorkspace
-                    ? try PatchProjectLibrary.synchronizeWorkspace(item: item)
-                    : baseProject
-                _ = try DevicePatchService.apply(project: project)
+                let leaseCheck = try PatchProjectStore.verifyAuthorizationForApply(scope: "create_aim")
+                let isWorkspace = !isRemoteOnDemand && item.isWorkspaceSchema && item.canInspectContents
+                let project: PatchProject
+                if isRemoteOnDemand {
+                    let liveStatus = remoteBundleID.flatMap { leaseCheck.presetStatuses[$0] }
+                    project = try PatchProjectLibrary.downloadAndPrepareRemoteProject(
+                        for: item,
+                        liveStatus: liveStatus,
+                        download: { dlPath, sha in
+                            SecCoreBridge.shared.downloadRemotePresetResult(
+                                path: dlPath,
+                                expectedSHA256: sha
+                            )
+                        }
+                    )
+                } else if isWorkspace {
+                    project = try PatchProjectLibrary.synchronizeWorkspace(item: item)
+                } else if let baseProject = item.project {
+                    project = baseProject
+                } else {
+                    throw PatchPackageError.invalidProject
+                }
+                _ = try DevicePatchService.apply(
+                    project: project,
+                    skipAppliedCopy: isRemoteOnDemand || isRemoteLocal
+                )
                 await MainActor.run {
                     store.markProjectApplied(project.id, needsReload: isWorkspace)
                     isWorking = false
                     actionAlert = PatchStoreAlert(titleKey: "common.done", messageKey: "patch.applied_message")
                 }
             } catch let error as PatchPackageError {
+                if case .serverAuthorizationDenied = error {
+                    PatchProjectStore.invalidateVerifiedAuthorization()
+                }
                 await MainActor.run {
                     isWorking = false
                     actionAlert = PatchStoreAlert(
@@ -2162,6 +2213,12 @@ private struct PatchProjectDetailView: View {
     }
 
     private func privateErrorKey(for error: PatchPackageError) -> String {
+        if case .serverAuthorizationDenied = error {
+            return error.localizationKey
+        }
+        if case .remoteImportFailed = error {
+            return error.localizationKey
+        }
         guard item?.project?.isPrivate == true,
               item?.isAuthorCopy == false else {
             return error.localizationKey
@@ -2170,6 +2227,12 @@ private struct PatchProjectDetailView: View {
     }
 
     private func privateErrorArgument(for error: PatchPackageError) -> String? {
+        if case .serverAuthorizationDenied = error {
+            return error.localizationArgument
+        }
+        if case .remoteImportFailed = error {
+            return error.localizationArgument
+        }
         guard item?.project?.isPrivate == true,
               item?.isAuthorCopy == false else {
             return error.localizationArgument

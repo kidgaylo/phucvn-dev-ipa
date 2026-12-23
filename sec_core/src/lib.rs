@@ -664,14 +664,53 @@ pub unsafe extern "C" fn sec_core_download_preset(
         rel_path.to_string()
     };
 
-    let Ok(bytes) = network::get_pinned_bytes(
+    let bytes = match network::get_pinned_bytes(
         &host,
         &resolved_path,
         secrets::primary_spki_pin(),
         secrets::backup_spki_pin(),
         secrets::gen::REQUIRE_SPKI_PIN,
-    ) else {
-        return core::ptr::null_mut();
+    ) {
+        Ok(b) => b,
+        Err(err_msg) => {
+            let (code, message) = if let Some(rest) = err_msg.strip_prefix("HTTP_ERR|") {
+                let mut parts = rest.splitn(2, '|');
+                let status = parts.next().unwrap_or("0");
+                let body = parts.next().unwrap_or("");
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(body) {
+                    let c = val
+                        .get("code")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(if status == "403" { "HTTP_403" } else { "HTTP_ERROR" })
+                        .to_string();
+                    let m = val
+                        .get("error")
+                        .or_else(|| val.get("message"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    (c, m)
+                } else {
+                    (format!("HTTP_{status}"), err_msg.clone())
+                }
+            } else {
+                ("NETWORK_ERROR".to_string(), err_msg)
+            };
+            let sentinel = serde_json::json!({
+                "__3105_dl_err__": true,
+                "code": code,
+                "message": message,
+            })
+            .to_string();
+            let mut boxed = sentinel.into_bytes().into_boxed_slice();
+            let len = boxed.len();
+            let ptr = boxed.as_mut_ptr();
+            core::mem::forget(boxed);
+            if !out_len.is_null() {
+                *out_len = len;
+            }
+            return ptr;
+        }
     };
     if !expected_sha.is_empty() {
         use sha2::{Digest, Sha256};

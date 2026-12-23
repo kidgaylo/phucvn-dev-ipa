@@ -9,12 +9,27 @@ struct ServerPresetCatalogEntry: Equatable {
     let message: String
     let source: String
     let deleted: Bool
+    let downloadBlocked: Bool
     let gameCategory: String?
     let featureCategory: String?
     let targetBundleID: String?
     let sha256: String?
     let sizeBytes: Int64?
     let downloadPath: String?
+}
+
+struct PatchRemoteCatalogMetadata: Codable, Equatable, Hashable {
+    let serverBundleID: String
+    let packageIDString: String
+    let fileName: String
+    let label: String
+    let gameCategory: String
+    let featureCategory: String
+    let targetBundleID: String?
+    let sha256: String
+    let sizeBytes: Int64?
+    let downloadPath: String?
+    let downloadBlocked: Bool
 }
 
 enum PatchGameCategory: String, CaseIterable, Identifiable, Hashable {
@@ -311,9 +326,29 @@ struct PatchLibraryItem: Identifiable {
     var packageURL: URL
     let isAuthorCopy: Bool
     let origin: PatchPackageOrigin?
+    let remoteMetadata: PatchRemoteCatalogMetadata?
+
+    init(
+        summary: PatchPackageSummary,
+        project: PatchProject? = nil,
+        contentKey: Data? = nil,
+        packageURL: URL,
+        isAuthorCopy: Bool,
+        origin: PatchPackageOrigin?,
+        remoteMetadata: PatchRemoteCatalogMetadata? = nil
+    ) {
+        self.summary = summary
+        self.project = project
+        self.contentKey = contentKey
+        self.packageURL = packageURL
+        self.isAuthorCopy = isAuthorCopy
+        self.origin = origin
+        self.remoteMetadata = remoteMetadata
+    }
 
     var id: UUID { summary.packageID }
-    var isLocked: Bool { project == nil }
+    var isRemoteOnDemand: Bool { remoteMetadata != nil }
+    var isLocked: Bool { project == nil && !isRemoteOnDemand }
     var isWorkspaceSchema: Bool {
         PatchPackageCodec.isWorkspaceSchemaVersion(summary.schemaVersion)
     }
@@ -328,6 +363,9 @@ struct PatchLibraryItem: Identifiable {
         if let override = PatchProjectLibrary.serverOverride(for: self),
            !override.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             raw = override.label
+        } else if let remoteLabel = remoteMetadata?.label.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !remoteLabel.isEmpty {
+            raw = remoteLabel
         } else {
             raw = BundledPatchCatalog.entry(for: id)?.displayName ?? project?.name ?? fallback
         }
@@ -337,14 +375,14 @@ struct PatchLibraryItem: Identifiable {
         return AppLanguage.vietnamese.localizedModName(raw)
     }
     var displayAuthor: String? {
-        if PatchProjectLibrary.serverOverride(for: self) != nil || BundledPatchCatalog.entry(for: id) != nil {
+        if isRemoteOnDemand || PatchProjectLibrary.serverOverride(for: self) != nil || BundledPatchCatalog.entry(for: id) != nil {
             return "PHUCVN"
         }
         guard let author = project?.author, !author.isEmpty else { return nil }
         return author
     }
     var canInspectContents: Bool {
-        guard let project else { return false }
+        guard !isRemoteOnDemand, let project else { return false }
         return PatchProjectAccessPolicy.canInspectContents(
             project: project,
             isAuthorCopy: isAuthorCopy
@@ -391,6 +429,9 @@ enum PatchProjectLibrary {
         var gameCategory: String
         var featureCategory: String
         var targetBundleID: String?
+        var sizeBytes: Int64?
+        var downloadPath: String?
+        var downloadBlocked: Bool?
     }
 
     private struct ServerSyncState: Codable {
@@ -442,9 +483,22 @@ enum PatchProjectLibrary {
                 options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
               ) else { return [] }
 
+        let syncState = currentSyncState(fileManager: fileManager)
+        let persistedRemoteFilenames = Set(
+            syncState.remoteRecords.values
+                .map(\.localFilename)
+                .filter { !$0.isEmpty }
+        )
+
         var byID: [UUID: PatchLibraryItem] = [:]
         var activePaths = Set<String>()
         for url in urls where url.pathExtension.lowercased() == "3105" {
+            // Never surface previously cached remote `.3105` files from disk; delete leftovers cleanly.
+            if persistedRemoteFilenames.contains(url.lastPathComponent) {
+                try? fileManager.removeItem(at: url)
+                invalidateCache(forPath: url.path)
+                continue
+            }
             let path = url.path
             activePaths.insert(path)
             let resourceValues = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
@@ -517,6 +571,43 @@ enum PatchProjectLibrary {
             }
         }
         pruneCache(keepingPaths: activePaths)
+
+        for rec in syncState.remoteRecords.values {
+            guard let pid = UUID(uuidString: rec.packageIDString),
+                  byID[pid] == nil else {
+                continue
+            }
+            let meta = PatchRemoteCatalogMetadata(
+                serverBundleID: rec.serverBundleID,
+                packageIDString: rec.packageIDString,
+                fileName: rec.fileName,
+                label: rec.label,
+                gameCategory: rec.gameCategory,
+                featureCategory: rec.featureCategory,
+                targetBundleID: rec.targetBundleID,
+                sha256: rec.sha256,
+                sizeBytes: rec.sizeBytes,
+                downloadPath: rec.downloadPath,
+                downloadBlocked: rec.downloadBlocked ?? false
+            )
+            let summary = PatchPackageSummary(
+                packageID: pid,
+                schemaVersion: PatchPackageCodec.latestSchemaVersion,
+                isPasswordProtected: false,
+                keyFingerprint: Data()
+            )
+            let virtualURL = root.appendingPathComponent(".RemoteCatalog/\(pid.uuidString).3105")
+            byID[pid] = PatchLibraryItem(
+                summary: summary,
+                project: nil,
+                contentKey: nil,
+                packageURL: virtualURL,
+                isAuthorCopy: false,
+                origin: nil,
+                remoteMetadata: meta
+            )
+        }
+
         return byID.values.sorted { lhs, rhs in
             let lhsOrder = BundledPatchCatalog.entry(for: lhs.id)?.order
             let rhsOrder = BundledPatchCatalog.entry(for: rhs.id)?.order
@@ -528,6 +619,15 @@ enum PatchProjectLibrary {
             case (nil, _?):
                 return false
             case (nil, nil):
+                if lhs.isRemoteOnDemand != rhs.isRemoteOnDemand {
+                    return !lhs.isRemoteOnDemand
+                }
+                if lhs.isRemoteOnDemand && rhs.isRemoteOnDemand {
+                    return lhs.displayName(fallback: lhs.packageURL.lastPathComponent)
+                        .localizedCaseInsensitiveCompare(
+                            rhs.displayName(fallback: rhs.packageURL.lastPathComponent)
+                        ) == .orderedAscending
+                }
                 return (lhs.project?.updatedAt ?? .distantPast) > (rhs.project?.updatedAt ?? .distantPast)
             }
         }
@@ -1021,26 +1121,40 @@ enum PatchProjectLibrary {
     }
 
     static func isRemoteServerPreset(for item: PatchLibraryItem, fileManager: FileManager = .default) -> Bool {
+        if item.isRemoteOnDemand {
+            return true
+        }
         let st = currentSyncState(fileManager: fileManager)
         let pidStr = item.id.uuidString
         return st.remoteRecords.values.contains {
-            $0.packageIDString == pidStr || $0.localFilename == item.packageURL.lastPathComponent
+            $0.packageIDString == pidStr || (!$0.localFilename.isEmpty && $0.localFilename == item.packageURL.lastPathComponent)
         }
     }
 
     static func serverBundleID(for item: PatchLibraryItem, fileManager: FileManager = .default) -> String? {
+        if let meta = item.remoteMetadata {
+            return meta.serverBundleID
+        }
         let st = currentSyncState(fileManager: fileManager)
         let pidStr = item.id.uuidString
-        if let rec = st.remoteRecords.values.first(where: { $0.packageIDString == pidStr || $0.localFilename == item.packageURL.lastPathComponent }) {
+        if let rec = st.remoteRecords.values.first(where: { $0.packageIDString == pidStr || (!$0.localFilename.isEmpty && $0.localFilename == item.packageURL.lastPathComponent) }) {
             return rec.serverBundleID
         }
         return bundledServerBundleID(forFileName: item.packageURL.lastPathComponent)
     }
 
     static func serverOverride(for item: PatchLibraryItem, fileManager: FileManager = .default) -> ServerOverrideInfo? {
+        if let meta = item.remoteMetadata {
+            return ServerOverrideInfo(
+                serverBundleID: meta.serverBundleID,
+                label: meta.label,
+                gameCategory: meta.gameCategory,
+                featureCategory: meta.featureCategory
+            )
+        }
         let st = currentSyncState(fileManager: fileManager)
         let pidStr = item.id.uuidString
-        if let rec = st.remoteRecords.values.first(where: { $0.packageIDString == pidStr || $0.localFilename == item.packageURL.lastPathComponent }) {
+        if let rec = st.remoteRecords.values.first(where: { $0.packageIDString == pidStr || (!$0.localFilename.isEmpty && $0.localFilename == item.packageURL.lastPathComponent) }) {
             return ServerOverrideInfo(
                 serverBundleID: rec.serverBundleID,
                 label: rec.label,
@@ -1188,7 +1302,7 @@ enum PatchProjectLibrary {
             }
         }
 
-        // 2. Prune deleted remote presets
+        // 2. Prune deleted remote presets & purge any legacy local `.3105` copies from disk
         let remoteEntries = entries.values.filter { $0.source == "remote" && !$0.deleted && $0.status != "deleted" }
         let activeRemoteIDs = Set(remoteEntries.map { $0.bundleID.lowercased() })
         for (cid, rec) in state.remoteRecords where !activeRemoteIDs.contains(cid) {
@@ -1196,16 +1310,18 @@ enum PatchProjectLibrary {
                 restoreActivePresetIfNeeded(packageID: pid, fileManager: fileManager)
                 try? PatchWorkspaceService.deleteWorkspace(projectID: pid, fileManager: fileManager)
             }
-            let fileURL = root.appendingPathComponent(rec.localFilename)
-            if fileManager.fileExists(atPath: fileURL.path) {
-                try? fileManager.removeItem(at: fileURL)
-                invalidateCache(forPath: fileURL.path)
+            if !rec.localFilename.isEmpty {
+                let fileURL = root.appendingPathComponent(rec.localFilename)
+                if fileManager.fileExists(atPath: fileURL.path) {
+                    try? fileManager.removeItem(at: fileURL)
+                    invalidateCache(forPath: fileURL.path)
+                }
             }
             state.remoteRecords.removeValue(forKey: cid)
             changed = true
         }
 
-        // 3. Download new or updated remote `.3105` presets & update categories/labels
+        // 3. Sync remote catalog metadata ONLY (never pre-download or persist `.3105` binaries on disk)
         for entry in remoteEntries {
             let cid = entry.bundleID.lowercased()
             let sha = (entry.sha256 ?? "").lowercased()
@@ -1215,98 +1331,56 @@ enum PatchProjectLibrary {
             let targetBundle = entry.targetBundleID?.trimmingCharacters(in: .whitespacesAndNewlines)
             let normalizedTargetBundle = (targetBundle?.isEmpty == false) ? targetBundle : nil
 
-            if var existing = state.remoteRecords[cid] {
-                let existingURL = root.appendingPathComponent(existing.localFilename)
-                if existing.sha256.lowercased() == sha, fileManager.fileExists(atPath: existingURL.path) {
-                    if existing.targetBundleID != normalizedTargetBundle,
-                       let rawLocal = try? readPackage(at: existingURL) {
-                        let rewritten = rescopedPackageDataIfNeeded(
-                            rawLocal,
-                            serverBundleID: cid,
-                            targetBundleID: normalizedTargetBundle
-                        )
-                        if let newSummary = try? PatchPackageCodec.inspect(rewritten) {
-                            if let oldPID = UUID(uuidString: existing.packageIDString), oldPID != newSummary.packageID {
-                                restoreActivePresetIfNeeded(packageID: oldPID, fileManager: fileManager)
-                                try? PatchWorkspaceService.deleteWorkspace(projectID: oldPID, fileManager: fileManager)
-                            }
-                            try? rewritten.write(to: existingURL, options: [.atomic, .completeFileProtection])
-                            invalidateCache(forPath: existingURL.path)
-                            existing.packageIDString = newSummary.packageID.uuidString
-                            existing.targetBundleID = normalizedTargetBundle
-                            existing.label = entry.label
-                            existing.gameCategory = gCat
-                            existing.featureCategory = fCat
-                            state.remoteRecords[cid] = existing
-                            changed = true
-                            continue
-                        }
-                    }
-                    if existing.label != entry.label || existing.gameCategory != gCat || existing.featureCategory != fCat || existing.targetBundleID != normalizedTargetBundle {
-                        existing.label = entry.label
-                        existing.gameCategory = gCat
-                        existing.featureCategory = fCat
-                        existing.targetBundleID = normalizedTargetBundle
-                        state.remoteRecords[cid] = existing
-                        changed = true
-                    }
-                    continue
+            var existing = state.remoteRecords[cid]
+            if let oldFilename = existing?.localFilename, !oldFilename.isEmpty {
+                let legacyURL = root.appendingPathComponent(oldFilename)
+                if fileManager.fileExists(atPath: legacyURL.path) {
+                    try? fileManager.removeItem(at: legacyURL)
+                    invalidateCache(forPath: legacyURL.path)
                 }
+                if let oldPIDStr = existing?.packageIDString,
+                   let oldPID = UUID(uuidString: oldPIDStr) {
+                    try? PatchWorkspaceService.deleteWorkspace(projectID: oldPID, fileManager: fileManager)
+                }
+                existing?.localFilename = ""
+                changed = true
             }
 
-            guard let dlPath = entry.downloadPath, !dlPath.isEmpty else {
-                continue
-            }
-            guard let rawData = downloader(dlPath, sha),
-                  (try? PatchPackageCodec.inspect(rawData)) != nil else {
-                log("server-sync: failed to download or validate remote preset \(entry.fileName)")
-                continue
-            }
-
-            let finalData = rescopedPackageDataIfNeeded(
-                rawData,
-                serverBundleID: cid,
-                targetBundleID: normalizedTargetBundle
-            )
-            guard let summary = try? PatchPackageCodec.inspect(finalData) else {
-                log("server-sync: failed to inspect processed remote preset \(entry.fileName)")
-                continue
-            }
-
-            // If updating an existing remote preset whose file/UUID changed, clean up old file first
-            if let oldRec = state.remoteRecords[cid] {
-                if let oldPID = UUID(uuidString: oldRec.packageIDString), oldPID != summary.packageID {
+            let resolvedPIDString: String
+            if let existing,
+               let existingPID = UUID(uuidString: existing.packageIDString),
+               existing.targetBundleID == normalizedTargetBundle {
+                resolvedPIDString = existingPID.uuidString
+            } else {
+                if let oldPIDStr = existing?.packageIDString,
+                   let oldPID = UUID(uuidString: oldPIDStr) {
                     restoreActivePresetIfNeeded(packageID: oldPID, fileManager: fileManager)
                     try? PatchWorkspaceService.deleteWorkspace(projectID: oldPID, fileManager: fileManager)
                 }
-                let oldURL = root.appendingPathComponent(oldRec.localFilename)
-                if fileManager.fileExists(atPath: oldURL.path) {
-                    try? fileManager.removeItem(at: oldURL)
-                    invalidateCache(forPath: oldURL.path)
-                }
+                resolvedPIDString = deterministicVariantUUID(
+                    serverBundleID: cid,
+                    targetBundleID: normalizedTargetBundle ?? "default"
+                ).uuidString
             }
 
-            let rawBase = (entry.fileName as NSString).deletingPathExtension
-            let cleanBase = sanitizedFilename(rawBase.isEmpty ? entry.label : rawBase)
-            let destURL = nextAvailablePackageURL(in: root, baseName: cleanBase, fileManager: fileManager)
-            do {
-                try finalData.write(to: destURL, options: [.atomic, .completeFileProtection])
-                invalidateCache(forPath: destURL.path)
-                state.remoteRecords[cid] = RemotePresetRecord(
-                    serverBundleID: cid,
-                    packageIDString: summary.packageID.uuidString,
-                    sha256: sha,
-                    localFilename: destURL.lastPathComponent,
-                    fileName: entry.fileName,
-                    label: entry.label,
-                    gameCategory: gCat,
-                    featureCategory: fCat,
-                    targetBundleID: normalizedTargetBundle
-                )
+            let updatedRecord = RemotePresetRecord(
+                serverBundleID: cid,
+                packageIDString: resolvedPIDString,
+                sha256: sha,
+                localFilename: "",
+                fileName: entry.fileName,
+                label: entry.label,
+                gameCategory: gCat,
+                featureCategory: fCat,
+                targetBundleID: normalizedTargetBundle,
+                sizeBytes: entry.sizeBytes,
+                downloadPath: entry.downloadPath,
+                downloadBlocked: entry.downloadBlocked
+            )
+
+            if state.remoteRecords[cid] != updatedRecord {
+                state.remoteRecords[cid] = updatedRecord
                 changed = true
-                log("server-sync: downloaded remote preset \(entry.fileName) -> \(gCat)/\(fCat)\(normalizedTargetBundle.map { " (\($0))" } ?? "")")
-            } catch {
-                log("server-sync: failed saving \(entry.fileName): \(error.localizedDescription)")
             }
         }
 
@@ -1317,6 +1391,136 @@ enum PatchProjectLibrary {
             cacheLock.unlock()
         }
         return changed
+    }
+
+    /// Downloads a remote ServerKey preset strictly into RAM, validates/decodes it in memory,
+    /// and rescopes its bundle ID + package UUID without saving any `.3105` binary to disk.
+    static func downloadAndPrepareRemoteProject(
+        for item: PatchLibraryItem,
+        liveStatus: SecPresetStatus?,
+        download: (String, String) -> Result<Data, SecRemoteDownloadError>,
+        fileManager: FileManager = .default
+    ) throws -> PatchProject {
+        let meta = item.remoteMetadata
+        let isBlocked = liveStatus?.downloadBlocked ?? meta?.downloadBlocked ?? false
+        if isBlocked {
+            throw PatchPackageError.serverAuthorizationDenied(
+                "Admin đã bật chặn tải file xuống trên ServerKey. Vui lòng thử lại sau!"
+            )
+        }
+
+        let livePath = liveStatus?.downloadPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cachedPath = meta?.downloadPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let dlPath = (livePath?.isEmpty == false ? livePath : nil)
+            ?? (cachedPath?.isEmpty == false ? cachedPath : nil)
+        guard let dlPath, !dlPath.isEmpty else {
+            throw PatchPackageError.serverAuthorizationDenied(
+                "Không thể tải file từ ServerKey. Vui lòng bấm Làm mới hoặc thử lại!"
+            )
+        }
+
+        let liveSHA = liveStatus?.sha256?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expectedSHA = (liveSHA?.isEmpty == false ? liveSHA : nil) ?? meta?.sha256 ?? ""
+
+        let rawData: Data
+        switch download(dlPath, expectedSHA) {
+        case .success(let data):
+            rawData = data
+        case .failure(.blocked(let msg)):
+            throw PatchPackageError.serverAuthorizationDenied(
+                msg.isEmpty ? "Admin đã bật chặn tải file xuống trên ServerKey. Vui lòng thử lại sau!" : msg
+            )
+        case .failure(.network(let msg)):
+            log("server-dl: remote preset download failed: \(msg)")
+            throw PatchPackageError.remoteImportFailed
+        }
+
+        let summary = try PatchPackageCodec.inspect(rawData)
+        let decoded: DecodedPatchPackage
+        if let contentKey = try PatchKeyStore.load(for: summary) {
+            decoded = try PatchPackageCodec.decode(rawData, contentKey: contentKey)
+        } else if summary.isPasswordProtected {
+            throw PatchPackageError.privatePatchRequiresPassword
+        } else {
+            decoded = try PatchPackageCodec.decode(rawData, password: nil)
+        }
+
+        // Remove any legacy local copy if one ever existed on disk
+        if fileManager.fileExists(atPath: item.packageURL.path) {
+            try? fileManager.removeItem(at: item.packageURL)
+        }
+
+        let rawTarget = (liveStatus?.targetBundleID ?? meta?.targetBundleID)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedTarget = (rawTarget?.isEmpty == false) ? rawTarget : nil
+        return rescopedProjectInMemory(
+            decoded.project,
+            assignedID: item.id,
+            targetBundleID: normalizedTarget
+        )
+    }
+
+    private static func rescopedProjectInMemory(
+        _ src: PatchProject,
+        assignedID: UUID,
+        targetBundleID: String?
+    ) -> PatchProject {
+        guard let targetBundleID, !targetBundleID.isEmpty else {
+            if src.id == assignedID {
+                return src
+            }
+            return PatchProject(
+                id: assignedID,
+                name: src.name,
+                author: src.author,
+                isPrivate: src.isPrivate,
+                createdAt: src.createdAt,
+                updatedAt: src.updatedAt,
+                bundleIdentifiers: src.bundleIdentifiers,
+                directories: src.directories,
+                rules: src.rules
+            )
+        }
+
+        let ffPair: Set<String> = ["com.garena.ffvn", "com.dts.freefireth"]
+        let remappedBundleID: (String) -> String = { current in
+            ffPair.contains(current) ? targetBundleID : current
+        }
+
+        var seenBundles = Set<String>()
+        var newBundleIDs: [String] = []
+        for bid in src.bundleIdentifiers.map(remappedBundleID) {
+            if seenBundles.insert(bid).inserted {
+                newBundleIDs.append(bid)
+            }
+        }
+        let newDirectories = src.directories.map { dir in
+            PatchDirectory(
+                id: dir.id,
+                bundleID: remappedBundleID(dir.bundleID),
+                relativePath: dir.relativePath
+            )
+        }
+        let newRules = src.rules.map { rule in
+            PatchRule(
+                id: rule.id,
+                bundleID: remappedBundleID(rule.bundleID),
+                relativePath: rule.relativePath,
+                replacementFilename: rule.replacementFilename,
+                replacementData: rule.replacementData
+            )
+        }
+        return PatchProject(
+            id: assignedID,
+            name: src.name,
+            author: src.author,
+            isPrivate: src.isPrivate,
+            createdAt: src.createdAt,
+            updatedAt: src.updatedAt,
+            bundleIdentifiers: newBundleIDs,
+            directories: newDirectories,
+            rules: newRules
+        )
     }
 
     /// Rewrites FFVN/FFTH leading bundle identifiers (`com.garena.ffvn` <-> `com.dts.freefireth`)

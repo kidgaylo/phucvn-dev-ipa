@@ -24,12 +24,18 @@ struct SecPresetStatus: Equatable {
     let message: String
     let source: String
     let deleted: Bool
+    let downloadBlocked: Bool
     let gameCategory: String?
     let featureCategory: String?
     let targetBundleID: String?
     let sha256: String?
     let sizeBytes: Int64?
     let downloadPath: String?
+}
+
+enum SecRemoteDownloadError: Error, Equatable {
+    case blocked(String)
+    case network(String)
 }
 
 struct SecAuthResponse {
@@ -358,18 +364,41 @@ final class SecCoreBridge {
         verifyTicketWith(fnMenuVerifyTicket, ticket: ticket)
     }
 
-    func downloadRemotePreset(path: String, expectedSHA256: String) -> Data? {
+    func downloadRemotePresetResult(path: String, expectedSHA256: String) -> Result<Data, SecRemoteDownloadError> {
         loadLibraryIfNeeded()
-        guard let fn = fnDownloadPreset else { return nil }
+        guard let fn = fnDownloadPreset else {
+            return .failure(.network("Native core unavailable"))
+        }
         var outLen = 0
         let ptr: UnsafeMutablePointer<UInt8>? = path.withCString { pPtr in
             expectedSHA256.withCString { sPtr in
                 fn(pPtr, sPtr, &outLen)
             }
         }
-        guard let ptr, outLen > 0 else { return nil }
+        guard let ptr, outLen > 0 else {
+            return .failure(.network("Preset download or hash verification failed"))
+        }
         defer { fnFreeBytes?(ptr, outLen) }
-        return Data(bytes: ptr, count: outLen)
+        let data = Data(bytes: ptr, count: outLen)
+        if data.starts(with: Data("{\"__3105_dl_err__\":".utf8)),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           (obj["__3105_dl_err__"] as? Bool) == true {
+            let code = (obj["code"] as? String) ?? ""
+            let msg = ((obj["message"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if code == "FILE_DOWNLOAD_BLOCKED"
+                || code == "PRESET_DOWNLOAD_BLOCKED"
+                || code == "KEY_PENDING_APPROVAL"
+                || code == "KEY_REVOKED"
+                || code == "HTTP_403" {
+                return .failure(.blocked(msg))
+            }
+            return .failure(.network(msg))
+        }
+        return .success(data)
+    }
+
+    func downloadRemotePreset(path: String, expectedSHA256: String) -> Data? {
+        try? downloadRemotePresetResult(path: path, expectedSHA256: expectedSHA256).get()
     }
 
     private static let bundleIDCacheLock = NSLock()
@@ -667,6 +696,7 @@ final class SecCoreBridge {
                     message: (p["message"] as? String) ?? "",
                     source: (p["source"] as? String) ?? "bundled",
                     deleted: (p["deleted"] as? Bool) ?? false,
+                    downloadBlocked: (p["download_blocked"] as? Bool) ?? false,
                     gameCategory: p["game_category"] as? String,
                     featureCategory: p["feature_category"] as? String,
                     targetBundleID: p["target_bundle_id"] as? String,

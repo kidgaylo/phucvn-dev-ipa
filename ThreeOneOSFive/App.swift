@@ -110,6 +110,7 @@ struct ThreeOneOSFiveApp: App {
                 message: v.message,
                 source: v.source,
                 deleted: v.deleted,
+                downloadBlocked: v.downloadBlocked,
                 gameCategory: v.gameCategory,
                 featureCategory: v.featureCategory,
                 targetBundleID: v.targetBundleID,

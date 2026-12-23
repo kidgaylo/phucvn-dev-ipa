@@ -6,9 +6,10 @@ use rustls::client::WebPkiServerVerifier;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, Error as RustlsError, RootCertStore, SignatureScheme, Stream};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 
@@ -17,13 +18,70 @@ pub fn is_localdev_vpn_allowed() -> bool {
     true
 }
 
+static WEBPKI_VERIFIER_CACHE: OnceLock<Result<Arc<WebPkiServerVerifier>, String>> = OnceLock::new();
+static TLS_CONFIG_CACHE: OnceLock<Mutex<HashMap<([u8; 32], [u8; 32], String), Arc<ClientConfig>>>> =
+    OnceLock::new();
+static DNS_CACHE: OnceLock<Mutex<HashMap<(String, u16), (Instant, Vec<SocketAddr>)>>> =
+    OnceLock::new();
+static HTTPS_POOL: OnceLock<Mutex<Option<PooledHttpsConn>>> = OnceLock::new();
+
+struct PooledHttpsConn {
+    domain: String,
+    primary_pin: [u8; 32],
+    backup_pin: [u8; 32],
+    conn: ClientConnection,
+    stream: TcpStream,
+    last_used: Instant,
+}
+
 fn build_webpki_verifier() -> Result<Arc<WebPkiServerVerifier>, String> {
-    let mut roots = RootCertStore::empty();
-    roots.roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
-        .build()
-        .map_err(|e| format!("WebPKI verifier init error: {e}"))
+    match WEBPKI_VERIFIER_CACHE.get_or_init(|| {
+        let mut roots = RootCertStore::empty();
+        roots.roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
+            .build()
+            .map_err(|e| format!("WebPKI verifier init error: {e}"))
+    }) {
+        Ok(v) => Ok(Arc::clone(v)),
+        Err(e) => Err(e.clone()),
+    }
+}
+
+fn cached_client_config(
+    domain: &str,
+    primary_pin: [u8; 32],
+    backup_pin: [u8; 32],
+) -> Result<Arc<ClientConfig>, String> {
+    let cache = TLS_CONFIG_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (primary_pin, backup_pin, domain.to_string());
+    if let Ok(guard) = cache.lock() {
+        if let Some(existing) = guard.get(&key) {
+            return Ok(Arc::clone(existing));
+        }
+    }
+
+    let webpki_verifier = build_webpki_verifier()?;
+    let verifier = Arc::new(SpkiPinningVerifier {
+        primary_spki_pin: primary_pin,
+        backup_spki_pin: backup_pin,
+        expected_domain: domain.to_string(),
+        webpki_verifier,
+    });
+    let config = Arc::new(
+        ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth(),
+    );
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, Arc::clone(&config));
+    }
+    Ok(config)
 }
 
 #[derive(Debug)]
@@ -256,13 +314,25 @@ fn resolve_addrs_with_timeout(domain: &str, port: u16, timeout: Duration) -> Res
     }
 }
 
-fn connect_tcp_any(domain: &str, port: u16, overall_deadline: Instant) -> Result<TcpStream, String> {
-    let now = Instant::now();
-    if now >= overall_deadline {
-        return Err(obfstr!("Network connection deadline exceeded").to_string());
+fn resolve_cached_ordered_addrs(
+    domain: &str,
+    port: u16,
+    budget: Duration,
+    force_refresh: bool,
+) -> Result<Vec<SocketAddr>, String> {
+    let cache = DNS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let cache_key = (domain.to_string(), port);
+    if !force_refresh {
+        if let Ok(guard) = cache.lock() {
+            if let Some((cached_at, addrs)) = guard.get(&cache_key) {
+                if cached_at.elapsed() < Duration::from_secs(60) && !addrs.is_empty() {
+                    return Ok(addrs.clone());
+                }
+            }
+        }
     }
-    let dns_budget = (overall_deadline - now).min(Duration::from_millis(3500));
-    let resolved = resolve_addrs_with_timeout(domain, port, dns_budget)?;
+
+    let resolved = resolve_addrs_with_timeout(domain, port, budget)?;
     if resolved.is_empty() {
         return Err(obfstr!("No socket address").to_string());
     }
@@ -278,17 +348,36 @@ fn connect_tcp_any(domain: &str, port: u16, overall_deadline: Instant) -> Result
         if i < v6.len() { ordered.push(v6[i]); }
     }
 
-    let connect_deadline = overall_deadline.min(Instant::now() + Duration::from_secs(9));
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(cache_key, (Instant::now(), ordered.clone()));
+    }
+    Ok(ordered)
+}
+
+fn connect_tcp_any(domain: &str, port: u16, overall_deadline: Instant) -> Result<TcpStream, String> {
     let mut last_err = String::from("No socket address");
-    for addr in ordered {
-        let cur = Instant::now();
-        if cur >= connect_deadline {
-            break;
+    for attempt in 0..2 {
+        let now = Instant::now();
+        if now >= overall_deadline {
+            return Err(obfstr!("Network connection deadline exceeded").to_string());
         }
-        let per_try = (connect_deadline - cur).min(Duration::from_millis(2200));
-        match TcpStream::connect_timeout(&addr, per_try) {
-            Ok(s) => return Ok(s),
-            Err(e) => last_err = e.to_string(),
+        let dns_budget = (overall_deadline - now).min(Duration::from_millis(3500));
+        let ordered = resolve_cached_ordered_addrs(domain, port, dns_budget, attempt > 0)?;
+
+        let connect_deadline = overall_deadline.min(Instant::now() + Duration::from_secs(9));
+        for addr in ordered {
+            let cur = Instant::now();
+            if cur >= connect_deadline {
+                break;
+            }
+            let per_try = (connect_deadline - cur).min(Duration::from_millis(2200));
+            match TcpStream::connect_timeout(&addr, per_try) {
+                Ok(s) => {
+                    let _ = s.set_nodelay(true);
+                    return Ok(s);
+                }
+                Err(e) => last_err = e.to_string(),
+            }
         }
     }
     Err(format!("TCP connect error: {last_err}"))
@@ -306,8 +395,8 @@ fn parse_content_length(lower_hdr: &str) -> Option<usize> {
 }
 
 fn read_http_response<R: Read>(reader: &mut R, deadline: Instant) -> Result<Vec<u8>, String> {
-    let mut buf = Vec::with_capacity(4096);
-    let mut chunk = [0u8; 4096];
+    let mut buf = Vec::with_capacity(16 * 1024);
+    let mut chunk = [0u8; 65536];
     let mut hdr_end_opt: Option<usize> = None;
     let mut content_len_opt: Option<usize> = None;
     let mut is_chunked = false;
@@ -322,14 +411,25 @@ fn read_http_response<R: Read>(reader: &mut R, deadline: Instant) -> Result<Vec<
         match reader.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
+                let prev_len = buf.len();
                 buf.extend_from_slice(&chunk[..n]);
                 if hdr_end_opt.is_none() {
-                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let scan_start = prev_len.saturating_sub(3);
+                    if let Some(rel_pos) = buf[scan_start..].windows(4).position(|w| w == b"\r\n\r\n") {
+                        let pos = scan_start + rel_pos;
                         hdr_end_opt = Some(pos);
                         let lower_hdr = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
                         is_chunked = lower_hdr.contains(obfstr!("transfer-encoding: chunked"));
                         if !is_chunked {
                             content_len_opt = parse_content_length(&lower_hdr);
+                            if let Some(expected_len) = content_len_opt {
+                                // Cap eager preallocation to 64 MiB against malformed headers
+                                let bounded_len = expected_len.min(64 * 1024 * 1024);
+                                let total_needed = pos + 4 + bounded_len;
+                                if total_needed > buf.len() {
+                                    buf.reserve(total_needed - buf.len());
+                                }
+                            }
                         }
                     }
                 }
@@ -419,6 +519,131 @@ pub fn post_encrypted_json_with_timeout(
     Err(last_err)
 }
 
+fn take_pooled_conn(
+    domain: &str,
+    primary_pin: [u8; 32],
+    backup_pin: [u8; 32],
+) -> Option<PooledHttpsConn> {
+    let pool = HTTPS_POOL.get_or_init(|| Mutex::new(None));
+    let mut guard = pool.lock().ok()?;
+    let existing = guard.take()?;
+    if existing.domain == domain
+        && existing.primary_pin == primary_pin
+        && existing.backup_pin == backup_pin
+        && existing.last_used.elapsed() < Duration::from_secs(25)
+    {
+        return Some(existing);
+    }
+    None
+}
+
+fn store_pooled_conn(mut conn: PooledHttpsConn) {
+    conn.last_used = Instant::now();
+    let pool = HTTPS_POOL.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = pool.lock() {
+        *guard = Some(conn);
+    }
+}
+
+fn open_pooled_conn(
+    domain: &str,
+    primary_pin: [u8; 32],
+    backup_pin: [u8; 32],
+    overall_deadline: Instant,
+) -> Result<PooledHttpsConn, String> {
+    let stream = connect_tcp_any(domain, 443, overall_deadline)?;
+    let client_config = cached_client_config(domain, primary_pin, backup_pin)?;
+    let server_name = ServerName::try_from(domain.to_string())
+        .map_err(|_| obfstr!("Invalid TLS server name").to_string())?;
+    let conn = ClientConnection::new(client_config, server_name)
+        .map_err(|_| obfstr!("TLS handshake setup error").to_string())?;
+    Ok(PooledHttpsConn {
+        domain: domain.to_string(),
+        primary_pin,
+        backup_pin,
+        conn,
+        stream,
+        last_used: Instant::now(),
+    })
+}
+
+fn send_http_over_pinned_tls(
+    domain: &str,
+    primary_pin: [u8; 32],
+    backup_pin: [u8; 32],
+    request_bytes: &[u8],
+    overall_deadline: Instant,
+    read_secs: u64,
+    write_secs: u64,
+) -> Result<Vec<u8>, String> {
+    let mut tried_fresh = false;
+    loop {
+        let pooled_opt = if !tried_fresh {
+            take_pooled_conn(domain, primary_pin, backup_pin)
+        } else {
+            None
+        };
+        let was_reused = pooled_opt.is_some();
+        let mut handle = match pooled_opt {
+            Some(c) => c,
+            None => {
+                tried_fresh = true;
+                open_pooled_conn(domain, primary_pin, backup_pin, overall_deadline)?
+            }
+        };
+
+        handle
+            .stream
+            .set_read_timeout(Some(Duration::from_secs(read_secs.max(3))))
+            .map_err(|e| e.to_string())?;
+        handle
+            .stream
+            .set_write_timeout(Some(Duration::from_secs(write_secs.max(3))))
+            .map_err(|e| e.to_string())?;
+
+        let io_res: Result<Vec<u8>, String> = (|| {
+            let mut sock = Stream::new(&mut handle.conn, &mut handle.stream);
+            sock.write_all(request_bytes)
+                .map_err(|e| format!("TLS write failed: {e}"))?;
+            sock.flush()
+                .map_err(|e| format!("TLS flush failed: {e}"))?;
+            read_http_response(&mut sock, overall_deadline)
+        })();
+
+        match io_res {
+            Ok(bytes) if !bytes.is_empty() => {
+                if let Some(hdr_end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let lower_hdr = String::from_utf8_lossy(&bytes[..hdr_end]).to_ascii_lowercase();
+                    let body_len = bytes.len() - (hdr_end + 4);
+                    let conn_close = lower_hdr.contains("connection: close");
+                    if !conn_close {
+                        if let Some(clen) = parse_content_length(&lower_hdr) {
+                            if body_len == clen {
+                                store_pooled_conn(handle);
+                            }
+                        }
+                    }
+                }
+                return Ok(bytes);
+            }
+            Ok(_) => {
+                if was_reused && !tried_fresh {
+                    tried_fresh = true;
+                    continue;
+                }
+                return Err(obfstr!("Empty TLS response").to_string());
+            }
+            Err(e) => {
+                if was_reused && !tried_fresh {
+                    tried_fresh = true;
+                    continue;
+                }
+                return Err(e);
+            }
+        }
+    }
+}
+
 fn post_encrypted_json_once(
     domain: &str,
     path: &str,
@@ -429,57 +654,23 @@ fn post_encrypted_json_once(
     read_secs: u64,
 ) -> Result<String, String> {
     let overall_deadline = Instant::now() + Duration::from_secs(overall_secs.max(4));
-    let tcp_stream = connect_tcp_any(domain, 443, overall_deadline)?;
-    tcp_stream
-        .set_read_timeout(Some(Duration::from_secs(read_secs.max(3))))
-        .map_err(|e| e.to_string())?;
-    tcp_stream
-        .set_write_timeout(Some(Duration::from_secs(5)))
-        .map_err(|e| e.to_string())?;
-
-    let webpki_verifier = build_webpki_verifier()?;
-    let verifier = Arc::new(SpkiPinningVerifier {
-        primary_spki_pin: primary_pin,
-        backup_spki_pin: backup_pin,
-        expected_domain: domain.to_string(),
-        webpki_verifier,
-    });
-
-    let client_config = ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|e| e.to_string())?
-    .dangerous()
-    .with_custom_certificate_verifier(verifier)
-    .with_no_client_auth();
-
-    let server_name = ServerName::try_from(domain.to_string())
-        .map_err(|_| obfstr!("Invalid TLS server name").to_string())?;
-
-    let mut conn = ClientConnection::new(Arc::new(client_config), server_name)
-        .map_err(|_| obfstr!("TLS handshake setup error").to_string())?;
-
-    let mut stream_owner = tcp_stream;
-    let mut sock = Stream::new(&mut conn, &mut stream_owner);
-
     let req = format!(
-        "POST {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: 3105SecCore/3.0\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "POST {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: 3105SecCore/3.0\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{}",
         path,
         domain,
         json_body.len(),
         json_body
     );
 
-    sock.write_all(req.as_bytes())
-        .map_err(|e| format!("TLS write failed: {e}"))?;
-    sock.flush()
-        .map_err(|e| format!("TLS flush failed: {e}"))?;
-
-    let response_bytes = read_http_response(&mut sock, overall_deadline)?;
-    if response_bytes.is_empty() {
-        return Err(obfstr!("Empty TLS response").to_string());
-    }
+    let response_bytes = send_http_over_pinned_tls(
+        domain,
+        primary_pin,
+        backup_pin,
+        req.as_bytes(),
+        overall_deadline,
+        read_secs,
+        5,
+    )?;
 
     let Some(hdr_end) = response_bytes.windows(4).position(|w| w == b"\r\n\r\n") else {
         return Err(obfstr!("Malformed HTTP response").to_string());
@@ -537,50 +728,21 @@ pub fn get_pinned_bytes(
     }
 
     let overall_deadline = Instant::now() + Duration::from_secs(120);
-    let tcp_stream = connect_tcp_any(domain, 443, overall_deadline)?;
-    tcp_stream
-        .set_read_timeout(Some(Duration::from_secs(20)))
-        .map_err(|e| e.to_string())?;
-    tcp_stream
-        .set_write_timeout(Some(Duration::from_secs(10)))
-        .map_err(|e| e.to_string())?;
-
-    let webpki_verifier = build_webpki_verifier()?;
-    let verifier = Arc::new(SpkiPinningVerifier {
-        primary_spki_pin: primary_pin,
-        backup_spki_pin: backup_pin,
-        expected_domain: domain.to_string(),
-        webpki_verifier,
-    });
-
-    let client_config = ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|e| e.to_string())?
-    .dangerous()
-    .with_custom_certificate_verifier(verifier)
-    .with_no_client_auth();
-
-    let server_name = ServerName::try_from(domain.to_string())
-        .map_err(|_| obfstr!("Invalid TLS server name").to_string())?;
-    let mut conn = ClientConnection::new(Arc::new(client_config), server_name)
-        .map_err(|_| obfstr!("TLS handshake setup error").to_string())?;
-
-    let mut stream_owner = tcp_stream;
-    let mut sock = Stream::new(&mut conn, &mut stream_owner);
-
     let req = format!(
-        "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: 3105SecCore/3.0\r\nAccept: application/octet-stream\r\nConnection: close\r\n\r\n",
+        "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: 3105SecCore/3.0\r\nAccept: application/octet-stream\r\nConnection: keep-alive\r\n\r\n",
         clean_path,
         domain
     );
-    sock.write_all(req.as_bytes())
-        .map_err(|e| format!("TLS write failed: {e}"))?;
-    sock.flush()
-        .map_err(|e| format!("TLS flush failed: {e}"))?;
+    let response_bytes = send_http_over_pinned_tls(
+        domain,
+        primary_pin,
+        backup_pin,
+        req.as_bytes(),
+        overall_deadline,
+        20,
+        10,
+    )?;
 
-    let response_bytes = read_http_response(&mut sock, overall_deadline)?;
     let Some(hdr_end) = response_bytes.windows(4).position(|w| w == b"\r\n\r\n") else {
         return Err(obfstr!("Malformed HTTP response").to_string());
     };
@@ -594,19 +756,21 @@ pub fn get_pinned_bytes(
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|s| s.parse::<u16>().ok())
         .unwrap_or(0);
-    if status_code >= 400 || status_code == 0 {
-        return Err(format!("HTTP {status_code}"));
-    }
 
     let decoded_body = if lower_hdr.contains(obfstr!("transfer-encoding: chunked")) {
         decode_chunked_parts(body_slice)?.0
     } else if let Some(clen) = parse_content_length(&lower_hdr) {
-        if body_slice.len() < clen {
+        if status_code < 400 && status_code != 0 && body_slice.len() < clen {
             return Err(obfstr!("Truncated preset download").to_string());
         }
-        body_slice[..clen].to_vec()
+        body_slice[..clen.min(body_slice.len())].to_vec()
     } else {
         body_slice.to_vec()
     };
+
+    if status_code >= 400 || status_code == 0 {
+        let err_text = String::from_utf8_lossy(&decoded_body).trim().to_string();
+        return Err(format!("HTTP_ERR|{status_code}|{err_text}"));
+    }
     Ok(decoded_body)
 }

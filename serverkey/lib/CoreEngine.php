@@ -926,7 +926,7 @@ final class CoreEngine {
         $globalDownloadBlocked = isFileDownloadGloballyBlocked($settings);
 
         if ($op === 'authorize_action') {
-            if ($globalDownloadBlocked && $actionScope === 'create_modskin') {
+            if ($globalDownloadBlocked) {
                 $blkMsg = getBlockDownloadMessage($settings);
                 addLog('FILE_DOWNLOAD_BLOCKED', $outcome['summary']['key_masked'], "Blocked authorize_action scope={$actionScope}", $clientIp, $fpHex);
                 return $sendV3(
