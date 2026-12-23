@@ -1588,6 +1588,46 @@ function banDeviceHwid(string $hwid, string $reason = '', string $bannedBy = 'ad
     });
 }
 
+function banKeysLinkedToCrack(string $rawKey, string $hwid, string $reason): array {
+    $cleanKey = trim($rawKey);
+    $cleanHwid = trim($hwid);
+    if ($cleanKey === '' && $cleanHwid === '') {
+        return [];
+    }
+    $revokedMasked = [];
+    withLockedJson(KEYS_FILE, [], function (&$keys, &$dirty) use ($cleanKey, $cleanHwid, $reason, &$revokedMasked) {
+        $nowStr = date('Y-m-d H:i:s');
+        foreach ($keys as &$k) {
+            normalizeKey($k);
+            $matched = ($cleanKey !== '' && strcasecmp(trim((string)($k['key'] ?? '')), $cleanKey) === 0);
+            if (!$matched && $cleanHwid !== '' && !empty($k['devices']) && is_array($k['devices'])) {
+                foreach ($k['devices'] as $dev) {
+                    if (strcasecmp(trim((string)($dev['hwid'] ?? '')), $cleanHwid) === 0) {
+                        $matched = true;
+                        break;
+                    }
+                }
+            }
+            if (!$matched) {
+                continue;
+            }
+            if (strtolower((string)($k['status'] ?? 'active')) !== 'banned') {
+                $k['status'] = 'banned';
+                $k['ban_reason'] = trim($reason);
+                $k['banned_at'] = $nowStr;
+                $k['banned_by'] = 'auto-security';
+                $dirty = true;
+                $rawK = (string)($k['key'] ?? '');
+                $len = strlen($rawK);
+                $revokedMasked[] = $len > 8 ? (substr($rawK, 0, 4) . '****' . substr($rawK, -4)) : '****';
+            }
+        }
+        unset($k);
+        return true;
+    });
+    return $revokedMasked;
+}
+
 function unbanDeviceHwid(string $hwid): bool {
     $clean = trim($hwid);
     if ($clean === '') {

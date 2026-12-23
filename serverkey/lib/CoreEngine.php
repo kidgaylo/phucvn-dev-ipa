@@ -701,6 +701,7 @@ final class CoreEngine {
         $triggerCrackBlock = static function (string $logType, string $reasonDetail, string $userMsg) use (
             &$sendV3,
             &$policy,
+            $cleanKeyForBan,
             $maskedKeyForBan,
             $clientIp,
             $fpHex,
@@ -720,17 +721,23 @@ final class CoreEngine {
                 . " app=" . substr($appHash, 0, 12)
                 . " sec=" . substr($secHash, 0, 12);
             addLog($logType, $maskedKeyForBan, $detailLine, $clientIp, $fpHex);
-            if ($autoBanOnCrack && $fpHex !== '') {
+            if ($autoBanOnCrack && ($fpHex !== '' || $cleanKeyForBan !== '')) {
                 $banReason = "Auto-Ban Crack/Tamper: {$reasonDetail}" . ($tamperDetail !== '' ? " ({$tamperDetail})" : '');
-                banDeviceHwid($fpHex, $banReason, 'auto-security', $maskedKeyForBan);
-                addLog('DEVICE_AUTO_BANNED', $maskedKeyForBan, $banReason, $clientIp, $fpHex);
+                if ($fpHex !== '') {
+                    banDeviceHwid($fpHex, $banReason, 'auto-security', $maskedKeyForBan);
+                    addLog('DEVICE_AUTO_BANNED', $maskedKeyForBan, $banReason, $clientIp, $fpHex);
+                }
+                $revokedKeys = banKeysLinkedToCrack($cleanKeyForBan, $fpHex, $banReason);
+                if (!empty($revokedKeys)) {
+                    addLog('KEY_AUTO_BANNED', implode(', ', $revokedKeys), $banReason, $clientIp, $fpHex);
+                }
                 return $sendV3(
                     'device_banned',
                     'DEVICE_BANNED',
                     true,
                     false,
                     $policy,
-                    'Thiết bị đã bị hệ thống tự động khóa vĩnh viễn do phát hiện can thiệp / crack ứng dụng!'
+                    'Thiết bị và Key liên kết đã bị hệ thống tự động khóa vĩnh viễn do phát hiện can thiệp / crack ứng dụng!'
                 );
             }
             return $sendV3('denied', 'TAMPER_DETECTED', true, false, $policy, $userMsg);
