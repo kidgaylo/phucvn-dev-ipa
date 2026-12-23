@@ -1049,6 +1049,15 @@ final class PatchProjectStore: ObservableObject {
     nonisolated static func verifyAuthorizationForApply(
         scope: String
     ) throws -> (ok: Bool, needsBackgroundRefresh: Bool, presetStatuses: [String: SecPresetStatus]) {
+        guard SecCoreBridge.shared.verifyRuntimeGuardCheckpoint(contextCode: 2) else {
+            invalidateVerifiedAuthorization()
+            NotificationCenter.default.post(name: .p3105SecurityBlockDetected, object: nil)
+            let blk = SecCoreBridge.shared.checkBackgroundServerBlock()
+            let msg = blk.message.isEmpty
+                ? "Phiên bảo mật chưa hợp lệ hoặc phát hiện can thiệp ứng dụng."
+                : blk.message
+            throw PatchPackageError.serverAuthorizationDenied(msg)
+        }
         let now = Date()
         authLeaseLock.lock()
         let currentLease = authLease

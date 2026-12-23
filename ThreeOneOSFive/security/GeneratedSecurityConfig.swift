@@ -34,6 +34,9 @@ enum GeneratedSecurityConfig {
     static let symDownloadPreset: String = "sec_core_download_preset"
     static let symAuthorizeAction: String = "sec_core_authorize_action"
     static let symModSkinApi: String = "sec_core_modskin_api"
+    static let symGuardCheckpoint: String = "sec_core_guard_checkpoint"
+    static let symReportClientTamper: String = "sec_core_report_client_tamper"
+    static let symLastBlockReason: String = "sec_core_last_block_reason"
 
     @inline(never)
     static func _d(_ encoded: [UInt8], mask: UInt8) -> String {

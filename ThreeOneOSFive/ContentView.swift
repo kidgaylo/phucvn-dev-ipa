@@ -52,6 +52,11 @@ struct ContentView: View {
             var updatedNavigation = tabNavigation
             updatedNavigation.reconcileSelection(with: featureVisibility)
             tabNavigation = updatedNavigation
+            Task.detached(priority: .utility) {
+                if !SecCoreBridge.shared.verifyRuntimeGuardCheckpoint(contextCode: 1) {
+                    NotificationCenter.default.post(name: .p3105SecurityBlockDetected, object: nil)
+                }
+            }
         }
         .sheet(item: $activeUtilitySheet) { sheet in
             switch sheet {

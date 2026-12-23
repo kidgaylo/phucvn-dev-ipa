@@ -640,7 +640,19 @@ enum PatchProjectLibrary {
               values.isRegularFile == true else {
             throw PatchPackageError.invalidProject
         }
-        return try Data(contentsOf: url, options: .mappedIfSafe)
+        let raw = try Data(contentsOf: url, options: .mappedIfSafe)
+        let v4Tag = SecCoreBridge.shared.v4FormatTagBytes()
+        if v4Tag.count == 4, raw.count >= 48, Array(raw.prefix(4)) == v4Tag {
+            let ticket = SecCoreBridge.shared.activeTicketSnapshot()
+            guard !ticket.isEmpty,
+                  let decrypted = SecCoreBridge.shared.decryptV4InRAM(assetData: raw, ticket: ticket) else {
+                throw PatchPackageError.serverAuthorizationDenied(
+                    "Không thể giải mã gói bảo mật V4. Phiên ServerKey chưa hợp lệ hoặc thiết bị bị phát hiện can thiệp."
+                )
+            }
+            return decrypted.toDataCopy()
+        }
+        return raw
     }
 
     static func save(
@@ -952,7 +964,9 @@ enum PatchProjectLibrary {
                         baseName: rawBaseName.isEmpty ? "Patch" : rawBaseName,
                         fileManager: fileManager
                     )
-                    try entry.data.write(to: destination, options: [.atomic, .completeFileProtection])
+                    // Preserve V4 sealing on disk when present so unauthenticated copies remain encrypted.
+                    let rawDiskBytes = (try? Data(contentsOf: entry.url, options: .mappedIfSafe)) ?? entry.data
+                    try rawDiskBytes.write(to: destination, options: [.atomic, .completeFileProtection])
                     invalidateCache(forPath: destination.path)
                     existingIDs.insert(entry.summary.packageID)
                 }

@@ -1441,6 +1441,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $settings['download_url'] = trim($_POST['download_url'] ?? '');
         $settings['update_message'] = trim($_POST['update_message'] ?? '');
         $settings['enforce_binary_hash'] = !empty($_POST['enforce_binary_hash']);
+        $settings['auto_ban_on_crack'] = !empty($_POST['auto_ban_on_crack']);
         saveSettings($settings);
         addLog('SECURITY_POLICY', $actor, 'Cập nhật Kill-Switch (' . ($isOpen ? 'OPEN' : 'CLOSED') . '), min_ver=' . $settings['min_required_version']);
         $msg = $isOpen ? 'Đã MỞ Server & lưu chính sách cập nhật thành công!' : 'CẢNH BÁO: Đã ĐÓNG Server toàn hệ thống! App sẽ khóa mọi truy cập ngay lập tức.';
@@ -3453,6 +3454,13 @@ if ($isLoggedIn) {
                             <label style="display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--bg-input);border-radius:var(--radius-md);border:1px solid rgba(255,255,255,0.1);cursor:pointer;">
                                 <input type="checkbox" name="enforce_binary_hash" value="1" <?= !empty($settings['enforce_binary_hash']) ? 'checked' : '' ?>>
                                 <strong>Từ chối App nếu sai SHA-256 __TEXT (Anti-Patch)</strong>
+                            </label>
+                        </div>
+                        <div>
+                            <label class="form-label">Tự Động Ban Crack</label>
+                            <label style="display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--bg-input);border-radius:var(--radius-md);border:1px solid rgba(255,255,255,0.1);cursor:pointer;">
+                                <input type="checkbox" name="auto_ban_on_crack" value="1" <?= (!array_key_exists('auto_ban_on_crack', $settings) || !empty($settings['auto_ban_on_crack'])) ? 'checked' : '' ?>>
+                                <strong>Tự động Ban HWID ngay khi phát hiện Crack / Hook / Patch</strong>
                             </label>
                         </div>
                     </div>

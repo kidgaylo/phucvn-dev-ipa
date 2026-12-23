@@ -4,8 +4,8 @@ use obfstr::obfstr;
 #[cfg(target_vendor = "apple")]
 use std::ffi::{CStr, CString};
 
-/// Detects Substrate, Substitute, ElleKit, Frida, SSLKillSwitch, Cycript and similar tweak images.
-pub fn scan_injected_dylibs() -> bool {
+/// Detects Substrate, Substitute, ElleKit, Frida, SSLKillSwitch, Cycript and similar tweak/crack images.
+pub fn find_suspicious_dylib_name() -> Option<String> {
     #[cfg(target_vendor = "apple")]
     unsafe {
         let count = _dyld_image_count();
@@ -17,7 +17,10 @@ pub fn scan_injected_dylibs() -> bool {
             if let Ok(raw) = CStr::from_ptr(ptr).to_str() {
                 let lower = raw.to_ascii_lowercase();
                 // Skip Apple system frameworks/libraries inside the dyld shared cache
-                if lower.starts_with(obfstr!("/system/")) || lower.starts_with(obfstr!("/usr/lib/")) {
+                if lower.contains(obfstr!("/system/"))
+                    || lower.contains(obfstr!("/usr/lib/"))
+                    || lower.contains(obfstr!("/developer/"))
+                {
                     continue;
                 }
                 let filename = lower.rsplit('/').next().unwrap_or(lower.as_str());
@@ -31,20 +34,43 @@ pub fn scan_injected_dylibs() -> bool {
                     || lower.contains(obfstr!("cycript"))
                     || lower.contains(obfstr!("objection"))
                     || lower.contains(obfstr!("mobileloader"))
+                    || lower.contains(obfstr!("satella"))
+                    || lower.contains(obfstr!("localiap"))
+                    || lower.contains(obfstr!("h5gg"))
+                    || lower.contains(obfstr!("igamegod"))
+                    || lower.contains(obfstr!("dobby"))
+                    || lower.contains(obfstr!("fishhook"))
+                    || lower.contains(obfstr!("modmenu"))
                     || filename.contains(obfstr!("reveal"))
                     || filename.contains(obfstr!("shadow"))
                     || filename.contains(obfstr!("choicy"))
                     || filename.contains(obfstr!("liberty"))
                     || filename.contains(obfstr!("flyjb"))
+                    || filename.contains(obfstr!("abypass"))
+                    || filename.contains(obfstr!("vnodebypass"))
+                    || filename.contains(obfstr!("crack"))
+                    || filename.contains(obfstr!("bypass"))
                     || filename.starts_with(obfstr!("flex"))
                     || filename.contains(obfstr!("libflex"))
                 {
-                    return true;
+                    return Some(filename.to_string());
+                }
+                if lower.contains(obfstr!("/frameworks/"))
+                    && filename.ends_with(obfstr!(".dylib"))
+                    && filename != obfstr!("libsec_core.dylib")
+                    && !filename.starts_with(obfstr!("libswift"))
+                    && !filename.contains(obfstr!("livecontainer"))
+                {
+                    return Some(format!("unexpected:{filename}"));
                 }
             }
         }
     }
-    false
+    None
+}
+
+pub fn scan_injected_dylibs() -> bool {
+    find_suspicious_dylib_name().is_some()
 }
 
 /// Rejects any DYLD_INSERT_LIBRARIES environment injection (normal app uses LC_LOAD_DYLIB).
@@ -162,6 +188,24 @@ pub fn scan_frida_ports() -> bool {
     false
 }
 
+/// Collects human-readable diagnostic reasons when anti-hook checks fire.
+pub fn collect_hook_evidence(include_port_scan: bool) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(name) = find_suspicious_dylib_name() {
+        parts.push(format!("dylib:{name}"));
+    }
+    if check_dyld_insert_env() {
+        parts.push("dyld_insert".to_string());
+    }
+    if scan_critical_trampolines() {
+        parts.push("trampoline_hook".to_string());
+    }
+    if include_port_scan && scan_frida_ports() {
+        parts.push("frida_port".to_string());
+    }
+    parts.join(",")
+}
+
 /// Aggregate anti-hook bitmask (0 = clean).
 pub fn anti_hook_bitmask(include_port_scan: bool) -> u32 {
     let mut mask = 0u32;
@@ -170,6 +214,9 @@ pub fn anti_hook_bitmask(include_port_scan: bool) -> u32 {
     }
     if check_dyld_insert_env() {
         mask |= 0x20;
+    }
+    if scan_critical_trampolines() {
+        mask |= 0x40;
     }
     if include_port_scan && scan_frida_ports() {
         mask |= 0x80;

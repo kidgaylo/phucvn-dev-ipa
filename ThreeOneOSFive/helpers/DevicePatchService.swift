@@ -81,6 +81,13 @@ enum DevicePatchService {
         project: PatchProject,
         skipAppliedCopy: Bool = false
     ) throws -> PatchTransactionReceipt {
+        guard SecCoreBridge.shared.verifyRuntimeGuardCheckpoint(contextCode: 2) else {
+            let blk = SecCoreBridge.shared.checkBackgroundServerBlock()
+            let msg = blk.message.isEmpty
+                ? "Phiên bảo mật chưa hợp lệ hoặc phát hiện can thiệp ứng dụng."
+                : blk.message
+            throw PatchPackageError.serverAuthorizationDenied(msg)
+        }
         let bundleIDs = orderedBundleIdentifiers(in: project)
         return try withResolvedContainers(bundleIDs: bundleIDs) { roots in
             try PatchTransaction.apply(

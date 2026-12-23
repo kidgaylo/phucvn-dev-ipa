@@ -5,9 +5,11 @@ Run ONLY against an isolated staging copy of the repository.
 """
 
 import argparse
+import hashlib
 import os
 import re
 import secrets
+import struct
 import sys
 from pathlib import Path
 
@@ -200,6 +202,9 @@ enum GeneratedSecurityConfig {{
     static let symDownloadPreset: String = {swift_defs["sec_core_download_preset"]}
     static let symAuthorizeAction: String = {swift_defs["sec_core_authorize_action"]}
     static let symModSkinApi: String = {swift_defs["sec_core_modskin_api"]}
+    static let symGuardCheckpoint: String = {swift_defs["sec_core_guard_checkpoint"]}
+    static let symReportClientTamper: String = {swift_defs["sec_core_report_client_tamper"]}
+    static let symLastBlockReason: String = {swift_defs["sec_core_last_block_reason"]}
 
     @inline(never)
     static func _d(_ encoded: [UInt8], mask: UInt8) -> String {{
@@ -267,6 +272,8 @@ def obfuscate_swift_security_files(root: Path) -> None:
         root / "ThreeOneOSFive/views/ModSkinStudioView.swift",
         root / "ThreeOneOSFive/helpers/ModSkinStudioService.swift",
         root / "ThreeOneOSFive/helpers/PatchProjectStore.swift",
+        root / "ThreeOneOSFive/helpers/PatchProjectLibrary.swift",
+        root / "ThreeOneOSFive/helpers/DevicePatchService.swift",
         root / "ThreeOneOSFive/App.swift",
         root / "ThreeOneOSFive/ContentView.swift",
     ]
@@ -290,6 +297,51 @@ def obfuscate_swift_security_files(root: Path) -> None:
             text = re.sub(rf"\b{re.escape(old_id)}\b", new_id, text)
 
         fpath.write_text(text, encoding="utf-8")
+
+
+def encrypt_bundled_patches_v4(root: Path, master_key_hex: str, v4_tag: bytes) -> None:
+    clean_hex = (master_key_hex or "").strip()
+    if len(clean_hex) != 64:
+        return
+    try:
+        master_key = bytes.fromhex(clean_hex)
+    except ValueError:
+        return
+
+    bundled_dir = root / "ThreeOneOSFive" / "BundledPatches"
+    if not bundled_dir.is_dir():
+        return
+
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from gen_v4_menu import hkdf_sha256_32, xchacha20_poly1305_encrypt
+
+    chunk_size = 262144
+    sealed_count = 0
+    for fpath in sorted(bundled_dir.rglob("*.3105")):
+        raw = fpath.read_bytes()
+        if not raw or raw[:4] == v4_tag:
+            continue
+        bundle_id = hashlib.sha256(b"BUNDLE|" + fpath.name.encode("utf-8")).digest()[:16]
+        bundle_key = hkdf_sha256_32(b"3105-V4-BUNDLE", master_key, bundle_id)
+        base_nonce = os.urandom(24)
+        chunks = [raw[i : i + chunk_size] for i in range(0, len(raw), chunk_size)] or [b""]
+        out = bytearray(v4_tag + bundle_id + struct.pack("<I", len(chunks)) + base_nonce)
+        for idx, pt_chunk in enumerate(chunks):
+            c_nonce = bytearray(base_nonce)
+            c_nonce[20] ^= idx & 0xFF
+            c_nonce[21] ^= (idx >> 8) & 0xFF
+            c_nonce[22] ^= (idx >> 16) & 0xFF
+            c_nonce[23] ^= (idx >> 24) & 0xFF
+            aad = f"V4C|{bundle_id.hex()}|{idx}|{v4_tag.hex()}".encode("utf-8")
+            ct = xchacha20_poly1305_encrypt(bundle_key, bytes(c_nonce), pt_chunk, aad)
+            out.extend(struct.pack("<I", len(ct)))
+            out.extend(ct)
+        fpath.write_bytes(bytes(out))
+        sealed_count += 1
+    if sealed_count > 0:
+        print(f"V4-sealed {sealed_count} bundled .3105 asset(s) under {bundled_dir}")
 
 
 def main() -> int:
@@ -350,6 +402,9 @@ def main() -> int:
         "sec_core_download_preset",
         "sec_core_authorize_action",
         "sec_core_modskin_api",
+        "sec_core_guard_checkpoint",
+        "sec_core_report_client_tamper",
+        "sec_core_last_block_reason",
     ]
     sym_map = {name: rand_sym("_x") for name in sym_names}
 
@@ -376,6 +431,11 @@ def main() -> int:
         sym_map=sym_map,
     )
     obfuscate_swift_security_files(root)
+    encrypt_bundled_patches_v4(
+        root=root,
+        master_key_hex=os.environ.get("SEC_BUNDLE_MASTER_KEY", ""),
+        v4_tag=v4_tag,
+    )
     print(
         f"Obfuscated staging build in {root} "
         f"(strict_ed25519={has_ed and not args.non_strict}, spki_pin={has_spki and not args.non_strict}, host={api_host})"

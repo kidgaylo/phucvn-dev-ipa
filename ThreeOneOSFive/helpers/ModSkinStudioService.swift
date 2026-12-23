@@ -319,6 +319,16 @@ enum ModSkinStudioService {
         action: String,
         payload: [String: Any]
     ) async throws -> [String: Any] {
+        let guardOk = await Task.detached(priority: .userInitiated) {
+            SecCoreBridge.shared.verifyRuntimeGuardCheckpoint(contextCode: 2)
+        }.value
+        guard guardOk else {
+            NotificationCenter.default.post(name: .p3105SecurityBlockDetected, object: nil)
+            let blk = SecCoreBridge.shared.checkBackgroundServerBlock()
+            throw ModSkinStudioError.exportFailed(
+                blk.message.isEmpty ? "Phát hiện can thiệp môi trường hoặc phiên ServerKey chưa hợp lệ." : blk.message
+            )
+        }
         let resp = await Task.detached(priority: .userInitiated) {
             SecCoreBridge.shared.modSkinEncryptedAPI(action: action, payload: payload)
         }.value

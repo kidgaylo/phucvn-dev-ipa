@@ -17,14 +17,157 @@ use obfstr::obfstr;
 use serde_json::json;
 use std::ffi::{c_char, CStr, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use zeroize::{Zeroize, Zeroizing};
 
 pub use localdev::ffi::*;
 
 static WATCHDOG_STARTED: AtomicBool = AtomicBool::new(false);
+static GATE_BYPASS_LATCHED: AtomicBool = AtomicBool::new(false);
+static BRAND_TAMPER_LATCHED: AtomicBool = AtomicBool::new(false);
+static SERVER_HARD_BLOCKED: AtomicBool = AtomicBool::new(false);
+static DENY_ATTACH_APPLIED: AtomicBool = AtomicBool::new(false);
+static LAST_SERVER_BLOCK_INFO: OnceLock<Mutex<Option<(String, String)>>> = OnceLock::new();
+static LAST_CLIENT_TAMPER_DETAIL: OnceLock<Mutex<String>> = OnceLock::new();
 
 const TICKET_VALID_MAGIC: i32 = 0x3105_5A17;
+
+fn record_server_block(code: &str, message: &str) {
+    SERVER_HARD_BLOCKED.store(true, Ordering::SeqCst);
+    let slot = LAST_SERVER_BLOCK_INFO.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some((code.to_string(), message.to_string()));
+    }
+}
+
+fn clear_server_block() {
+    SERVER_HARD_BLOCKED.store(false, Ordering::SeqCst);
+    let slot = LAST_SERVER_BLOCK_INFO.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = slot.lock() {
+        *guard = None;
+    }
+}
+
+fn record_client_tamper_detail(detail: &str) {
+    let trimmed = detail.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let slot = LAST_CLIENT_TAMPER_DETAIL.get_or_init(|| Mutex::new(String::new()));
+    if let Ok(mut guard) = slot.lock() {
+        if guard.is_empty() {
+            *guard = trimmed.chars().take(200).collect();
+        } else if !guard.contains(trimmed) && guard.len() < 180 {
+            guard.push(';');
+            guard.push_str(trimmed);
+        }
+    }
+}
+
+fn gather_tamper_detail(include_network_ports: bool) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let hook_ev = anti_hook::collect_hook_evidence(include_port_scan_val(include_network_ports));
+    if !hook_ev.is_empty() {
+        parts.push(hook_ev);
+    }
+    if anti_debug::anti_debug_bitmask() != 0 {
+        parts.push("debugger".to_string());
+    }
+    if !integrity::verify_self_text_hash() {
+        parts.push("sec_core_seal_mismatch".to_string());
+    }
+    if GATE_BYPASS_LATCHED.load(Ordering::SeqCst) {
+        parts.push("gate_bypass".to_string());
+    }
+    if BRAND_TAMPER_LATCHED.load(Ordering::SeqCst) {
+        parts.push("brand_tampered".to_string());
+    }
+    let slot = LAST_CLIENT_TAMPER_DETAIL.get_or_init(|| Mutex::new(String::new()));
+    if let Ok(guard) = slot.lock() {
+        if !guard.is_empty() {
+            parts.push(guard.clone());
+        }
+    }
+    parts.join(",")
+}
+
+#[inline(always)]
+fn include_port_scan_val(v: bool) -> bool {
+    v
+}
+
+/// Sends an encrypted V3 `tamper_report` telemetry/check-in packet directly to ServerKey.
+fn send_tamper_report_beacon(tamper_flags: u32, detail: &str, gate_bypass: bool) {
+    let saved_key = sabotage::get_cached_license_key_in(sabotage::VaultSlot::App)
+        .map(|z| z.to_string())
+        .unwrap_or_default();
+    let (pkg, ver, bld) = integrity::read_bundle_identity();
+    let fp = device::get_device_fingerprint();
+    let app_h = integrity::compute_app_binary_hash();
+    let sec_h = integrity::compute_sec_core_hash();
+    let device_model = device::get_hardware_machine();
+    let ios_version = device::get_os_version();
+
+    let Ok(pkt) = crypto::build_v3_request_full(
+        obfstr!("tamper_report"),
+        obfstr!("security_monitor"),
+        &pkg,
+        &ver,
+        &bld,
+        &fp,
+        &app_h,
+        &sec_h,
+        tamper_flags,
+        if detail.is_empty() { None } else { Some(detail) },
+        gate_bypass,
+        &device_model,
+        &ios_version,
+        &saved_key,
+        None,
+        None,
+    ) else {
+        return;
+    };
+
+    let host = secrets::api_host();
+    let path = secrets::api_path();
+    let Ok(resp_raw) = network::post_encrypted_json_with_timeout(
+        &host,
+        &path,
+        &pkt.outer_json,
+        secrets::primary_spki_pin(),
+        secrets::backup_spki_pin(),
+        secrets::gen::REQUIRE_SPKI_PIN,
+        8,
+        6,
+    ) else {
+        return;
+    };
+
+    let Ok((decoded, _)) = crypto::verify_and_decrypt_v3_response(&pkt, &resp_raw) else {
+        return;
+    };
+
+    sabotage::set_security_bypass(decoded.security_bypass);
+    if decoded.security_bypass {
+        GATE_BYPASS_LATCHED.store(false, Ordering::SeqCst);
+        BRAND_TAMPER_LATCHED.store(false, Ordering::SeqCst);
+        clear_server_block();
+        return;
+    }
+
+    if !decoded.server_open
+        || decoded.force_update
+        || decoded.code == obfstr!("DEVICE_BANNED")
+        || decoded.code == obfstr!("TAMPER_DETECTED")
+        || decoded.code == obfstr!("KEY_REVOKED")
+    {
+        sabotage::wipe_vault(true);
+        sabotage::wipe_vault_slot(sabotage::VaultSlot::Menu, true);
+        record_server_block(&decoded.code, &decoded.message);
+    }
+}
 
 /// Keep dylib static initializer side-effect free so iOS 16 dyld4 never hits thread/ptrace crashes before main().
 #[no_mangle]
@@ -37,16 +180,40 @@ fn start_watchdog_if_needed() {
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_ok()
     {
-        std::thread::spawn(|| loop {
-            std::thread::sleep(Duration::from_secs(6));
-            if sabotage::is_security_bypass_approved() || sabotage::is_security_bypass_pending() {
-                continue;
-            }
-            if perform_flattened_tamper_scan(true) != 0 {
-                // Only wipe in-memory keys; never kill the process abruptly from background watchdog
-                // so sideloaded IPAs on iOS 16–27.3 remain stable and retain saved keys.
-                sabotage::wipe_vault(true);
-                sabotage::wipe_vault_slot(sabotage::VaultSlot::Menu, true);
+        std::thread::spawn(|| {
+            let mut last_beacon_sent = Instant::now() - Duration::from_secs(60);
+            let mut last_tamper_report = Instant::now() - Duration::from_secs(60);
+            loop {
+                std::thread::sleep(Duration::from_secs(5));
+                if sabotage::is_security_bypass_approved() {
+                    continue;
+                }
+                let gate_bypass = GATE_BYPASS_LATCHED.load(Ordering::SeqCst);
+                let brand_tamper = BRAND_TAMPER_LATCHED.load(Ordering::SeqCst);
+                let scan_flags = perform_flattened_tamper_scan(true);
+                let combined_flags = scan_flags
+                    | (if gate_bypass { 0x400 } else { 0 })
+                    | (if brand_tamper { 0x800 } else { 0 });
+
+                if combined_flags != 0 || sabotage::is_runtime_tamper_latched() {
+                    sabotage::wipe_vault(true);
+                    sabotage::wipe_vault_slot(sabotage::VaultSlot::Menu, true);
+                    let detail = gather_tamper_detail(true);
+                    if !detail.is_empty() {
+                        record_client_tamper_detail(&detail);
+                    }
+                    if last_tamper_report.elapsed() >= Duration::from_secs(8) {
+                        last_tamper_report = Instant::now();
+                        last_beacon_sent = Instant::now();
+                        send_tamper_report_beacon(combined_flags, &detail, gate_bypass);
+                    }
+                } else if !sabotage::is_security_bypass_pending()
+                    && !SERVER_HARD_BLOCKED.load(Ordering::SeqCst)
+                    && last_beacon_sent.elapsed() >= Duration::from_secs(25)
+                {
+                    last_beacon_sent = Instant::now();
+                    send_tamper_report_beacon(0, "", false);
+                }
             }
         });
     }
@@ -163,18 +330,28 @@ fn execute_v3_exchange_flattened_ex(
         match step {
             11 => {
                 let bypass_approved = sabotage::is_security_bypass_approved();
-                tamper = if bypass_approved {
+                let gate_bypass = GATE_BYPASS_LATCHED.load(Ordering::SeqCst);
+                let brand_tamper = BRAND_TAMPER_LATCHED.load(Ordering::SeqCst);
+                let scan_flags = if bypass_approved {
                     0
                 } else {
                     perform_flattened_tamper_scan(false)
                 };
-                // On preflight, always report tamper_flags to ServerKey so admin-approved HWIDs
-                // can receive a signed security_bypass=true verdict and blocked HWIDs are logged.
+                tamper = scan_flags
+                    | (if gate_bypass { 0x400 } else { 0 })
+                    | (if brand_tamper { 0x800 } else { 0 });
+                // On preflight/tamper_report, always report tamper_flags to ServerKey so admin-approved HWIDs
+                // can receive a signed security_bypass=true verdict and cracked/patched HWIDs are auto-blocked.
                 if op != obfstr!("preflight")
+                    && op != obfstr!("tamper_report")
                     && !bypass_approved
-                    && (tamper != 0 || sabotage::is_runtime_tamper_latched())
+                    && (tamper != 0 || sabotage::is_runtime_tamper_latched() || SERVER_HARD_BLOCKED.load(Ordering::SeqCst))
                 {
                     sabotage::wipe_vault(true);
+                    let detail = gather_tamper_detail(false);
+                    std::thread::spawn(move || {
+                        send_tamper_report_beacon(tamper, &detail, gate_bypass);
+                    });
                     return Err(ExchangeFailure::Tampered(format!(
                         "Phát hiện bất thường môi trường thực thi [mã 0x{tamper:x}]."
                     )));
@@ -188,8 +365,14 @@ fn execute_v3_exchange_flattened_ex(
                 let sec_h = integrity::compute_sec_core_hash();
                 let device_model = device::get_hardware_machine();
                 let ios_version = device::get_os_version();
+                let detail = if tamper != 0 {
+                    gather_tamper_detail(false)
+                } else {
+                    String::new()
+                };
+                let gate_bypass = GATE_BYPASS_LATCHED.load(Ordering::SeqCst);
                 pkt_opt = Some(
-                    crypto::build_v3_request_ex(
+                    crypto::build_v3_request_full(
                         op,
                         scope,
                         &pkg,
@@ -199,6 +382,8 @@ fn execute_v3_exchange_flattened_ex(
                         &app_h,
                         &sec_h,
                         tamper,
+                        if detail.is_empty() { None } else { Some(detail.as_str()) },
+                        gate_bypass,
                         &device_model,
                         &ios_version,
                         license_key,
@@ -243,12 +428,28 @@ fn execute_v3_exchange_flattened_ex(
 
                 // Apply server-signed HWID security bypass verdict immediately after Ed25519 + AEAD verification.
                 sabotage::set_security_bypass(decoded.security_bypass);
+                if decoded.security_bypass {
+                    GATE_BYPASS_LATCHED.store(false, Ordering::SeqCst);
+                    BRAND_TAMPER_LATCHED.store(false, Ordering::SeqCst);
+                    clear_server_block();
+                } else if !DENY_ATTACH_APPLIED.swap(true, Ordering::SeqCst) {
+                    anti_debug::enforce_deny_attach();
+                }
 
                 if !decoded.security_bypass {
+                    if !decoded.server_open
+                        || decoded.force_update
+                        || decoded.code == obfstr!("DEVICE_BANNED")
+                        || decoded.code == obfstr!("TAMPER_DETECTED")
+                    {
+                        record_server_block(&decoded.code, &decoded.message);
+                    } else if decoded.status == obfstr!("ok") {
+                        clear_server_block();
+                    }
                     let post_tamper = perform_flattened_tamper_scan(false);
                     if post_tamper != 0 || sabotage::is_runtime_tamper_latched() {
                         sabotage::wipe_vault(true);
-                        if decoded.code != "TAMPER_DETECTED" {
+                        if decoded.code != "TAMPER_DETECTED" && decoded.code != "DEVICE_BANNED" {
                             return Err(ExchangeFailure::Tampered(format!(
                                 "Phát hiện bất thường môi trường thực thi [mã 0x{post_tamper:x}]."
                             )));
@@ -744,4 +945,91 @@ pub unsafe extern "C" fn sec_core_free_bytes(ptr: *mut u8, len: usize) {
         let mut slice = Box::from_raw(core::ptr::slice_from_raw_parts_mut(ptr, len));
         (*slice).zeroize();
     }
+}
+
+/// Verifies at critical UI / Apply / ModSkin checkpoints that the session was legitimately
+/// unlocked via ServerKey (`VAULT.active`) and runtime environment is untampered.
+/// If UI/Apply is entered while vault is inactive, flags `gate_bypass` and immediately reports to ServerKey.
+#[no_mangle]
+pub extern "C" fn sec_core_guard_checkpoint(ctx_code: u32) -> i32 {
+    start_watchdog_if_needed();
+    if sabotage::is_security_bypass_approved() {
+        return TICKET_VALID_MAGIC;
+    }
+    if SERVER_HARD_BLOCKED.load(Ordering::SeqCst) {
+        sabotage::wipe_vault(true);
+        sabotage::wipe_vault_slot(sabotage::VaultSlot::Menu, true);
+        return 0;
+    }
+    let scan = perform_flattened_tamper_scan(false);
+    let gate_bypass = ctx_code >= 1 && !sabotage::is_any_vault_active();
+    if gate_bypass {
+        GATE_BYPASS_LATCHED.store(true, Ordering::SeqCst);
+        record_client_tamper_detail(&format!("gate_bypass_ctx_{ctx_code}"));
+    }
+    if scan != 0 || gate_bypass || BRAND_TAMPER_LATCHED.load(Ordering::SeqCst) || sabotage::is_runtime_tamper_latched() {
+        sabotage::wipe_vault(true);
+        sabotage::wipe_vault_slot(sabotage::VaultSlot::Menu, true);
+        let flags = scan
+            | (if gate_bypass { 0x400 } else { 0 })
+            | (if BRAND_TAMPER_LATCHED.load(Ordering::SeqCst) { 0x800 } else { 0 });
+        let detail = gather_tamper_detail(false);
+        std::thread::spawn(move || {
+            send_tamper_report_beacon(flags, &detail, gate_bypass);
+        });
+        return 0;
+    }
+    TICKET_VALID_MAGIC
+}
+
+/// Immediately latches and reports client-side crack/rebrand/hook evidence to ServerKey.
+#[no_mangle]
+pub unsafe extern "C" fn sec_core_report_client_tamper(
+    reason_cstr: *const c_char,
+    tamper_code: u32,
+) -> *mut c_char {
+    let reason = if reason_cstr.is_null() {
+        "client_tamper".to_string()
+    } else {
+        CStr::from_ptr(reason_cstr).to_string_lossy().trim().to_string()
+    };
+    if reason.contains("brand") {
+        BRAND_TAMPER_LATCHED.store(true, Ordering::SeqCst);
+    }
+    if reason.contains("gate") {
+        GATE_BYPASS_LATCHED.store(true, Ordering::SeqCst);
+    }
+    record_client_tamper_detail(&reason);
+    if !sabotage::is_security_bypass_approved() {
+        sabotage::wipe_vault(true);
+        sabotage::wipe_vault_slot(sabotage::VaultSlot::Menu, true);
+        send_tamper_report_beacon(tamper_code | 0x800, &reason, reason.contains("gate"));
+    }
+    sec_core_last_block_reason()
+}
+
+/// Returns JSON describing any active ServerKey crack/ban/lock verdict observed by the background beacon.
+#[no_mangle]
+pub extern "C" fn sec_core_last_block_reason() -> *mut c_char {
+    if sabotage::is_security_bypass_approved() {
+        return to_c_string(json!({ "blocked": false }).to_string());
+    }
+    let blocked_server = SERVER_HARD_BLOCKED.load(Ordering::SeqCst);
+    let slot = LAST_SERVER_BLOCK_INFO.get_or_init(|| Mutex::new(None));
+    let (code, message) = slot
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .unwrap_or_else(|| (String::new(), String::new()));
+    if blocked_server {
+        return to_c_string(
+            json!({
+                "blocked": true,
+                "code": if code.is_empty() { "TAMPER_DETECTED" } else { code.as_str() },
+                "message": message,
+            })
+            .to_string(),
+        );
+    }
+    to_c_string(json!({ "blocked": false }).to_string())
 }

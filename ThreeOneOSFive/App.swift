@@ -14,6 +14,7 @@ struct ThreeOneOSFiveApp: App {
 
     init() {
         p3105_rasp_bootstrap()
+        SecCoreBridge.shared.setRuntimeCrashEnforcementArmed(true)
         setupLogCapture()
         log("app: PHUCVN IPA DEV launching — iOS \(AppInfo.osVersion) (\(AppInfo.osBuild)) \(AppInfo.machineName)")
     }

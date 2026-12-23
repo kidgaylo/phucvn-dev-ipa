@@ -520,7 +520,7 @@ final class CoreEngine {
         $fpHex = strtolower(trim((string)($req['fp'] ?? '')));
         $ctB64 = (string)($req['ct'] ?? '');
 
-        if ($v !== 3 || !in_array($op, ['preflight', 'activate', 'heartbeat', 'authorize_action', 'modskin_api'], true)) {
+        if ($v !== 3 || !in_array($op, ['preflight', 'activate', 'heartbeat', 'authorize_action', 'modskin_api', 'tamper_report'], true)) {
             return [400, ['error' => 'Unsupported protocol or operation']];
         }
         if (abs($now - $ts) > self::MAX_CLOCK_SKEW) {
@@ -686,34 +686,86 @@ final class CoreEngine {
         $approvedRec = findActiveApprovedDevice($fpHex);
         $securityApproved = ($approvedRec !== null);
 
-        // 2. Client Anti-Tamper & Manifest Hash Check
+        // 2. Client Anti-Tamper, Gate Bypass & Manifest Hash Check
         $tamperFlags = intval($inner['tamper_flags'] ?? 0);
-        if ($tamperFlags !== 0) {
-            if ($securityApproved) {
-                addLog('SECURITY_BYPASS_APPROVED', self::maskKey($innerKey), "op={$op} flags={$tamperFlags}", $clientIp, $fpHex);
-            } else {
-                addLog('CLIENT_TAMPER_FLAGS', self::maskKey($innerKey), 'flags=' . $tamperFlags, $clientIp, $fpHex);
-                return $sendV3('denied', 'TAMPER_DETECTED', true, false, $policy, 'Phát hiện can thiệp môi trường thực thi. Gửi mã HWID cho Admin duyệt bảo mật trên ServerKey để bỏ qua quét bảo mật.');
-            }
-        }
-
+        $tamperDetail = preg_replace('/[^\x20-\x7E]/', '', substr(trim((string)($inner['tamper_detail'] ?? '')), 0, 220));
+        $gateBypassSeen = !empty($inner['gate_bypass']);
+        $cleanKeyForBan = trim($innerKey);
+        $maskedKeyForBan = $cleanKeyForBan !== '' ? self::maskKey($cleanKeyForBan) : '';
         $appHash = strtolower(trim((string)($inner['app_hash'] ?? '')));
         $secHash = strtolower(trim((string)($inner['sec_hash'] ?? '')));
         $deviceModel = preg_replace('/[^\x20-\x7E]/', '', substr(trim((string)($inner['device_model'] ?? '')), 0, 64));
         $iosVersion = preg_replace('/[^\x20-\x7E]/', '', substr(trim((string)($inner['ios_version'] ?? '')), 0, 32));
-        $manifests = array_values(array_filter(getBuildManifests(), static fn($m) => ($m['package_id'] ?? '') === $pkg));
+        $autoBanOnCrack = !array_key_exists('auto_ban_on_crack', $settings) || !empty($settings['auto_ban_on_crack']);
+
+        $triggerCrackBlock = static function (string $logType, string $reasonDetail, string $userMsg) use (
+            &$sendV3,
+            &$policy,
+            $maskedKeyForBan,
+            $clientIp,
+            $fpHex,
+            $autoBanOnCrack,
+            $op,
+            $tamperFlags,
+            $tamperDetail,
+            $appHash,
+            $secHash,
+            $deviceModel,
+            $iosVersion
+        ): array {
+            $detailLine = "{$reasonDetail} op={$op} flags=0x" . dechex($tamperFlags)
+                . ($tamperDetail !== '' ? " detail={$tamperDetail}" : '')
+                . ($deviceModel !== '' ? " model={$deviceModel}" : '')
+                . ($iosVersion !== '' ? " ios={$iosVersion}" : '')
+                . " app=" . substr($appHash, 0, 12)
+                . " sec=" . substr($secHash, 0, 12);
+            addLog($logType, $maskedKeyForBan, $detailLine, $clientIp, $fpHex);
+            if ($autoBanOnCrack && $fpHex !== '') {
+                $banReason = "Auto-Ban Crack/Tamper: {$reasonDetail}" . ($tamperDetail !== '' ? " ({$tamperDetail})" : '');
+                banDeviceHwid($fpHex, $banReason, 'auto-security', $maskedKeyForBan);
+                addLog('DEVICE_AUTO_BANNED', $maskedKeyForBan, $banReason, $clientIp, $fpHex);
+                return $sendV3(
+                    'device_banned',
+                    'DEVICE_BANNED',
+                    true,
+                    false,
+                    $policy,
+                    'Thiết bị đã bị hệ thống tự động khóa vĩnh viễn do phát hiện can thiệp / crack ứng dụng!'
+                );
+            }
+            return $sendV3('denied', 'TAMPER_DETECTED', true, false, $policy, $userMsg);
+        };
+
+        if ($tamperFlags !== 0 || $gateBypassSeen || ($op === 'tamper_report' && $tamperDetail !== '')) {
+            if ($securityApproved) {
+                addLog('SECURITY_BYPASS_APPROVED', self::maskKey($innerKey), "op={$op} flags={$tamperFlags} detail={$tamperDetail}", $clientIp, $fpHex);
+            } else {
+                $label = $gateBypassSeen ? 'Vượt màn hình khóa / Gate Bypass' : 'Can thiệp môi trường thực thi / Hook / Tweak';
+                return $triggerCrackBlock(
+                    'CRACK_DETECTED',
+                    $label,
+                    'Phát hiện can thiệp môi trường thực thi hoặc dấu hiệu crack ứng dụng. Thiết bị đã bị chặn!'
+                );
+            }
+        }
+
+        // Check __TEXT.__text SHA-256 across all registered CI builds regardless of re-signed Bundle ID.
+        $allManifests = getBuildManifests();
         $authVer = $ver;
 
-        if (!empty($manifests) || !empty($policy['enforce_binary_hash'])) {
+        if (!empty($allManifests) || !empty($policy['enforce_binary_hash'])) {
             if (!preg_match('/^[0-9a-f]{64}$/', $appHash) || !preg_match('/^[0-9a-f]{64}$/', $secHash)) {
                 if (!$securityApproved) {
-                    addLog('HASH_DENY', self::maskKey($innerKey), 'Invalid hash telemetry', $clientIp, $fpHex);
-                    return $sendV3('denied', 'TAMPER_DETECTED', true, false, $policy, 'Thiếu hoặc sai chữ ký toàn vẹn ứng dụng.');
+                    return $triggerCrackBlock(
+                        'HASH_DENY',
+                        'Thiếu hoặc sai chữ ký toàn vẹn ứng dụng',
+                        'Thiếu hoặc sai chữ ký toàn vẹn ứng dụng.'
+                    );
                 }
             } else {
                 $matched = null;
                 $appOnly = null;
-                foreach ($manifests as $m) {
+                foreach ($allManifests as $m) {
                     if (strtolower($m['app_hash'] ?? '') === $appHash && strtolower($m['sec_hash'] ?? '') === $secHash) {
                         $matched = $m;
                         break;
@@ -730,19 +782,30 @@ final class CoreEngine {
                         }
                     } elseif (self::compareSemver($ver, (string)$matched['version']) !== 0) {
                         if (!$securityApproved) {
-                            addLog('HASH_DENY', self::maskKey($innerKey), 'Version spoof mismatch', $clientIp, $fpHex);
-                            return $sendV3('denied', 'TAMPER_DETECTED', true, false, $policy, 'Phát hiện sửa đổi thông tin phiên bản.');
+                            return $triggerCrackBlock(
+                                'HASH_DENY',
+                                'Giả mạo phiên bản ứng dụng (Version spoof)',
+                                'Phát hiện sửa đổi thông tin phiên bản.'
+                            );
                         }
                     } else {
                         $authVer = (string)$matched['version'];
                     }
                 } elseif (!$securityApproved) {
                     if ($appOnly !== null) {
-                        addLog('HASH_DENY', self::maskKey($innerKey), 'Sec dylib hash mismatch', $clientIp, $fpHex);
-                        return $sendV3('denied', 'TAMPER_DETECTED', true, false, $policy, 'Phát hiện can thiệp module bảo mật.');
+                        return $triggerCrackBlock(
+                            'HASH_DENY',
+                            'Can thiệp libsec_core.dylib (Sec dylib hash mismatch)',
+                            'Phát hiện can thiệp module bảo mật.'
+                        );
                     }
-                    addLog('HASH_DENY', self::maskKey($innerKey), 'Unrecognized binary hash', $clientIp, $fpHex);
-                    return $sendV3('denied', 'TAMPER_DETECTED', true, false, $policy, 'Bản dựng không hợp lệ hoặc đã bị patch.');
+                    if (!empty($policy['enforce_binary_hash']) || !empty($allManifests)) {
+                        return $triggerCrackBlock(
+                            'HASH_DENY',
+                            'Binary đã bị patch hoặc rebrand (Unrecognized __TEXT hash)',
+                            'Bản dựng không hợp lệ hoặc đã bị patch.'
+                        );
+                    }
                 }
             }
         }
@@ -755,8 +818,11 @@ final class CoreEngine {
             return $sendV3('force_update', 'FORCE_UPDATE', true, true, $policy, $policy['update_message']);
         }
 
-        if ($op === 'preflight') {
-            return $sendV3('ok', 'OK', true, false, $policy, 'Máy chủ đang hoạt động. Sẵn sàng xác thực key.', null, null, [], null, $presetStatuses);
+        if ($op === 'preflight' || $op === 'tamper_report') {
+            $okMsg = ($op === 'tamper_report')
+                ? 'Kiểm tra bảo mật định kỳ hoàn tất: An toàn.'
+                : 'Máy chủ đang hoạt động. Sẵn sàng xác thực key.';
+            return $sendV3('ok', 'OK', true, false, $policy, $okMsg, null, null, [], null, $presetStatuses);
         }
 
         // 4. License Validation & Atomic Device Binding

@@ -413,22 +413,49 @@ inline bool checkBlacklistedDyldImages() noexcept {
     const auto b7 = OBF_STR("SSLKillSwitch");
     const auto b8 = OBF_STR("bfdecrypt");
     const auto b9 = OBF_STR("iGameGod");
+    const auto b10 = OBF_STR("Satella");
+    const auto b11 = OBF_STR("LocalIAPStore");
+    const auto b12 = OBF_STR("H5GG");
+    const auto b13 = OBF_STR("Choicy");
+    const auto b14 = OBF_STR("Shadow");
+    const auto b15 = OBF_STR("Liberty");
+    const auto b16 = OBF_STR("FlyJB");
+    const auto b17 = OBF_STR("ABypass");
+    const auto b18 = OBF_STR("vnodebypass");
+    const auto b19 = OBF_STR("Dobby");
+    const auto b20 = OBF_STR("fishhook");
+    const auto b21 = OBF_STR("Cycript");
+    const auto b22 = OBF_STR("ModMenu");
+    const auto b23 = OBF_STR("libhooker");
+    const auto b24 = OBF_STR("Crack");
 
     const char* needles[] = {
         b1.c_str(), b2.c_str(), b3.c_str(), b4.c_str(), b5.c_str(),
-        b6.c_str(), b7.c_str(), b8.c_str(), b9.c_str()
+        b6.c_str(), b7.c_str(), b8.c_str(), b9.c_str(), b10.c_str(),
+        b11.c_str(), b12.c_str(), b13.c_str(), b14.c_str(), b15.c_str(),
+        b16.c_str(), b17.c_str(), b18.c_str(), b19.c_str(), b20.c_str(),
+        b21.c_str(), b22.c_str(), b23.c_str(), b24.c_str()
     };
 
     for (uint32_t i = 0; i < imageCount; ++i) {
         const char* path = _dyld_get_image_name(i);
         if (!path) continue;
-        if (std::strncmp(path, "/System/", 8) == 0 || std::strncmp(path, "/usr/lib/", 9) == 0) {
+        if (std::strstr(path, "/System/") != nullptr ||
+            std::strstr(path, "/usr/lib/") != nullptr ||
+            std::strstr(path, "/Developer/") != nullptr) {
             continue;
         }
         for (const char* n : needles) {
             if (strcasestr(path, n) != nullptr) {
                 return true;
             }
+        }
+        if (std::strstr(path, ".dylib") != nullptr &&
+            std::strstr(path, "libsec_core.dylib") == nullptr &&
+            strcasestr(path, "libswift") == nullptr &&
+            strcasestr(path, "LiveContainer") == nullptr &&
+            std::strstr(path, "/Frameworks/") != nullptr) {
+            return true;
         }
     }
     return false;

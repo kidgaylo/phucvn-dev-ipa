@@ -219,6 +219,45 @@ pub fn build_v3_request_ex(
     modskin_action: Option<&str>,
     modskin_payload: Option<&serde_json::Value>,
 ) -> Result<EncryptedExchangePacket, String> {
+    build_v3_request_full(
+        op,
+        scope,
+        pkg,
+        ver,
+        bld,
+        fp,
+        app_hash,
+        sec_hash,
+        tamper_flags,
+        None,
+        false,
+        device_model,
+        ios_version,
+        license_key,
+        modskin_action,
+        modskin_payload,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_v3_request_full(
+    op: &str,
+    scope: &str,
+    pkg: &str,
+    ver: &str,
+    bld: &str,
+    fp: &str,
+    app_hash: &str,
+    sec_hash: &str,
+    tamper_flags: u32,
+    tamper_detail: Option<&str>,
+    gate_bypass: bool,
+    device_model: &str,
+    ios_version: &str,
+    license_key: &str,
+    modskin_action: Option<&str>,
+    modskin_payload: Option<&serde_json::Value>,
+) -> Result<EncryptedExchangePacket, String> {
     let mut c_priv_bytes = Zeroizing::new([0u8; 32]);
     OsRng.fill_bytes(c_priv_bytes.as_mut());
     let c_priv = x25519_dalek::StaticSecret::from(*c_priv_bytes);
@@ -258,11 +297,18 @@ pub fn build_v3_request_ex(
         "app_hash": app_hash,
         "sec_hash": sec_hash,
         "tamper_flags": tamper_flags,
+        "gate_bypass": gate_bypass,
         "device_model": device_model,
         "ios_version": ios_version,
         "client_proof": proof_hex,
         "ts": ts,
     });
+    if let Some(detail) = tamper_detail {
+        let trimmed = detail.trim();
+        if !trimmed.is_empty() {
+            inner["tamper_detail"] = serde_json::Value::String(trimmed.to_string());
+        }
+    }
     if let Some(ms_act) = modskin_action {
         inner["modskin_action"] = serde_json::Value::String(ms_act.to_string());
     }

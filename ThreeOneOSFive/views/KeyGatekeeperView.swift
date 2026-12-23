@@ -101,14 +101,26 @@ final class KeyAuthManager: ObservableObject {
 
     private var watchdogTask: Task<Void, Never>?
     private var heartbeatTask: Task<Void, Never>?
+    private var securityMonitorTask: Task<Void, Never>?
     private var countdownTask: Task<Void, Never>?
     private var started = false
     private var isHeartbeatInFlight = false
     private var lastForegroundHeartbeatAt: Date = .distantPast
+    private var securityBlockObserver: NSObjectProtocol?
 
     func startIfNeeded() {
         guard !started else { return }
         started = true
+        if securityBlockObserver == nil {
+            securityBlockObserver = NotificationCenter.default.addObserver(
+                forName: .p3105SecurityBlockDetected,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.evaluateContinuousSecurityGuard()
+            }
+        }
+        startSecurityMonitorLoop()
         bootstrap()
     }
 
@@ -270,6 +282,7 @@ final class KeyAuthManager: ObservableObject {
 
         if isAuthorized {
             KeychainLicenseVault.saveLicenseKey(key)
+            SecCoreBridge.shared.setActiveTicket(resp.ticket)
             PatchProjectStore.recordVerifiedAuthorization(
                 modSkinAllowed: resp.license?.modSkin3DAllowed == true
             )
@@ -353,6 +366,7 @@ final class KeyAuthManager: ObservableObject {
             && SecCoreBridge.shared.isActiveTicketValid(resp.ticket)
 
         if stillValid {
+            SecCoreBridge.shared.setActiveTicket(resp.ticket)
             PatchProjectStore.recordVerifiedAuthorization(
                 modSkinAllowed: resp.license?.modSkin3DAllowed == true
             )
@@ -420,6 +434,12 @@ final class KeyAuthManager: ObservableObject {
             }
             lockSessionOnly()
             phase = .pendingApproval(resp.message)
+            return
+        }
+        if resp.status == "device_banned" || resp.code == "DEVICE_BANNED" {
+            KeychainLicenseVault.clearLicenseKey()
+            lockSessionOnly()
+            phase = .deviceBanned(resp.message)
             return
         }
         if resp.status == "tampered" || resp.code == "TAMPER_DETECTED" {
@@ -511,6 +531,54 @@ final class KeyAuthManager: ObservableObject {
                 }
                 let sleepSec = min(max(remaining, 1.0), 30.0)
                 try? await Task.sleep(nanoseconds: UInt64(sleepSec * 1_000_000_000))
+            }
+        }
+    }
+
+    private func startSecurityMonitorLoop() {
+        securityMonitorTask?.cancel()
+        securityMonitorTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard !Task.isCancelled, let self else { break }
+                await MainActor.run {
+                    self.evaluateContinuousSecurityGuard()
+                }
+            }
+        }
+    }
+
+    private func evaluateContinuousSecurityGuard() {
+        let blk = SecCoreBridge.shared.checkBackgroundServerBlock()
+        if blk.blocked {
+            KeychainLicenseVault.clearLicenseKey()
+            lockSessionOnly()
+            if blk.code == "DEVICE_BANNED" {
+                phase = .deviceBanned(blk.message)
+            } else {
+                phase = .tampered(blk.message.isEmpty ? "Phát hiện can thiệp bảo mật hoặc crack ứng dụng." : blk.message)
+            }
+            return
+        }
+        if case .unlocked = phase {
+            Task.detached(priority: .utility) { [weak self] in
+                if !SecCoreBridge.shared.verifyRuntimeGuardCheckpoint(contextCode: 1) {
+                    let postBlk = SecCoreBridge.shared.checkBackgroundServerBlock()
+                    await MainActor.run {
+                        guard let self else { return }
+                        KeychainLicenseVault.clearLicenseKey()
+                        self.lockSessionOnly()
+                        if postBlk.blocked && postBlk.code == "DEVICE_BANNED" {
+                            self.phase = .deviceBanned(postBlk.message)
+                        } else {
+                            self.phase = .tampered(
+                                postBlk.message.isEmpty
+                                    ? "Phát hiện can thiệp môi trường thực thi hoặc bỏ qua xác thực ServerKey."
+                                    : postBlk.message
+                            )
+                        }
+                    }
+                }
             }
         }
     }

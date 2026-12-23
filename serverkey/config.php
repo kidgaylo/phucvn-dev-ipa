@@ -375,6 +375,7 @@ function getSettings(): array {
         'download_url' => '',
         'update_message' => 'Phiên bản hiện tại đã cũ. Vui lòng cập nhật bản mới nhất để tiếp tục sử dụng.',
         'enforce_binary_hash' => false,
+        'auto_ban_on_crack' => true,
         'block_file_downloads' => false,
         'block_download_message' => 'Admin đã bật chặn tải file xuống trên ServerKey. Vui lòng thử lại sau!',
         'modskin_3d_allowed_durations' => ['7d', '30d', '90d', '365d', 'permanent'],

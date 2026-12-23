@@ -3,6 +3,10 @@ import Darwin
 import Foundation
 import MachO
 
+extension Notification.Name {
+    static let p3105SecurityBlockDetected = Notification.Name("com.threeoneosfive.sec.block")
+}
+
 struct SecLicenseInfo: Equatable {
     let valid: Bool
     let keyMasked: String
@@ -97,8 +101,10 @@ final class SecCoreBridge {
 
     private typealias FnNoArgRetStr = @convention(c) () -> UnsafeMutablePointer<CChar>?
     private typealias FnStrArgRetStr = @convention(c) (UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
+    private typealias FnStrUIntArgRetStr = @convention(c) (UnsafePointer<CChar>?, UInt32) -> UnsafeMutablePointer<CChar>?
     private typealias FnTwoStrArgRetStr = @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
     private typealias FnVerifyTicket = @convention(c) (UnsafePointer<CChar>?) -> Int32
+    private typealias FnGuardCheckpoint = @convention(c) (UInt32) -> Int32
     private typealias FnDecryptV4 = @convention(c) (
         UnsafePointer<UInt8>?,
         Int,
@@ -120,6 +126,7 @@ final class SecCoreBridge {
     private let lock = NSLock()
     private var dylibHandle: UnsafeMutableRawPointer?
     private var securityBypassApproved: Bool = false
+    private var activeSessionTicket: String = ""
 
     private var fnPreflight: FnNoArgRetStr?
     private var fnActivate: FnStrArgRetStr?
@@ -139,6 +146,9 @@ final class SecCoreBridge {
     private var fnDownloadPreset: FnDownloadPreset?
     private var fnAuthorizeAction: FnStrArgRetStr?
     private var fnModSkinApi: FnTwoStrArgRetStr?
+    private var fnGuardCheckpoint: FnGuardCheckpoint?
+    private var fnReportClientTamper: FnStrUIntArgRetStr?
+    private var fnLastBlockReason: FnNoArgRetStr?
 
     private init() {
         loadLibraryIfNeeded()
@@ -191,6 +201,9 @@ final class SecCoreBridge {
         fnDownloadPreset = resolve(handle, GeneratedSecurityConfig.symDownloadPreset, as: FnDownloadPreset.self)
         fnAuthorizeAction = resolve(handle, GeneratedSecurityConfig.symAuthorizeAction, as: FnStrArgRetStr.self)
         fnModSkinApi = resolve(handle, GeneratedSecurityConfig.symModSkinApi, as: FnTwoStrArgRetStr.self)
+        fnGuardCheckpoint = resolve(handle, GeneratedSecurityConfig.symGuardCheckpoint, as: FnGuardCheckpoint.self)
+        fnReportClientTamper = resolve(handle, GeneratedSecurityConfig.symReportClientTamper, as: FnStrUIntArgRetStr.self)
+        fnLastBlockReason = resolve(handle, GeneratedSecurityConfig.symLastBlockReason, as: FnNoArgRetStr.self)
     }
 
     private func resolve<T>(_ handle: UnsafeMutableRawPointer, _ symbol: String, as type: T.Type) -> T? {
@@ -211,8 +224,97 @@ final class SecCoreBridge {
         return consumeCString(fn()) ?? ""
     }
 
+    func setActiveTicket(_ ticket: String) {
+        lock.lock()
+        activeSessionTicket = ticket
+        lock.unlock()
+    }
+
+    func activeTicketSnapshot() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return activeSessionTicket
+    }
+
+    func v4FormatTagBytes() -> [UInt8] {
+        let a = GeneratedSecurityConfig.v4TagA
+        let b = GeneratedSecurityConfig.v4TagB
+        guard a.count == 4, b.count == 4 else { return [] }
+        return (0..<4).map { a[$0] ^ b[$0] }
+    }
+
+    func verifyBrandIntegrity() -> Bool {
+        if isSecurityBypassApproved {
+            return true
+        }
+        let nameHex = SHA256.hash(data: Data(AppBrand.name.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+        let authorHex = SHA256.hash(data: Data(AppBrand.author.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+        let expectedName = "ead7acb7c0a50bd7265b8f9c51e39468077042afaf482be0ace688c180143fb2"
+        let expectedAuthor = "80b160deabe93e0af96e629463fd0b27bb726ad2159de9a0d501f0829febf730"
+        return nameHex == expectedName && authorHex == expectedAuthor
+    }
+
+    func reportClientTamper(reason: String, flags: UInt32 = 0x800) -> (blocked: Bool, code: String, message: String) {
+        loadLibraryIfNeeded()
+        setActiveTicket("")
+        guard let fn = fnReportClientTamper else {
+            return (true, "TAMPER_DETECTED", "Runtime security violation.")
+        }
+        let jsonStr = reason.withCString { rPtr in
+            consumeCString(fn(rPtr, flags))
+        } ?? ""
+        return parseBlockStatusJSON(jsonStr)
+    }
+
+    func checkBackgroundServerBlock() -> (blocked: Bool, code: String, message: String) {
+        if isSecurityBypassApproved {
+            return (false, "", "")
+        }
+        loadLibraryIfNeeded()
+        guard let fn = fnLastBlockReason else {
+            return (true, "TAMPER_DETECTED", "Security core module unavailable.")
+        }
+        guard let jsonStr = consumeCString(fn()) else {
+            return (false, "", "")
+        }
+        return parseBlockStatusJSON(jsonStr)
+    }
+
+    private func parseBlockStatusJSON(_ jsonStr: String) -> (blocked: Bool, code: String, message: String) {
+        guard let data = jsonStr.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return (false, "", "")
+        }
+        let blocked = (obj["blocked"] as? Bool) ?? false
+        let code = (obj["code"] as? String) ?? ""
+        let message = (obj["message"] as? String) ?? ""
+        return (blocked, code, message)
+    }
+
+    func verifyRuntimeGuardCheckpoint(contextCode: UInt32 = 1) -> Bool {
+        if isSecurityBypassApproved {
+            return true
+        }
+        if !verifyBrandIntegrity() {
+            _ = reportClientTamper(reason: "brand_tampered", flags: 0x800)
+            return false
+        }
+        loadLibraryIfNeeded()
+        guard verifyMainTextIntegrityCrossCheck(),
+              let fn = fnGuardCheckpoint else {
+            _ = reportClientTamper(reason: "integrity_checkpoint_fail", flags: 0x800)
+            return false
+        }
+        return fn(contextCode) == Self.ticketValidMagic
+    }
+
     func wipeSession() {
         loadLibraryIfNeeded()
+        setActiveTicket("")
         fnWipeSession?()
     }
 
@@ -264,7 +366,24 @@ final class SecCoreBridge {
 
     func authorizeAction(scope: String) -> SecAuthResponse {
         loadLibraryIfNeeded()
-        guard verifyMainTextIntegrityCrossCheck() else {
+        if !verifyBrandIntegrity() {
+            let blk = reportClientTamper(reason: "brand_tampered", flags: 0x800)
+            return .failure(
+                status: blk.code == "DEVICE_BANNED" ? "device_banned" : "tampered",
+                code: blk.code.isEmpty ? "TAMPER_DETECTED" : blk.code,
+                message: blk.message.isEmpty ? "Application brand integrity check failed." : blk.message
+            )
+        }
+        let bgBlock = checkBackgroundServerBlock()
+        if bgBlock.blocked {
+            return .failure(
+                status: bgBlock.code == "DEVICE_BANNED" ? "device_banned" : "tampered",
+                code: bgBlock.code.isEmpty ? "TAMPER_DETECTED" : bgBlock.code,
+                message: bgBlock.message.isEmpty ? "Thiết bị đã bị chặn bởi hệ thống bảo mật ServerKey." : bgBlock.message
+            )
+        }
+        guard verifyMainTextIntegrityCrossCheck(),
+              verifyRuntimeGuardCheckpoint(contextCode: 2) else {
             return .failure(
                 status: "tampered",
                 code: "TAMPER_DETECTED",
@@ -295,7 +414,24 @@ final class SecCoreBridge {
 
     func modSkinEncryptedAPI(action: String, payload: [String: Any]) -> SecAuthResponse {
         loadLibraryIfNeeded()
-        guard verifyMainTextIntegrityCrossCheck() else {
+        if !verifyBrandIntegrity() {
+            let blk = reportClientTamper(reason: "brand_tampered_modskin", flags: 0x800)
+            return .failure(
+                status: blk.code == "DEVICE_BANNED" ? "device_banned" : "tampered",
+                code: blk.code.isEmpty ? "TAMPER_DETECTED" : blk.code,
+                message: blk.message.isEmpty ? "Application brand integrity check failed." : blk.message
+            )
+        }
+        let bgBlock = checkBackgroundServerBlock()
+        if bgBlock.blocked {
+            return .failure(
+                status: bgBlock.code == "DEVICE_BANNED" ? "device_banned" : "tampered",
+                code: bgBlock.code.isEmpty ? "TAMPER_DETECTED" : bgBlock.code,
+                message: bgBlock.message.isEmpty ? "Thiết bị đã bị chặn bởi hệ thống bảo mật ServerKey." : bgBlock.message
+            )
+        }
+        guard verifyMainTextIntegrityCrossCheck(),
+              verifyRuntimeGuardCheckpoint(contextCode: 2) else {
             return .failure(
                 status: "tampered",
                 code: "TAMPER_DETECTED",
@@ -533,8 +669,21 @@ final class SecCoreBridge {
         let invariant = ((seed &* seed) &+ seed) & 1
         guard invariant == 0 else { return false }
 
+        if !verifyBrandIntegrity() {
+            DispatchQueue.global(qos: .utility).async {
+                _ = self.reportClientTamper(reason: "brand_tampered", flags: 0x800)
+            }
+            return false
+        }
+        if checkBackgroundServerBlock().blocked {
+            setActiveTicket("")
+            return false
+        }
         loadLibraryIfNeeded()
         guard let verifyFn, !tamperDetected(), verifyMainTextIntegrityCrossCheck() else { return false }
+        if let fnGuard = fnGuardCheckpoint, fnGuard(1) != Self.ticketValidMagic {
+            return false
+        }
         let code = ticket.withCString { cstr in
             verifyFn(cstr)
         }
