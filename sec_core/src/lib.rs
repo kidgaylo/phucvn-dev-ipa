@@ -1033,3 +1033,22 @@ pub extern "C" fn sec_core_last_block_reason() -> *mut c_char {
     }
     to_c_string(json!({ "blocked": false }).to_string())
 }
+
+/// Computes HMAC-SHA256 attestation proving this dylib matches 3105's exact ServerKey host & public keys.
+#[no_mangle]
+pub unsafe extern "C" fn sec_core_attest_challenge(nonce_hex_cstr: *const c_char) -> *mut c_char {
+    if nonce_hex_cstr.is_null() {
+        return to_c_string(String::new());
+    }
+    if perform_flattened_tamper_scan(false) != 0 {
+        return to_c_string(String::new());
+    }
+    let nonce_hex = CStr::from_ptr(nonce_hex_cstr).to_string_lossy().trim().to_string();
+    if nonce_hex.len() < 16 || nonce_hex.len() > 128 {
+        return to_c_string(String::new());
+    }
+    let bind_hex = hex::encode(secrets::compute_runtime_secrets_bind());
+    let key = secrets::attest_key();
+    let mac = crypto::hmac_sha256(key.as_ref(), &[nonce_hex.as_bytes(), b"|", bind_hex.as_bytes()]);
+    to_c_string(hex::encode(mac))
+}

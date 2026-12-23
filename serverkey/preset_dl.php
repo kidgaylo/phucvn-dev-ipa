@@ -66,6 +66,8 @@ if (!CoreEngine::verifyPresetDownloadSig($idHex, $sha, $exp, $sig, $kh)) {
     exit;
 }
 
+$matchedRawKey = '';
+$matchedKeyMask = $kh !== '' ? ('kh:' . $kh) : ('ip:' . ($_SERVER['REMOTE_ADDR'] ?? ''));
 if ($kh !== '') {
     $keysList = getKeys();
     $keyAllowed = false;
@@ -75,6 +77,9 @@ if ($kh !== '') {
             $kStatus = strtolower((string)($kRec['status'] ?? 'active'));
             if (!in_array($kStatus, ['banned', 'disabled', 'revoked'], true) && isKeyDownloadApproved($kRec)) {
                 $keyAllowed = true;
+                $matchedRawKey = (string)($kRec['key'] ?? '');
+                $lenK = strlen($matchedRawKey);
+                $matchedKeyMask = $lenK > 8 ? (substr($matchedRawKey, 0, 4) . '****' . substr($matchedRawKey, -4)) : '****';
             }
             break;
         }
@@ -85,6 +90,31 @@ if ($kh !== '') {
         echo json_encode(['error' => 'Key pending admin approval or revoked']);
         exit;
     }
+}
+
+$max10m = max(0, intval($settings['dl_max_unique_10m'] ?? 12));
+$max24h = max(0, intval($settings['dl_max_unique_24h'] ?? 35));
+$quotaBucket = $kh !== '' ? ('k:' . $kh) : ('ip:' . ($_SERVER['REMOTE_ADDR'] ?? 'unknown'));
+$quotaRes = checkAndRecordPresetDownloadQuota($quotaBucket, $idHex, $max10m, $max24h);
+if (empty($quotaRes['allowed'])) {
+    $clientIp = (string)($_SERVER['REMOTE_ADDR'] ?? '');
+    addLog(
+        'LEECH_BLOCKED',
+        $matchedKeyMask,
+        "Blocked bulk download window={$quotaRes['reason']} 10m={$quotaRes['count_10m']} 24h={$quotaRes['count_24h']} id={$idHex}",
+        $clientIp,
+        $kh
+    );
+    if (!empty($settings['auto_ban_on_leech']) && $matchedRawKey !== '') {
+        banKeysLinkedToCrack($matchedRawKey, '', "Auto-Ban Leech: tải hàng loạt {$quotaRes['count_10m']} file/10p ({$quotaRes['count_24h']}/24h)");
+    }
+    http_response_code(403);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode([
+        'error' => 'Bạn đã tải quá nhiều file khác nhau liên tiếp. Hệ thống tạm giới hạn tải để bảo vệ dữ liệu!',
+        'code' => 'FILE_DOWNLOAD_BLOCKED',
+    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
 }
 
 $storedName = basename((string)($record['stored_name'] ?? ''));

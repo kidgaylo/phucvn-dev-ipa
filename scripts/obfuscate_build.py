@@ -87,12 +87,16 @@ def generate_sec_core_secrets(
     api_path: str,
     opaque_seed: int,
     v4_tag: bytes,
+    attest_key: bytes,
+    secrets_bind: bytes,
 ) -> None:
     xa, xb = xor_split_32(x25519_pub)
     ea, eb = xor_split_32(ed25519_pub)
     pa, pb = xor_split_bytes(pepper, pad_to=64)
     sa, sb = xor_split_32(spki_primary)
     ba, bb = xor_split_32(spki_backup)
+    ata, atb = xor_split_32(attest_key)
+    sba, sbb = xor_split_32(secrets_bind)
     host_mask, host_enc = xor_mask_bytes(api_host.encode("utf-8"))
     path_mask, path_enc = xor_mask_bytes(api_path.encode("utf-8"))
 
@@ -117,6 +121,12 @@ pub const SPKI_PRIMARY_B: [u8; 32] = {fmt_u8_array(sb)};
 
 pub const SPKI_BACKUP_A: [u8; 32] = {fmt_u8_array(ba)};
 pub const SPKI_BACKUP_B: [u8; 32] = {fmt_u8_array(bb)};
+
+pub const ATTEST_KEY_A: [u8; 32] = {fmt_u8_array(ata)};
+pub const ATTEST_KEY_B: [u8; 32] = {fmt_u8_array(atb)};
+
+pub const SECRETS_BIND_A: [u8; 32] = {fmt_u8_array(sba)};
+pub const SECRETS_BIND_B: [u8; 32] = {fmt_u8_array(sbb)};
 
 pub const V4_FORMAT_TAG: [u8; 4] = {fmt_u8_array(list(v4_tag))};
 
@@ -162,8 +172,12 @@ def generate_swift_config(
     ed25519_pub: bytes,
     v4_tag: bytes,
     sym_map: dict[str, str],
+    attest_key: bytes,
+    secrets_bind: bytes,
 ) -> None:
     ea, eb = xor_split_32(ed25519_pub)
+    ata, atb = xor_split_32(attest_key)
+    sba, sbb = xor_split_32(secrets_bind)
     ta = list(os.urandom(4))
     tb = [v4_tag[i] ^ ta[i] for i in range(4)]
 
@@ -180,6 +194,12 @@ enum GeneratedSecurityConfig {{
 
     static let ed25519ShareA: [UInt8] = {fmt_u8_array(ea)}
     static let ed25519ShareB: [UInt8] = {fmt_u8_array(eb)}
+
+    static let attestKeyA: [UInt8] = {fmt_u8_array(ata)}
+    static let attestKeyB: [UInt8] = {fmt_u8_array(atb)}
+
+    static let secretsBindA: [UInt8] = {fmt_u8_array(sba)}
+    static let secretsBindB: [UInt8] = {fmt_u8_array(sbb)}
 
     static let v4TagA: [UInt8] = {fmt_u8_array(ta)}
     static let v4TagB: [UInt8] = {fmt_u8_array(tb)}
@@ -205,6 +225,7 @@ enum GeneratedSecurityConfig {{
     static let symGuardCheckpoint: String = {swift_defs["sec_core_guard_checkpoint"]}
     static let symReportClientTamper: String = {swift_defs["sec_core_report_client_tamper"]}
     static let symLastBlockReason: String = {swift_defs["sec_core_last_block_reason"]}
+    static let symAttestChallenge: String = {swift_defs["sec_core_attest_challenge"]}
 
     @inline(never)
     static func _d(_ encoded: [UInt8], mask: UInt8) -> String {{
@@ -405,8 +426,16 @@ def main() -> int:
         "sec_core_guard_checkpoint",
         "sec_core_report_client_tamper",
         "sec_core_last_block_reason",
+        "sec_core_attest_challenge",
     ]
     sym_map = {name: rand_sym("_x") for name in sym_names}
+
+    attest_key = os.urandom(32)
+    bind_input = (
+        f"SEC-BIND|{api_host}|{api_path}|{ed25519_pub.hex()}|{x25519_pub.hex()}"
+        f"|{spki_primary.hex()}|{spki_backup.hex()}"
+    ).encode("utf-8")
+    secrets_bind = hashlib.sha256(bind_input).digest()
 
     generate_sec_core_secrets(
         root=root,
@@ -420,6 +449,8 @@ def main() -> int:
         api_path=api_path,
         opaque_seed=opaque_seed,
         v4_tag=v4_tag,
+        attest_key=attest_key,
+        secrets_bind=secrets_bind,
     )
     rewrite_sec_core_exports(root, sym_map)
     generate_swift_config(
@@ -429,6 +460,8 @@ def main() -> int:
         ed25519_pub=ed25519_pub,
         v4_tag=v4_tag,
         sym_map=sym_map,
+        attest_key=attest_key,
+        secrets_bind=secrets_bind,
     )
     obfuscate_swift_security_files(root)
     encrypt_bundled_patches_v4(

@@ -11,6 +11,12 @@ enum GeneratedSecurityConfig {
     static let ed25519ShareA: [UInt8] = [UInt8](repeating: 0, count: 32)
     static let ed25519ShareB: [UInt8] = [UInt8](repeating: 0, count: 32)
 
+    // 32-byte per-build libsec_core attestation key + secrets binding digest
+    static let attestKeyA: [UInt8] = [UInt8](repeating: 0, count: 32)
+    static let attestKeyB: [UInt8] = [UInt8](repeating: 0, count: 32)
+    static let secretsBindA: [UInt8] = [UInt8](repeating: 0, count: 32)
+    static let secretsBindB: [UInt8] = [UInt8](repeating: 0, count: 32)
+
     // 4-byte V4 container header tag split across two XOR shares
     static let v4TagA: [UInt8] = [0x9D, 0x7A, 0x41, 0xE3]
     static let v4TagB: [UInt8] = [0x00, 0x00, 0x00, 0x00]
@@ -37,6 +43,7 @@ enum GeneratedSecurityConfig {
     static let symGuardCheckpoint: String = "sec_core_guard_checkpoint"
     static let symReportClientTamper: String = "sec_core_report_client_tamper"
     static let symLastBlockReason: String = "sec_core_last_block_reason"
+    static let symAttestChallenge: String = "sec_core_attest_challenge"
 
     @inline(never)
     static func _d(_ encoded: [UInt8], mask: UInt8) -> String {

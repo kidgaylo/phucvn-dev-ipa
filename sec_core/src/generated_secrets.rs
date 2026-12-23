@@ -21,6 +21,12 @@ pub const SPKI_PRIMARY_B: [u8; 32] = [0u8; 32];
 pub const SPKI_BACKUP_A: [u8; 32] = [0u8; 32];
 pub const SPKI_BACKUP_B: [u8; 32] = [0u8; 32];
 
+pub const ATTEST_KEY_A: [u8; 32] = [0u8; 32];
+pub const ATTEST_KEY_B: [u8; 32] = [0u8; 32];
+
+pub const SECRETS_BIND_A: [u8; 32] = [0u8; 32];
+pub const SECRETS_BIND_B: [u8; 32] = [0u8; 32];
+
 pub const V4_FORMAT_TAG: [u8; 4] = [0x9D, 0x7A, 0x41, 0xE3];
 
 // XOR-masked server host & path ("20-10.store" / "/api/v3") replaced by obfuscate_build.py

@@ -1,3 +1,5 @@
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 #[path = "generated_secrets.rs"]
@@ -64,6 +66,33 @@ pub fn api_path() -> Zeroizing<String> {
         return Zeroizing::new(s.to_string());
     }
     Zeroizing::new(String::new())
+}
+
+pub fn attest_key() -> Zeroizing<[u8; 32]> {
+    unsplit_32(&gen::ATTEST_KEY_A, &gen::ATTEST_KEY_B)
+}
+
+pub fn compute_runtime_secrets_bind() -> [u8; 32] {
+    let host = api_host();
+    let path = api_path();
+    let ed = hex::encode(server_ed25519_pub().as_ref());
+    let x25 = hex::encode(server_x25519_pub().as_ref());
+    let p_spki = hex::encode(primary_spki_pin());
+    let b_spki = hex::encode(backup_spki_pin());
+    let msg = format!("SEC-BIND|{}|{}|{}|{}|{}|{}", &*host, &*path, ed, x25, p_spki, b_spki);
+    let digest = Sha256::digest(msg.as_bytes());
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+pub fn verify_secrets_binding() -> bool {
+    if !gen::SEAL_REQUIRED {
+        return true;
+    }
+    let expected = unsplit_32(&gen::SECRETS_BIND_A, &gen::SECRETS_BIND_B);
+    let actual = compute_runtime_secrets_bind();
+    bool::from(actual.ct_eq(expected.as_ref()))
 }
 
 /// Reads SEC_SELF_SEAL via volatile loads so compiler never constant-folds the sentinel.

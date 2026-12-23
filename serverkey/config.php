@@ -376,6 +376,9 @@ function getSettings(): array {
         'update_message' => 'Phiên bản hiện tại đã cũ. Vui lòng cập nhật bản mới nhất để tiếp tục sử dụng.',
         'enforce_binary_hash' => false,
         'auto_ban_on_crack' => true,
+        'auto_ban_on_leech' => false,
+        'dl_max_unique_10m' => 12,
+        'dl_max_unique_24h' => 35,
         'block_file_downloads' => false,
         'block_download_message' => 'Admin đã bật chặn tải file xuống trên ServerKey. Vui lòng thử lại sau!',
         'modskin_3d_allowed_durations' => ['7d', '30d', '90d', '365d', 'permanent'],
@@ -1626,6 +1629,50 @@ function banKeysLinkedToCrack(string $rawKey, string $hwid, string $reason): arr
         return true;
     });
     return $revokedMasked;
+}
+
+function checkAndRecordPresetDownloadQuota(string $bucketKey, string $presetIdHex, int $max10m, int $max24h): array {
+    $quotaFile = DATA_DIR . '/dl_quota.json';
+    $now = time();
+    return withLockedJson($quotaFile, [], function (&$data, &$dirty) use ($bucketKey, $presetIdHex, $max10m, $max24h, $now) {
+        foreach ($data as $k => $row) {
+            $recent24 = $row['u24'] ?? [];
+            if (!is_array($recent24) || empty($recent24)) {
+                unset($data[$k]);
+                $dirty = true;
+            }
+        }
+        $entry = $data[$bucketKey] ?? ['u10' => [], 'u24' => []];
+        $u10 = [];
+        foreach (($entry['u10'] ?? []) as $pid => $ts) {
+            if (($now - intval($ts)) < 600) {
+                $u10[(string)$pid] = intval($ts);
+            }
+        }
+        $u24 = [];
+        foreach (($entry['u24'] ?? []) as $pid => $ts) {
+            if (($now - intval($ts)) < 86400) {
+                $u24[(string)$pid] = intval($ts);
+            }
+        }
+
+        if ($max10m > 0 && !isset($u10[$presetIdHex]) && count($u10) >= $max10m) {
+            $data[$bucketKey] = ['u10' => $u10, 'u24' => $u24];
+            $dirty = true;
+            return ['allowed' => false, 'reason' => '10m', 'count_10m' => count($u10), 'count_24h' => count($u24)];
+        }
+        if ($max24h > 0 && !isset($u24[$presetIdHex]) && count($u24) >= $max24h) {
+            $data[$bucketKey] = ['u10' => $u10, 'u24' => $u24];
+            $dirty = true;
+            return ['allowed' => false, 'reason' => '24h', 'count_10m' => count($u10), 'count_24h' => count($u24)];
+        }
+
+        $u10[$presetIdHex] = $now;
+        $u24[$presetIdHex] = $now;
+        $data[$bucketKey] = ['u10' => $u10, 'u24' => $u24];
+        $dirty = true;
+        return ['allowed' => true, 'reason' => '', 'count_10m' => count($u10), 'count_24h' => count($u24)];
+    });
 }
 
 function unbanDeviceHwid(string $hwid): bool {

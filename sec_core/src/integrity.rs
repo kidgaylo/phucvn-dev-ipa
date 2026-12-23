@@ -205,7 +205,7 @@ pub fn verify_self_text_hash() -> bool {
     {
         *out_b = m_b ^ h_b;
     }
-    bool::from(actual.ct_eq(&expected))
+    bool::from(actual.ct_eq(&expected)) && secrets::verify_secrets_binding()
 }
 
 #[cfg(target_vendor = "apple")]

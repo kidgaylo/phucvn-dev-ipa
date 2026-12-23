@@ -1442,6 +1442,13 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $settings['update_message'] = trim($_POST['update_message'] ?? '');
         $settings['enforce_binary_hash'] = !empty($_POST['enforce_binary_hash']);
         $settings['auto_ban_on_crack'] = !empty($_POST['auto_ban_on_crack']);
+        $settings['auto_ban_on_leech'] = !empty($_POST['auto_ban_on_leech']);
+        if (isset($_POST['dl_max_unique_10m'])) {
+            $settings['dl_max_unique_10m'] = max(0, min(500, intval($_POST['dl_max_unique_10m'])));
+        }
+        if (isset($_POST['dl_max_unique_24h'])) {
+            $settings['dl_max_unique_24h'] = max(0, min(2000, intval($_POST['dl_max_unique_24h'])));
+        }
         saveSettings($settings);
         addLog('SECURITY_POLICY', $actor, 'Cập nhật Kill-Switch (' . ($isOpen ? 'OPEN' : 'CLOSED') . '), min_ver=' . $settings['min_required_version']);
         $msg = $isOpen ? 'Đã MỞ Server & lưu chính sách cập nhật thành công!' : 'CẢNH BÁO: Đã ĐÓNG Server toàn hệ thống! App sẽ khóa mọi truy cập ngay lập tức.';
@@ -3460,7 +3467,25 @@ if ($isLoggedIn) {
                             <label class="form-label">Tự Động Ban Crack</label>
                             <label style="display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--bg-input);border-radius:var(--radius-md);border:1px solid rgba(255,255,255,0.1);cursor:pointer;">
                                 <input type="checkbox" name="auto_ban_on_crack" value="1" <?= (!array_key_exists('auto_ban_on_crack', $settings) || !empty($settings['auto_ban_on_crack'])) ? 'checked' : '' ?>>
-                                <strong>Tự động Ban HWID ngay khi phát hiện Crack / Hook / Patch</strong>
+                                <strong>Tự động Ban HWID + Key ngay khi phát hiện Crack / Hook / Patch</strong>
+                            </label>
+                        </div>
+                    </div>
+
+                    <div class="form-row">
+                        <div>
+                            <label class="form-label">Anti-Leech: Tối đa số file khác nhau / 10 phút (0 = tắt)</label>
+                            <input type="number" name="dl_max_unique_10m" min="0" max="500" class="form-input" value="<?= intval($settings['dl_max_unique_10m'] ?? 12) ?>">
+                        </div>
+                        <div>
+                            <label class="form-label">Anti-Leech: Tối đa số file khác nhau / 24 giờ (0 = tắt)</label>
+                            <input type="number" name="dl_max_unique_24h" min="0" max="2000" class="form-input" value="<?= intval($settings['dl_max_unique_24h'] ?? 35) ?>">
+                        </div>
+                        <div>
+                            <label class="form-label">Tự Động Ban Key Hút Kho File</label>
+                            <label style="display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--bg-input);border-radius:var(--radius-md);border:1px solid rgba(255,255,255,0.1);cursor:pointer;">
+                                <input type="checkbox" name="auto_ban_on_leech" value="1" <?= !empty($settings['auto_ban_on_leech']) ? 'checked' : '' ?>>
+                                <strong>Ban luôn Key nếu tải dồn dập vượt ngưỡng Anti-Leech</strong>
                             </label>
                         </div>
                     </div>

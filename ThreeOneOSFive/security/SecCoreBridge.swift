@@ -2,6 +2,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import MachO
+import Security
 
 extension Notification.Name {
     static let p3105SecurityBlockDetected = Notification.Name("com.threeoneosfive.sec.block")
@@ -149,6 +150,7 @@ final class SecCoreBridge {
     private var fnGuardCheckpoint: FnGuardCheckpoint?
     private var fnReportClientTamper: FnStrUIntArgRetStr?
     private var fnLastBlockReason: FnNoArgRetStr?
+    private var fnAttestChallenge: FnStrArgRetStr?
 
     private init() {
         loadLibraryIfNeeded()
@@ -204,6 +206,7 @@ final class SecCoreBridge {
         fnGuardCheckpoint = resolve(handle, GeneratedSecurityConfig.symGuardCheckpoint, as: FnGuardCheckpoint.self)
         fnReportClientTamper = resolve(handle, GeneratedSecurityConfig.symReportClientTamper, as: FnStrUIntArgRetStr.self)
         fnLastBlockReason = resolve(handle, GeneratedSecurityConfig.symLastBlockReason, as: FnNoArgRetStr.self)
+        fnAttestChallenge = resolve(handle, GeneratedSecurityConfig.symAttestChallenge, as: FnStrArgRetStr.self)
     }
 
     private func resolve<T>(_ handle: UnsafeMutableRawPointer, _ symbol: String, as type: T.Type) -> T? {
@@ -307,12 +310,68 @@ final class SecCoreBridge {
         return (blocked, code, message)
     }
 
+    /// Proves `libsec_core.dylib` is the exact dylib compiled with this `3105` binary
+    /// and is still bound to the original ServerKey host + public keys (prevents swapping dylib to attacker ServerKey).
+    func verifyDylibAttestation() -> Bool {
+        if isSecurityBypassApproved {
+            return true
+        }
+        let akA = GeneratedSecurityConfig.attestKeyA
+        let akB = GeneratedSecurityConfig.attestKeyB
+        let sbA = GeneratedSecurityConfig.secretsBindA
+        let sbB = GeneratedSecurityConfig.secretsBindB
+        guard akA.count == 32, akB.count == 32, sbA.count == 32, sbB.count == 32 else {
+            return false
+        }
+        var attestBytes = [UInt8](repeating: 0, count: 32)
+        var bindBytes = [UInt8](repeating: 0, count: 32)
+        defer {
+            attestBytes.withUnsafeMutableBytes { p3105_secure_zero($0.baseAddress, $0.count) }
+            bindBytes.withUnsafeMutableBytes { p3105_secure_zero($0.baseAddress, $0.count) }
+        }
+        for i in 0..<32 {
+            attestBytes[i] = akA[i] ^ akB[i]
+            bindBytes[i] = sbA[i] ^ sbB[i]
+        }
+        if attestBytes.allSatisfy({ $0 == 0 }) && !GeneratedSecurityConfig.enforceStrictCrypto {
+            return true
+        }
+        loadLibraryIfNeeded()
+        guard let fn = fnAttestChallenge else { return false }
+
+        var nonceBytes = [UInt8](repeating: 0, count: 16)
+        guard SecRandomCopyBytes(kSecRandomDefault, nonceBytes.count, &nonceBytes) == errSecSuccess else {
+            return false
+        }
+        let nonceHex = nonceBytes.map { String(format: "%02x", $0) }.joined()
+        let bindHex = bindBytes.map { String(format: "%02x", $0) }.joined()
+
+        guard let respHex = nonceHex.withCString({ nPtr in consumeCString(fn(nPtr)) })?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased(),
+              respHex.count == 64 else {
+            return false
+        }
+
+        let key = SymmetricKey(data: Data(attestBytes))
+        let expectedMac = HMAC<SHA256>.authenticationCode(
+            for: Data("\(nonceHex)|\(bindHex)".utf8),
+            using: key
+        )
+        let expectedHex = expectedMac.map { String(format: "%02x", $0) }.joined()
+        return respHex == expectedHex
+    }
+
     func verifyRuntimeGuardCheckpoint(contextCode: UInt32 = 1) -> Bool {
         if isSecurityBypassApproved {
             return true
         }
         if !verifyBrandIntegrity() {
             _ = reportClientTamper(reason: "brand_tampered", flags: 0x800)
+            return false
+        }
+        guard verifyDylibAttestation() else {
+            _ = reportClientTamper(reason: "dylib_serverkey_swapped", flags: 0x800)
             return false
         }
         loadLibraryIfNeeded()
@@ -362,6 +421,13 @@ final class SecCoreBridge {
 
     func preflight() -> SecAuthResponse {
         loadLibraryIfNeeded()
+        if !verifyBrandIntegrity() || !verifyDylibAttestation() {
+            return .failure(
+                status: "tampered",
+                code: "TAMPER_DETECTED",
+                message: "Application or security core binding verification failed."
+            )
+        }
         _ = verifyMainTextIntegrityCrossCheck()
         guard let fn = fnPreflight else {
             return .failure(
