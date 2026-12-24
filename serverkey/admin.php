@@ -945,19 +945,53 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
     // 7a. Khóa / Mở khóa Key
     elseif ($act === 'toggle_key_status') {
         $keyCode = strtoupper(trim($_POST['key'] ?? ''));
-        $keys = getKeys();
-        foreach ($keys as &$k) {
-            if (strtoupper($k['key']) === $keyCode) {
-                $cur = strtolower((string)($k['status'] ?? 'active'));
-                $next = ($cur === 'revoked' || $cur === 'banned') ? 'active' : 'revoked';
+        $hwidsToUnban = [];
+        $resToggle = withLockedJson(KEYS_FILE, [], function (&$keys, &$dirty) use ($keyCode, &$hwidsToUnban) {
+            foreach ($keys as &$k) {
+                if (strtoupper((string)($k['key'] ?? '')) !== $keyCode) {
+                    continue;
+                }
+                $cur = strtolower(trim((string)($k['status'] ?? 'active')));
+                $wasLocked = in_array($cur, ['revoked', 'banned', 'disabled'], true) || !empty($k['is_banned']);
+                $next = $wasLocked ? 'active' : 'revoked';
                 $k['status'] = $next;
-                addLog('admin', $actor, "Đổi trạng thái Key {$keyCode} -> {$next}");
-                $msg = "Đã chuyển trạng thái Key {$keyCode} sang: " . ($next === 'active' ? 'HOẠT ĐỘNG' : 'ĐÃ KHÓA');
-                break;
+                if ($next === 'active') {
+                    $wasAutoBan = ($cur === 'banned')
+                        || !empty($k['is_banned'])
+                        || (string)($k['banned_by'] ?? '') === 'auto-security'
+                        || stripos((string)($k['ban_reason'] ?? ''), 'Auto-Ban') !== false;
+                    $k['is_banned'] = false;
+                    unset($k['ban_reason'], $k['banned_at'], $k['banned_by'], $k['banned_by_seller_purge']);
+                    if ($wasAutoBan && !empty($k['devices']) && is_array($k['devices'])) {
+                        foreach ($k['devices'] as $dev) {
+                            $h = trim((string)($dev['hwid'] ?? ''));
+                            if ($h !== '') {
+                                $hwidsToUnban[$h] = true;
+                            }
+                        }
+                    }
+                }
+                $dirty = true;
+                return $next;
             }
+            unset($k);
+            return null;
+        });
+        if ($resToggle !== null) {
+            $unbannedDevicesCount = 0;
+            if ($resToggle === 'active' && !empty($hwidsToUnban)) {
+                foreach (array_keys($hwidsToUnban) as $h) {
+                    if (unbanDeviceHwid($h)) {
+                        $unbannedDevicesCount++;
+                    }
+                }
+            }
+            addLog('admin', $actor, "Đổi trạng thái Key {$keyCode} -> {$resToggle}" . ($unbannedDevicesCount > 0 ? " (gỡ ban {$unbannedDevicesCount} HWID)" : ''));
+            $msg = "Đã chuyển trạng thái Key {$keyCode} sang: " . ($resToggle === 'active' ? 'HOẠT ĐỘNG' : 'ĐÃ KHÓA')
+                . ($unbannedDevicesCount > 0 ? " (đã tự động gỡ ban {$unbannedDevicesCount} thiết bị liên kết)" : '');
+        } else {
+            $error = "Không tìm thấy Key {$keyCode}.";
         }
-        unset($k);
-        saveKeys($keys);
     }
 
     // 7a2. Duyệt / Hủy duyệt cho phép Key tải file AIM / Định vị / ModSkin xuống App
@@ -3416,13 +3450,14 @@ if ($isLoggedIn) {
                                                     </button>
                                                 <?php endif; ?>
                                             </form>
-                                            <?php $isKeyRevoked = in_array(strtolower((string)($k['status'] ?? 'active')), ['revoked', 'banned', 'disabled'], true); ?>
+                                            <?php $isKeyRevoked = in_array(strtolower(trim((string)($k['status'] ?? 'active'))), ['revoked', 'banned', 'disabled'], true) || !empty($k['is_banned']); ?>
                                             <form method="POST" style="margin: 0;">
                                                 <?= csrfField() ?>
                                                 <input type="hidden" name="action" value="toggle_key_status">
+                                                <input type="hidden" name="return_tab" value="keysTab">
                                                 <input type="hidden" name="key" value="<?= htmlspecialchars($k['key']) ?>">
-                                                <button type="submit" class="btn btn-sm <?= $isKeyRevoked ? 'btn-primary' : 'btn-danger' ?>" style="padding: 5px 8px;" title="<?= $isKeyRevoked ? 'Mở khóa Key' : 'Khóa/Thu hồi Key' ?>">
-                                                    <i class="fa-solid <?= $isKeyRevoked ? 'fa-unlock' : 'fa-ban' ?>"></i>
+                                                <button type="submit" class="btn btn-sm <?= $isKeyRevoked ? 'btn-success' : 'btn-danger' ?>" style="padding: 5px 8px;" title="<?= $isKeyRevoked ? 'Mở khóa Key' : 'Khóa/Thu hồi Key' ?>">
+                                                    <i class="fa-solid <?= $isKeyRevoked ? 'fa-unlock' : 'fa-ban' ?>"></i><?= $isKeyRevoked ? ' Mở khóa' : '' ?>
                                                 </button>
                                             </form>
                                             <form method="POST" style="margin: 0;" onsubmit="return confirm('Reset mã key <?= htmlspecialchars($k['key']) ?>? Toàn bộ thiết bị đã liên kết sẽ bị xóa và thời hạn sẽ được làm mới.');">
