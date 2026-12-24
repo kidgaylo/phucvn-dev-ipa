@@ -602,7 +602,7 @@
 "home.device_accessibility" = "기기 및 버전 정보";
 "home.main_tools" = "주요 도구";
 "home.tools_count" = "04 도구";
-"home.tool_projects" = "PHUCVN NEXUS";
+"home.tool_projects" = "EVEREST TECH";
 "home.tool_projects_detail" = "팩 생성 및 관리";
 "home.tool_files" = "파일 관리";
 "home.tool_files_detail" = "앱 데이터 탐색";
@@ -632,7 +632,7 @@
 "settings.build_label" = "빌드 번호: %@";
 
 "projects.eyebrow" = "내 라이브러리";
-"projects.title" = "PHUCVN NEXUS";
+"projects.title" = "EVEREST TECH";
 "projects.subtitle" = "프로젝트 팩 생성, 가져오기 및 관리";
 "projects.all_categories" = "전체";
 "projects.other_section" = "기타 프로젝트";

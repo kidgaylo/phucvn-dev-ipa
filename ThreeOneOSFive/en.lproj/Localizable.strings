@@ -602,7 +602,7 @@
 "home.device_accessibility" = "Device and version information";
 "home.main_tools" = "Main Tools";
 "home.tools_count" = "04 TOOLS";
-"home.tool_projects" = "PHUCVN NEXUS";
+"home.tool_projects" = "EVEREST TECH";
 "home.tool_projects_detail" = "Create and manage packs";
 "home.tool_files" = "File Manager";
 "home.tool_files_detail" = "Browse app containers";
@@ -632,7 +632,7 @@
 "settings.build_label" = "Build: %@";
 
 "projects.eyebrow" = "MY LIBRARY";
-"projects.title" = "PHUCVN NEXUS";
+"projects.title" = "EVEREST TECH";
 "projects.subtitle" = "Create, import, and manage patch packs";
 "projects.all_categories" = "All";
 "projects.other_section" = "OTHER PROJECTS";

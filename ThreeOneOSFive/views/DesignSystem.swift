@@ -5,7 +5,7 @@ import UIKit
 /// Presentation-only components live here; file, patch and device services are untouched.
 enum AppBrand {
     static let name = "EVEREST TECH"
-    static let author = "PHUCVN"
+    static let author = "EVEREST"
     static let artworkAsset = "BrandArtwork"
 }
 

@@ -257,8 +257,8 @@ final class SecCoreBridge {
         let authorHex = SHA256.hash(data: Data(AppBrand.author.utf8))
             .map { String(format: "%02x", $0) }
             .joined()
-        let projectsTitle = Bundle.main.localizedString(forKey: "projects.title", value: "PHUCVN NEXUS", table: nil)
-        let homeToolTitle = Bundle.main.localizedString(forKey: "home.tool_projects", value: "PHUCVN NEXUS", table: nil)
+        let projectsTitle = Bundle.main.localizedString(forKey: "projects.title", value: "EVEREST TECH", table: nil)
+        let homeToolTitle = Bundle.main.localizedString(forKey: "home.tool_projects", value: "EVEREST TECH", table: nil)
         let projHex = SHA256.hash(data: Data(projectsTitle.utf8))
             .map { String(format: "%02x", $0) }
             .joined()
@@ -266,8 +266,8 @@ final class SecCoreBridge {
             .map { String(format: "%02x", $0) }
             .joined()
         let expectedName = "f0220dd3ec048ffe184d41c3e4b1f76b2d0dd1aa368f0ca4846c8f44e7f7b379"
-        let expectedAuthor = "80b160deabe93e0af96e629463fd0b27bb726ad2159de9a0d501f0829febf730"
-        let expectedNexus = "4be369e3e5b67bf65f3390857a585360dfaf3ca3d29e30ab765d9d0480f7271e"
+        let expectedAuthor = "63b85f6318526969cac2ce3833d68b3051ef52c57a6bd18077b1fb4fba012c22"
+        let expectedNexus = "f0220dd3ec048ffe184d41c3e4b1f76b2d0dd1aa368f0ca4846c8f44e7f7b379"
         return nameHex == expectedName
             && authorHex == expectedAuthor
             && projHex == expectedNexus

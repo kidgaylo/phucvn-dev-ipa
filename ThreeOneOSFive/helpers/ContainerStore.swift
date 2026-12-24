@@ -389,6 +389,7 @@ enum ContainerStore {
         }
 
         var apps: [InstalledApp] = []
+        var mhaDeniedCount = 0
         var lastProgressPublication = ProcessInfo.processInfo.systemUptime
         for (index, bundleID) in identifiers.enumerated() {
             var lookupError: NSString?
@@ -399,9 +400,16 @@ enum ContainerStore {
                 &lookupError
             ),
                   isApplicationContainerPath(containerPath) else {
+                let detail = lookupError.map { String($0) } ?? "invalid app-data path"
                 if index < 3 {
-                    let detail = lookupError.map { String($0) } ?? "invalid app-data path"
                     log("mha-candidate[\(index)]: \(bundleID) -> \(detail)")
+                }
+                if detail.localizedCaseInsensitiveContains("MobileHouseArrest") {
+                    mhaDeniedCount += 1
+                    if apps.isEmpty && mhaDeniedCount >= 5 {
+                        log("browser: MHA-C2 host entitlement denied; skipping remaining \(identifiers.count - index - 1) probes")
+                        break
+                    }
                 }
                 continue
             }
@@ -482,7 +490,83 @@ enum ContainerStore {
         }
     }
 
+    static func fastResolvedApps(
+        allowInodeScan: Bool = false,
+        bundleMetadata: [String: ApplicationBundleMetadata] = [:]
+    ) -> [InstalledApp] {
+        var resolved: [InstalledApp] = []
+        var seenPaths = Set<String>()
+
+        func appendApp(bundleID: String, containerPath: String, directName: String = "") {
+            let cleanID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard ContainerBundleCandidateResolver.isValidBundleIdentifier(cleanID),
+                  !cleanID.hasPrefix("systemgroup.") else {
+                return
+            }
+            let canonicalPath = ContainerDiscoveryMerger.canonicalPath(containerPath)
+            guard isApplicationContainerPath(canonicalPath),
+                  seenPaths.insert(canonicalPath).inserted else {
+                return
+            }
+            let metadata = bundleMetadata[cleanID]
+            let displayName = AppDisplayNamePolicy.resolve(
+                bundleID: cleanID,
+                candidates: [
+                    metadata?.displayName,
+                    directName.isEmpty ? nil : directName
+                ]
+            )
+            resolved.append(InstalledApp(
+                bundleID: cleanID,
+                name: displayName,
+                containerPath: canonicalPath,
+                version: metadata?.version ?? "",
+                icon: nil
+            ))
+        }
+
+        if bs_has_access(),
+           let entries = try? FileManager.default.contentsOfDirectory(atPath: appDataRoot) {
+            let root = ContainerDiscoveryMerger.canonicalPath(appDataRoot)
+            for name in entries where UUID(uuidString: name) != nil {
+                let dir = (root as NSString).appendingPathComponent(name)
+                if let meta = readMetadataPlistDirect(containerPath: dir) {
+                    appendApp(bundleID: meta.bundleID, containerPath: dir, directName: meta.displayName)
+                }
+            }
+            if !resolved.isEmpty {
+                log("browser: fast direct container scan resolved \(resolved.count) apps")
+                return resolved
+            }
+        }
+
+        if !bs_has_access() {
+            let lsMap = WQLaunchServicesAppContainerMap(allowInodeScan)
+            for (containerPath, bundleID) in lsMap {
+                appendApp(bundleID: bundleID, containerPath: containerPath)
+            }
+            if !resolved.isEmpty {
+                log("browser: fast LaunchServices CSStore2 map (scan=\(allowInodeScan)) resolved \(resolved.count) apps")
+            }
+        }
+
+        return resolved
+    }
+
     static func launchServicesStoreIdentifiers() -> [String] {
+        let maximumCandidateCount = 65_536
+        var identifiers: [String] = []
+        var seenIdentifiers = Set<String>()
+
+        for identifier in WQLaunchServicesAllIdentifiers(UInt(maximumCandidateCount), false)
+        where seenIdentifiers.insert(identifier).inserted {
+            identifiers.append(identifier)
+        }
+        if !identifiers.isEmpty {
+            log("browser: LaunchServices fast snapshot provided \(identifiers.count) candidates")
+            return identifiers
+        }
+
         var cachePaths: [String] = []
         var seenCachePaths = Set<String>()
 
@@ -528,15 +612,6 @@ enum ContainerStore {
         // service-container layout. They are harmless fallbacks on device.
         addCachePath("/var/db/lsd")
         addCachePath("/var/mobile/Library/Caches")
-
-        var identifiers: [String] = []
-        var seenIdentifiers = Set<String>()
-        let maximumCandidateCount = 65_536
-
-        for identifier in WQLaunchServicesAllIdentifiers(UInt(maximumCandidateCount), false)
-        where seenIdentifiers.insert(identifier).inserted {
-            identifiers.append(identifier)
-        }
 
         for cachePath in cachePaths where identifiers.count < maximumCandidateCount {
             let hasLease = leasedCachePaths.contains(

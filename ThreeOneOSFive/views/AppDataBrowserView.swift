@@ -715,6 +715,24 @@ struct AppDataBrowserView: View {
         .padding(24)
     }
 
+    private static func mergeFilterAndSort(
+        identified: [InstalledApp],
+        fallback: [InstalledApp] = []
+    ) -> [InstalledApp] {
+        var list = AppDataCatalogMerger.merge(
+            identified: identified,
+            fallback: fallback,
+            identifier: { $0.bundleID },
+            path: { $0.containerPath }
+        ).filter {
+            ContainerPresentationPolicy.shouldShow(bundleID: $0.bundleID)
+        }
+        list.sort {
+            $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
+        }
+        return list
+    }
+
     private func reload() {
         reloadGeneration += 1
         let requestID = reloadGeneration
@@ -724,22 +742,61 @@ struct AppDataBrowserView: View {
         let emptyMessage = language.text("browser.empty")
 
         DispatchQueue.global(qos: .userInitiated).async {
-            let bundleMetadata = ContainerStore.applicationBundleMetadataCatalog()
-            let apiApps = ContainerStore.applyingBundleMetadata(
-                to: ContainerStore.installedAppsFromAPI(),
-                catalog: bundleMetadata
-            )
-            if apiApps.isEmpty {
-                log("browser: installed-app API unavailable; trying MCM class-2 enumeration...")
+            // Fast Pass: resolve installed apps in <1s without blocking on slow bundle/inode scans.
+            let apiApps = ContainerStore.installedAppsFromAPI()
+            let dynamicIdentifiers = ContainerStore.dynamicAppIdentifiers()
+            let mcmApps = ContainerStore.installedAppsFromMCM(identifiers: dynamicIdentifiers)
+            let fastApps = ContainerStore.fastResolvedApps(allowInodeScan: false)
+            let quickIdentified = fastApps + mcmApps + apiApps
+            let preliminary = Self.mergeFilterAndSort(identified: quickIdentified)
+
+            if !preliminary.isEmpty {
+                DispatchQueue.main.async {
+                    guard requestID == reloadGeneration else { return }
+                    apps = preliminary
+                    isLoading = false
+                }
             }
 
-            let dynamicIdentifiers = ContainerStore.dynamicAppIdentifiers()
-            let mcmApps = ContainerStore.installedAppsFromMCM(
-                identifiers: dynamicIdentifiers,
+            let bundleMetadata = ContainerStore.applicationBundleMetadataCatalog()
+            var baseIdentifiedApps = ContainerStore.applyingBundleMetadata(
+                to: quickIdentified,
+                catalog: bundleMetadata
+            )
+
+            // Only stop after the fast pass if external-app discovery succeeded
+            // (fast direct/CSStore2 scan or API returned > 1 app, not just host MCM self-entry).
+            if !fastApps.isEmpty || apiApps.count > 1 {
+                let enriched = Self.mergeFilterAndSort(identified: baseIdentifiedApps)
+                DispatchQueue.main.async {
+                    guard requestID == reloadGeneration else { return }
+                    apps = enriched
+                    isLoading = false
+                    isResolving = false
+                }
+                return
+            }
+
+            // Cold LaunchServices CSStore2 map lookup (one-shot scan, cached in RAM for session).
+            let scannedFastApps = ContainerStore.fastResolvedApps(
+                allowInodeScan: true,
                 bundleMetadata: bundleMetadata
             )
+            if !scannedFastApps.isEmpty {
+                baseIdentifiedApps = scannedFastApps + baseIdentifiedApps
+                let fastResult = Self.mergeFilterAndSort(identified: baseIdentifiedApps)
+                if !fastResult.isEmpty {
+                    DispatchQueue.main.async {
+                        guard requestID == reloadGeneration else { return }
+                        apps = fastResult
+                        isLoading = false
+                        isResolving = false
+                    }
+                    return
+                }
+            }
+
             let filesystemApps = ContainerStore.containersFromFilesystem()
-            let baseIdentifiedApps = mcmApps + apiApps
             var result = ContainerDiscoveryMerger.merge(
                 enumerated: filesystemApps,
                 identified: baseIdentifiedApps,
@@ -748,12 +805,14 @@ struct AppDataBrowserView: View {
             log("browser: merged api=\(apiApps.count), MCM=\(mcmApps.count), filesystem=\(filesystemApps.count) -> \(result.count)")
             result.sort { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
 
-            let preliminary = result.filter {
+            let fallbackPreliminary = result.filter {
                 ContainerPresentationPolicy.shouldShow(bundleID: $0.bundleID)
             }
             DispatchQueue.main.async {
                 guard requestID == reloadGeneration else { return }
-                apps = preliminary
+                if !fallbackPreliminary.isEmpty {
+                    apps = fallbackPreliminary
+                }
                 isLoading = false
             }
 
