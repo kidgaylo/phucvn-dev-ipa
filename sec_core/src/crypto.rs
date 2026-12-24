@@ -96,6 +96,8 @@ pub struct PresetStatusInfo {
     #[serde(default)]
     pub status: String,
     #[serde(default)]
+    pub log_mode: String,
+    #[serde(default)]
     pub message: String,
     #[serde(default)]
     pub source: String,

@@ -764,6 +764,9 @@
 "menu.maintenance_blocked" = "This preset is currently under maintenance on ServerKey.";
 "menu.risk_badge" = "RISK";
 "menu.risk_notice" = "This preset has a risk warning, but can still be enabled.";
+"preset.log_mode.label" = "Log Mode";
+"preset.log_mode.thang" = "LOG THẲNG";
+"preset.log_mode.40" = "LOG 40%";
 "menu.modules_heading" = "PHUCVN EXE Menu Modules";
 "menu.no_custom_files" = "Imported .3105 menu packs will appear below.";
 "menu.toggle_active" = "Active · Applied";

@@ -1092,6 +1092,10 @@ struct PatchProjectsView: View {
         let isMaintenance = maint.isMaintenance
         let isRisk = maint.isRisk
         let maintenanceMsg = maint.message
+        let logMode = PresetLogModePolicy.mode(
+            for: item,
+            statuses: keyAuthManager.presetStatuses
+        )
         if item.isLocked {
             Button { store.requestUnlock(for: item) } label: {
                 PatchProjectGridCard(
@@ -1099,6 +1103,7 @@ struct PatchProjectsView: View {
                     isApplied: false,
                     isMaintenance: isMaintenance,
                     isRisk: isRisk,
+                    logMode: logMode,
                     language: language
                 )
             }
@@ -1120,6 +1125,7 @@ struct PatchProjectsView: View {
                     isApplied: store.isApplied(item.id),
                     isMaintenance: isMaintenance,
                     isRisk: isRisk,
+                    logMode: logMode,
                     language: language
                 )
                 }
@@ -1239,11 +1245,67 @@ private struct WallpaperImportFeedback: Identifiable {
     let message: String
 }
 
+private enum PresetLogModePolicy {
+    static func mode(
+        for item: PatchLibraryItem?,
+        statuses: [String: SecPresetStatus]
+    ) -> String {
+        guard let item else { return "" }
+        let bid = PatchProjectLibrary.serverBundleID(for: item)
+            ?? SecCoreBridge.bundleIDHex(forPresetFileName: item.packageURL.lastPathComponent)
+        let raw = statuses[bid]?.logMode
+            ?? item.remoteMetadata?.logMode
+            ?? PatchProjectLibrary.serverOverride(for: item)?.logMode
+            ?? ""
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if trimmed == "log_thang" || trimmed == "log_40" {
+            return trimmed
+        }
+        return ""
+    }
+}
+
+private struct PresetLogModeBadge: View {
+    let mode: String
+    let language: AppLanguage
+
+    private var config: (labelKey: String, icon: String, tint: Color)? {
+        switch mode {
+        case "log_thang":
+            return ("preset.log_mode.thang", "bolt.fill", AppTheme.info)
+        case "log_40":
+            return ("preset.log_mode.40", "chart.bar.fill", Color(red: 0.74, green: 0.50, blue: 0.98))
+        default:
+            return nil
+        }
+    }
+
+    var body: some View {
+        if let cfg = config {
+            HStack(spacing: 3) {
+                Image(systemName: cfg.icon)
+                    .font(.system(size: 7.5, weight: .bold))
+                Text(language.text(cfg.labelKey))
+                    .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                    .tracking(0.5)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .foregroundStyle(cfg.tint)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(cfg.tint.opacity(0.18), in: Capsule())
+            .overlay { Capsule().strokeBorder(cfg.tint.opacity(0.45), lineWidth: 0.7) }
+        }
+    }
+}
+
 private struct PatchProjectGridCard: View {
     let item: PatchLibraryItem
     let isApplied: Bool
     let isMaintenance: Bool
     var isRisk: Bool = false
+    var logMode: String = ""
     let language: AppLanguage
 
     private var iconTint: Color {
@@ -1306,7 +1368,7 @@ private struct PatchProjectGridCard: View {
             Spacer(minLength: 0)
 
             VStack(alignment: .leading, spacing: 5) {
-                if isRemoteServerPack || isRisk {
+                if isRemoteServerPack || isRisk || !logMode.isEmpty {
                     HStack(spacing: 4) {
                         if isRemoteServerPack {
                             Text("SERVER")
@@ -1318,6 +1380,9 @@ private struct PatchProjectGridCard: View {
                                 .background(AppTheme.gold.opacity(0.16), in: Capsule())
                                 .overlay { Capsule().strokeBorder(AppTheme.gold.opacity(0.35), lineWidth: 0.7) }
                         }
+                        if !logMode.isEmpty {
+                            PresetLogModeBadge(mode: logMode, language: language)
+                        }
                         if isRisk && !isMaintenance {
                             HStack(spacing: 3) {
                                 Image(systemName: "exclamationmark.triangle.fill")
@@ -1325,6 +1390,8 @@ private struct PatchProjectGridCard: View {
                                 Text(language.text("menu.risk_badge"))
                                     .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
                                     .tracking(0.6)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
                             }
                             .foregroundStyle(AppTheme.warning)
                             .padding(.horizontal, 6)
@@ -1652,6 +1719,15 @@ private struct PatchProjectDetailView: View {
                 }
 
                 Section(language.text("patch.information")) {
+                    let itemLogMode = PresetLogModePolicy.mode(
+                        for: item,
+                        statuses: keyAuthManager.presetStatuses
+                    )
+                    if !itemLogMode.isEmpty {
+                        patchInfoRow(label: language.text("preset.log_mode.label")) {
+                            PresetLogModeBadge(mode: itemLogMode, language: language)
+                        }
+                    }
                     if let author = item.displayAuthor {
                         patchInfoRow(
                             label: language.text("patch.author"),

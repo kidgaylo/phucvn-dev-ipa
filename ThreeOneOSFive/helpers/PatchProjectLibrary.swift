@@ -16,6 +16,7 @@ struct ServerPresetCatalogEntry: Equatable {
     let sha256: String?
     let sizeBytes: Int64?
     let downloadPath: String?
+    let logMode: String?
 }
 
 struct PatchRemoteCatalogMetadata: Codable, Equatable, Hashable {
@@ -30,6 +31,7 @@ struct PatchRemoteCatalogMetadata: Codable, Equatable, Hashable {
     let sizeBytes: Int64?
     let downloadPath: String?
     let downloadBlocked: Bool
+    var logMode: String? = nil
 }
 
 enum PatchGameCategory: String, CaseIterable, Identifiable, Hashable {
@@ -417,6 +419,7 @@ enum PatchProjectLibrary {
         var label: String
         var gameCategory: String?
         var featureCategory: String?
+        var logMode: String? = nil
     }
 
     private struct RemotePresetRecord: Codable, Equatable {
@@ -432,6 +435,7 @@ enum PatchProjectLibrary {
         var sizeBytes: Int64?
         var downloadPath: String?
         var downloadBlocked: Bool?
+        var logMode: String? = nil
     }
 
     private struct ServerSyncState: Codable {
@@ -588,7 +592,8 @@ enum PatchProjectLibrary {
                 sha256: rec.sha256,
                 sizeBytes: rec.sizeBytes,
                 downloadPath: rec.downloadPath,
-                downloadBlocked: rec.downloadBlocked ?? false
+                downloadBlocked: rec.downloadBlocked ?? false,
+                logMode: rec.logMode
             )
             let summary = PatchPackageSummary(
                 packageID: pid,
@@ -1163,7 +1168,8 @@ enum PatchProjectLibrary {
                 serverBundleID: meta.serverBundleID,
                 label: meta.label,
                 gameCategory: meta.gameCategory,
-                featureCategory: meta.featureCategory
+                featureCategory: meta.featureCategory,
+                logMode: meta.logMode
             )
         }
         let st = currentSyncState(fileManager: fileManager)
@@ -1173,7 +1179,8 @@ enum PatchProjectLibrary {
                 serverBundleID: rec.serverBundleID,
                 label: rec.label,
                 gameCategory: rec.gameCategory,
-                featureCategory: rec.featureCategory
+                featureCategory: rec.featureCategory,
+                logMode: rec.logMode
             )
         }
         let bid = bundledServerBundleID(forFileName: item.packageURL.lastPathComponent)
@@ -1273,7 +1280,8 @@ enum PatchProjectLibrary {
                     serverBundleID: bid,
                     label: entry.label,
                     gameCategory: entry.gameCategory,
-                    featureCategory: entry.featureCategory
+                    featureCategory: entry.featureCategory,
+                    logMode: (entry.logMode?.isEmpty == false) ? entry.logMode : nil
                 )
             }
         }
@@ -1389,7 +1397,8 @@ enum PatchProjectLibrary {
                 targetBundleID: normalizedTargetBundle,
                 sizeBytes: entry.sizeBytes,
                 downloadPath: entry.downloadPath,
-                downloadBlocked: entry.downloadBlocked
+                downloadBlocked: entry.downloadBlocked,
+                logMode: (entry.logMode?.isEmpty == false) ? entry.logMode : nil
             )
 
             if state.remoteRecords[cid] != updatedRecord {

@@ -300,11 +300,14 @@ final class CoreEngine {
                 ? (string)$cfg['feature_category']
                 : $inferred['feature_category'];
             $customLabel = trim((string)($cfg['label'] ?? ''));
+            $rawLogMode = strtolower(trim((string)($cfg['log_mode'] ?? '')));
+            $logMode = in_array($rawLogMode, ['log_thang', 'log_40'], true) ? $rawLogMode : '';
             $out[$bidHex] = [
                 'bundle_id' => $bidHex,
                 'file_name' => $fname,
                 'label' => $customLabel !== '' ? $customLabel : (self::PRESET_LABELS[$fname] ?? $fname),
                 'status' => $status,
+                'log_mode' => $logMode,
                 'message' => $msg,
                 'source' => 'bundled',
                 'deleted' => $deleted,
@@ -350,11 +353,14 @@ final class CoreEngine {
                 $label = pathinfo($fname, PATHINFO_FILENAME);
             }
             $entryDlBlocked = ($globalDownloadBlocked || !empty($cp['download_blocked']));
+            $rawCustomLogMode = strtolower(trim((string)($cp['log_mode'] ?? '')));
+            $customLogMode = in_array($rawCustomLogMode, ['log_thang', 'log_40'], true) ? $rawCustomLogMode : '';
             $entry = [
                 'bundle_id' => $cidHex,
                 'file_name' => $fname,
                 'label' => $label,
                 'status' => $st,
+                'log_mode' => $customLogMode,
                 'message' => $msg,
                 'source' => 'remote',
                 'deleted' => false,

@@ -36,6 +36,7 @@ struct SecPresetStatus: Equatable {
     let sha256: String?
     let sizeBytes: Int64?
     let downloadPath: String?
+    let logMode: String
 }
 
 enum SecRemoteDownloadError: Error, Equatable {
@@ -929,7 +930,8 @@ final class SecCoreBridge {
                     targetBundleID: p["target_bundle_id"] as? String,
                     sha256: p["sha256"] as? String,
                     sizeBytes: (p["size_bytes"] as? NSNumber)?.int64Value,
-                    downloadPath: p["download_path"] as? String
+                    downloadPath: p["download_path"] as? String,
+                    logMode: (p["log_mode"] as? String) ?? ""
                 )
             }
         }

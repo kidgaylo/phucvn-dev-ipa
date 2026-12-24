@@ -1525,6 +1525,8 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
             : 'aim';
         $rawUploadSt = strtolower(trim((string)($_POST['custom_status'] ?? 'stable')));
         $st = in_array($rawUploadSt, ['maintenance', 'risk'], true) ? $rawUploadSt : 'stable';
+        $rawUploadLogMode = strtolower(trim((string)($_POST['custom_log_mode'] ?? '')));
+        $logModeUpload = in_array($rawUploadLogMode, ['log_thang', 'log_40'], true) ? $rawUploadLogMode : '';
         $pMsg = trim((string)($_POST['custom_message'] ?? ''));
         $totalSelected = max(0, intval($_POST['total_selected_files'] ?? 0));
 
@@ -1629,6 +1631,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                             'feature_category' => $fCat,
                             'target_bundle_id' => 'com.garena.ffvn',
                             'status' => $st,
+                            'log_mode' => $logModeUpload,
                             'message' => $pMsg,
                             'sha256' => $sha,
                             'size_bytes' => $diskSize,
@@ -1647,6 +1650,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                             'feature_category' => $fCat,
                             'target_bundle_id' => 'com.dts.freefireth',
                             'status' => $st,
+                            'log_mode' => $logModeUpload,
                             'message' => $pMsg,
                             'sha256' => $sha,
                             'size_bytes' => $diskSize,
@@ -1682,6 +1686,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                         'feature_category' => $fCat,
                         'target_bundle_id' => $targetBundle,
                         'status' => $st,
+                        'log_mode' => $logModeUpload,
                         'message' => $pMsg,
                         'sha256' => $sha,
                         'size_bytes' => filesize($destPath) ?: $sizeBytes,
@@ -1765,6 +1770,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                         'feature_category' => (string)($srcRec['feature_category'] ?? 'aim'),
                         'target_bundle_id' => $targetBundle,
                         'status' => (string)($srcRec['status'] ?? 'stable'),
+                        'log_mode' => (string)($srcRec['log_mode'] ?? ''),
                         'message' => (string)($srcRec['message'] ?? ''),
                         'sha256' => (string)($srcRec['sha256'] ?? ''),
                         'size_bytes' => filesize($newDest) ?: intval($srcRec['size_bytes'] ?? 0),
@@ -1966,6 +1972,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
 
     elseif ($act === 'save_preset_policies') {
         $statusesIn = is_array($_POST['preset_status'] ?? null) ? $_POST['preset_status'] : [];
+        $logModesIn = is_array($_POST['preset_log_mode'] ?? null) ? $_POST['preset_log_mode'] : [];
         $messagesIn = is_array($_POST['preset_message'] ?? null) ? $_POST['preset_message'] : [];
         $gamesIn = is_array($_POST['preset_game'] ?? null) ? $_POST['preset_game'] : [];
         $featuresIn = is_array($_POST['preset_feature'] ?? null) ? $_POST['preset_feature'] : [];
@@ -2002,8 +2009,11 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                 ? trim((string)$labelsIn[$fname])
                 : trim((string)($prev['label'] ?? ''));
             $defaultLabel = CoreEngine::PRESET_LABELS[$fname] ?? $fname;
+            $rawLm = strtolower(trim((string)($logModesIn[$fname] ?? ($prev['log_mode'] ?? ''))));
+            $lm = in_array($rawLm, ['log_thang', 'log_40'], true) ? $rawLm : '';
             $newPolicies[$fname] = [
                 'status' => $st,
+                'log_mode' => $lm,
                 'message' => trim((string)($messagesIn[$fname] ?? ($prev['message'] ?? ''))),
                 'game_category' => $gCat,
                 'feature_category' => $fCat,
@@ -2055,6 +2065,10 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                 }
                 if (array_key_exists($formKey, $messagesIn)) {
                     $cp['message'] = trim((string)$messagesIn[$formKey]);
+                }
+                if (array_key_exists($formKey, $logModesIn)) {
+                    $rawCustomLm = strtolower(trim((string)$logModesIn[$formKey]));
+                    $cp['log_mode'] = in_array($rawCustomLm, ['log_thang', 'log_40'], true) ? $rawCustomLm : '';
                 }
                 $cp['status'] = $st;
                 $cp['download_blocked'] = !empty($dlBlockedIn[$formKey]);
@@ -3672,8 +3686,16 @@ if ($isLoggedIn) {
                                 <option value="maintenance">Bảo trì (Tạm khóa)</option>
                             </select>
                         </div>
-                        <div style="grid-column: span 2;">
-                            <label class="form-label">Thông Báo Bảo Trì (tùy chọn)</label>
+                        <div>
+                            <label class="form-label">Loại Log (Hiện nhãn trên App)</label>
+                            <select name="custom_log_mode" class="form-input">
+                                <option value="">Mặc định (Không gắn nhãn)</option>
+                                <option value="log_thang">LOG THẲNG</option>
+                                <option value="log_40">LOG 40%</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="form-label">Thông Báo Bảo Trì / Rủi Ro (tùy chọn)</label>
                             <input type="text" name="custom_message" class="form-input" placeholder="VD: Đang cập nhật sau bản vá mới...">
                         </div>
                     </div>
@@ -3795,6 +3817,15 @@ if ($isLoggedIn) {
                             <button type="button" class="btn btn-danger btn-sm" onclick="bulkSetActivePresetCategory('maintenance')" title="Đặt toàn bộ file trong danh mục đang xem sang Bảo trì">
                                 <i class="fa-solid fa-wrench"></i> Bảo trì hết
                             </button>
+                            <button type="button" class="btn btn-sm" style="background:rgba(14,165,233,0.2);color:#7dd3fc;border:1px solid rgba(56,189,248,0.45);" onclick="bulkSetActivePresetLogMode('log_thang')" title="Gắn nhãn LOG THẲNG cho toàn bộ file đang xem">
+                                <i class="fa-solid fa-bolt"></i> Log thẳng hết
+                            </button>
+                            <button type="button" class="btn btn-sm" style="background:rgba(168,85,247,0.22);color:#e9d5ff;border:1px solid rgba(168,85,247,0.45);" onclick="bulkSetActivePresetLogMode('log_40')" title="Gắn nhãn LOG 40% cho toàn bộ file đang xem">
+                                <i class="fa-solid fa-percent"></i> Log 40% hết
+                            </button>
+                            <button type="button" class="btn btn-sm" style="background:rgba(148,163,184,0.14);color:#cbd5e1;border:1px solid rgba(148,163,184,0.3);" onclick="bulkSetActivePresetLogMode('')" title="Bỏ nhãn Log cho toàn bộ file đang xem">
+                                <i class="fa-solid fa-eraser"></i> Bỏ nhãn Log
+                            </button>
                             <button type="button" class="btn btn-danger btn-sm" style="background:rgba(220,38,38,0.22);color:#fca5a5;border:1px solid rgba(239,68,68,0.45);" onclick="submitBulkDeletePresets('category')" title="Xóa toàn bộ file trong tab Game & bộ lọc đang xem">
                                 <i class="fa-solid fa-trash"></i> Xóa hết mục này
                             </button>
@@ -3830,6 +3861,7 @@ if ($isLoggedIn) {
                                             $pGame = (string)($pItem['game_category'] ?? $gKey);
                                             $pFeat = (string)($pItem['feature_category'] ?? 'aim');
                                             $pStatus = (string)($pItem['status'] ?? 'stable');
+                                            $pLogMode = (string)($pItem['log_mode'] ?? '');
                                             $isMaint = ($pStatus === 'maintenance');
                                             $isRisk = ($pStatus === 'risk');
                                             $isDlBlockedItem = ($pSrc === 'remote')
@@ -3854,6 +3886,11 @@ if ($isLoggedIn) {
                                                             <span class="badge" style="font-size:10px;background:rgba(148,163,184,0.16);color:#cbd5e1;">TRONG APP</span>
                                                         <?php endif; ?>
                                                         <span class="badge" style="font-size:10px;background:rgba(168,85,247,0.2);color:#e9d5ff;"><?= strtoupper(htmlspecialchars($pFeat)) ?></span>
+                                                        <?php if ($pLogMode === 'log_thang'): ?>
+                                                            <span class="badge" style="font-size:10px;background:rgba(14,165,233,0.22);color:#7dd3fc;border:1px solid rgba(56,189,248,0.45);font-weight:800;">LOG THẲNG</span>
+                                                        <?php elseif ($pLogMode === 'log_40'): ?>
+                                                            <span class="badge" style="font-size:10px;background:rgba(249,115,22,0.22);color:#fdba74;border:1px solid rgba(251,146,60,0.48);font-weight:800;">LOG 40%</span>
+                                                        <?php endif; ?>
                                                     </div>
                                                     <input type="text" name="preset_label[<?= htmlspecialchars($formKey) ?>]" class="form-input" value="<?= htmlspecialchars($pLabel) ?>" style="margin-bottom:4px;font-weight:600;">
                                                     <div style="font-size:11px;color:var(--text-muted);word-break:break-all;"><?= htmlspecialchars($pFile . $sizeText) ?></div>
@@ -3880,10 +3917,15 @@ if ($isLoggedIn) {
                                                             <span class="badge badge-active">Đang ổn định</span>
                                                         <?php endif; ?>
                                                     </div>
-                                                    <select name="preset_status[<?= htmlspecialchars($formKey) ?>]" class="form-input preset-status-select">
+                                                    <select name="preset_status[<?= htmlspecialchars($formKey) ?>]" class="form-input preset-status-select" style="margin-bottom:6px;">
                                                         <option value="stable" <?= (!$isMaint && !$isRisk) ? 'selected' : '' ?>>Đang ổn định</option>
                                                         <option value="risk" <?= $isRisk ? 'selected' : '' ?>>Rủi ro (Vẫn bật được)</option>
                                                         <option value="maintenance" <?= $isMaint ? 'selected' : '' ?>>Bảo trì (Tạm khóa)</option>
+                                                    </select>
+                                                    <select name="preset_log_mode[<?= htmlspecialchars($formKey) ?>]" class="form-input preset-log-select">
+                                                        <option value="" <?= ($pLogMode !== 'log_thang' && $pLogMode !== 'log_40') ? 'selected' : '' ?>>Nhãn Log: Không gắn</option>
+                                                        <option value="log_thang" <?= $pLogMode === 'log_thang' ? 'selected' : '' ?>>⚡ LOG THẲNG</option>
+                                                        <option value="log_40" <?= $pLogMode === 'log_40' ? 'selected' : '' ?>>📊 LOG 40%</option>
                                                     </select>
                                                     <label style="display:inline-flex;align-items:center;gap:6px;margin-top:6px;font-size:11.5px;color:<?= $isDlBlockedItem ? '#f87171' : '#94a3b8' ?>;cursor:pointer;">
                                                         <input type="checkbox" name="preset_download_blocked[<?= htmlspecialchars($formKey) ?>]" value="1" <?= $isDlBlockedItem ? 'checked' : '' ?> style="accent-color:#ef4444;">
@@ -5327,6 +5369,18 @@ Lưu API Key ở biến môi trường backend (không lộ ra frontend JS). X�
             if (!pane) return;
             pane.querySelectorAll('select.preset-status-select').forEach(function(sel) {
                 sel.value = targetStatus;
+            });
+        }
+
+        function bulkSetActivePresetLogMode(targetMode) {
+            var activeBtn = document.querySelector('.preset-cat-btn.active');
+            var catKey = activeBtn ? activeBtn.getAttribute('data-preset-cat') : 'ffvn';
+            var pane = document.getElementById('presetPane_' + catKey);
+            if (!pane) return;
+            pane.querySelectorAll('tr.preset-row').forEach(function(row) {
+                if (row.style.display === 'none') return;
+                var sel = row.querySelector('select.preset-log-select');
+                if (sel) sel.value = targetMode;
             });
         }
 

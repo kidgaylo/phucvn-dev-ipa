@@ -769,6 +769,9 @@
 "menu.maintenance_blocked" = "Tính năng này hiện đang bảo trì trên ServerKey.";
 "menu.risk_badge" = "RỦI RO";
 "menu.risk_notice" = "File mod này đang có cảnh báo rủi ro nhưng vẫn cho phép bật.";
+"preset.log_mode.label" = "Loại Log";
+"preset.log_mode.thang" = "LOG THẲNG";
+"preset.log_mode.40" = "LOG 40%";
 "menu.modules_heading" = "Tính năng Menu PHUCVN EXE";
 "menu.no_custom_files" = "Tệp .3105 thuộc Menu bạn nhập thêm sẽ hiển thị ở bên dưới.";
 "menu.toggle_active" = "Đang bật · Đã áp dụng";

@@ -117,7 +117,8 @@ struct ThreeOneOSFiveApp: App {
                 targetBundleID: v.targetBundleID,
                 sha256: v.sha256,
                 sizeBytes: v.sizeBytes,
-                downloadPath: v.downloadPath
+                downloadPath: v.downloadPath,
+                logMode: v.logMode
             )
         }
         patchStore.syncServerPresets(converted, force: force) { dlPath, expectedSHA in
