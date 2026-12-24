@@ -1058,7 +1058,7 @@ final class CoreEngine {
                 'action_scope' => $actionScope,
                 'action_permit' => $now . '.' . $permitMac,
                 'modskin_studio_url' => ($actionScope === 'create_modskin')
-                    ? 'https://phuciosvn.com/modskin/index.php?app=1&callback=threeoneosfive'
+                    ? 'https://phucvnauth.shop/modskin/index.php?app=1&callback=threeoneosfive'
                     : '',
             ];
             addLog('ACTION_AUTHORIZED', $outcome['summary']['key_masked'], "scope={$actionScope} ver={$authVer}", $clientIp, $fpHex);
@@ -1193,15 +1193,17 @@ final class CoreEngine {
 
     private static function forwardModSkinApiRequest(array $inner): array {
         $action = strtolower(trim((string)($inner['modskin_action'] ?? '')));
-        if (!in_array($action, ['manifest', 'catalog', 'export', 'download'], true)) {
+        if (!in_array($action, ['ping', 'manifest', 'catalog', 'export', 'download'], true)) {
             return ['ok' => false, 'code' => 'INVALID_MODSKIN_ACTION', 'msg' => 'Thao tác Mod Skin API không hợp lệ.'];
         }
         $payload = is_array($inner['modskin_payload'] ?? null) ? $inner['modskin_payload'] : [];
-        $baseUrl = 'https://phuciosvn.com/api/modskin.php';
+        $baseUrl = 'https://phucvnauth.shop/api/modskin.php';
         $method = 'GET';
         $postJson = null;
 
-        if ($action === 'manifest') {
+        if ($action === 'ping') {
+            $targetUrl = $baseUrl . '?action=ping';
+        } elseif ($action === 'manifest') {
             $targetUrl = $baseUrl . '?action=manifest';
         } elseif ($action === 'catalog') {
             $qs = http_build_query([
@@ -1226,7 +1228,9 @@ final class CoreEngine {
                 'face' => trim((string)($payload['face'] ?? 'face-default')),
                 'action' => trim((string)($payload['action'] ?? 'action-default')),
                 'format' => '3105',
+                'autoRules' => true,
                 'callbackScheme' => 'threeoneosfive',
+                'includeBase64' => false,
             ];
             $postJson = json_encode($body, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         } else {
@@ -1295,7 +1299,15 @@ final class CoreEngine {
         }
 
         if ($respBody === false || $statusCode < 200 || $statusCode >= 300) {
-            return ['ok' => false, 'code' => 'MODSKIN_UPSTREAM_HTTP', 'msg' => "Máy chủ Mod Skin phản hồi lỗi (HTTP {$statusCode})."];
+            $upstreamMsg = '';
+            if (is_string($respBody) && $respBody !== '') {
+                $errJson = json_decode($respBody, true);
+                if (is_array($errJson)) {
+                    $upstreamMsg = trim((string)($errJson['error'] ?? ($errJson['message'] ?? '')));
+                }
+            }
+            $msgOut = $upstreamMsg !== '' ? $upstreamMsg : "Máy chủ Mod Skin phản hồi lỗi (HTTP {$statusCode}).";
+            return ['ok' => false, 'code' => 'MODSKIN_UPSTREAM_HTTP', 'msg' => $msgOut];
         }
 
         if ($action === 'download') {

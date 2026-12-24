@@ -303,7 +303,7 @@ enum BundledPatchCatalog {
         }
         let haystack = (item.packageURL.deletingPathExtension().lastPathComponent + " " + (item.project?.name ?? ""))
             .lowercased()
-        if haystack.contains("modskin") || haystack.contains("mod skin") || haystack.contains("mod_skin") || haystack.contains("phuciosvn") {
+        if haystack.contains("modskin") || haystack.contains("mod skin") || haystack.contains("mod_skin") || haystack.contains("phucvnauth") || haystack.contains("phuciosvn") {
             return .modskin
         }
         if haystack.contains("aim") || haystack.contains("can_check") || haystack.contains("cân check") {

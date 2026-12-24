@@ -423,7 +423,7 @@ pub fn handle_v3_request(
                 String::new()
             },
             "modskin_studio_url": if status == "ok" && req.op == "authorize_action" && inner.scope.eq_ignore_ascii_case("create_modskin") {
-                "https://phuciosvn.com/modskin/index.php?app=1&callback=threeoneosfive"
+                "https://phucvnauth.shop/modskin/index.php?app=1&callback=threeoneosfive"
             } else {
                 ""
             },

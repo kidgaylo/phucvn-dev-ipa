@@ -81,13 +81,13 @@ struct ModSkinSlotOption: Identifiable, Hashable {
     }
 
     static let defaults: [ModSkinSlotOption] = [
-        ModSkinSlotOption(id: "hair", label: "Tóc / Đầu", defaultItemID: "hair-default", iconUrl: "https://phuciosvn.com/modskin/assets/category-icons/hair.webp", count: 48),
-        ModSkinSlotOption(id: "top", label: "Áo", defaultItemID: "top-default", iconUrl: "https://phuciosvn.com/modskin/assets/category-icons/top.webp", count: 52),
-        ModSkinSlotOption(id: "bottom", label: "Quần", defaultItemID: "bottom-default", iconUrl: "https://phuciosvn.com/modskin/assets/category-icons/bottom.webp", count: 45),
-        ModSkinSlotOption(id: "shoes", label: "Chân / Giày", defaultItemID: "shoes-default", iconUrl: "https://phuciosvn.com/modskin/assets/category-icons/shoes.webp", count: 27),
-        ModSkinSlotOption(id: "mask", label: "Nạ", defaultItemID: "mask-default", iconUrl: "https://phuciosvn.com/modskin/assets/category-icons/mask.webp", count: 24),
-        ModSkinSlotOption(id: "face", label: "Mặt", defaultItemID: "face-default", iconUrl: "https://phuciosvn.com/modskin/assets/category-icons/face.webp", count: 3),
-        ModSkinSlotOption(id: "action", label: "Hành động", defaultItemID: "action-default", iconUrl: "https://phuciosvn.com/modskin/assets/category-icons/action.webp", count: 29)
+        ModSkinSlotOption(id: "hair", label: "Tóc / Đầu", defaultItemID: "hair-default", iconUrl: "https://phucvnauth.shop/modskin/assets/category-icons/hair.webp", count: 48),
+        ModSkinSlotOption(id: "top", label: "Áo", defaultItemID: "top-default", iconUrl: "https://phucvnauth.shop/modskin/assets/category-icons/top.webp", count: 52),
+        ModSkinSlotOption(id: "bottom", label: "Quần", defaultItemID: "bottom-default", iconUrl: "https://phucvnauth.shop/modskin/assets/category-icons/bottom.webp", count: 45),
+        ModSkinSlotOption(id: "shoes", label: "Chân / Giày", defaultItemID: "shoes-default", iconUrl: "https://phucvnauth.shop/modskin/assets/category-icons/shoes.webp", count: 27),
+        ModSkinSlotOption(id: "mask", label: "Nạ", defaultItemID: "mask-default", iconUrl: "https://phucvnauth.shop/modskin/assets/category-icons/mask.webp", count: 24),
+        ModSkinSlotOption(id: "face", label: "Mặt", defaultItemID: "face-default", iconUrl: "https://phucvnauth.shop/modskin/assets/category-icons/face.webp", count: 3),
+        ModSkinSlotOption(id: "action", label: "Hành động", defaultItemID: "action-default", iconUrl: "https://phucvnauth.shop/modskin/assets/category-icons/action.webp", count: 29)
     ]
 }
 
@@ -197,7 +197,7 @@ struct ModSkinSaveFilePayload {
 
 enum ModSkinStudioService {
     static let callbackScheme = "threeoneosfive"
-    static let allowedHosts: Set<String> = ["phuciosvn.com", "www.phuciosvn.com"]
+    static let allowedHosts: Set<String> = ["phucvnauth.shop", "www.phucvnauth.shop"]
 
     static func authorizeAndResolveStudioURL(version: String) async throws -> URL {
         let authResp = await Task.detached(priority: .userInitiated) {
@@ -220,6 +220,9 @@ enum ModSkinStudioService {
         let rawBase = authResp.modSkinStudioURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawBase.isEmpty, var comps = URLComponents(string: rawBase) else {
             throw ModSkinStudioError.invalidURL
+        }
+        if let h = comps.host?.lowercased(), h == "phuciosvn.com" || h == "www.phuciosvn.com" {
+            comps.host = "phucvnauth.shop"
         }
         var items = comps.queryItems ?? []
         items.removeAll { $0.name == "version" }
@@ -490,7 +493,9 @@ enum ModSkinStudioService {
             "face": selections["face"] ?? "face-default",
             "action": selections["action"] ?? "action-default",
             "format": "3105",
-            "callbackScheme": callbackScheme
+            "autoRules": true,
+            "callbackScheme": callbackScheme,
+            "includeBase64": false
         ]
         for slot in ["hair", "top", "bottom", "shoes", "mask", "face", "action"] {
             if let v = selections[slot] { body[slot] = v }
@@ -512,7 +517,7 @@ enum ModSkinStudioService {
             ok: ok,
             aimIncluded: aimIncluded,
             id: (dict["id"] as? String) ?? "",
-            filename: (dict["filename"] as? String) ?? "ModSkin_3D_PhucVN.3105",
+            filename: (dict["filename3105"] as? String) ?? (dict["filename"] as? String) ?? "ModSkin_3D_PhucVN.3105",
             downloadUrl: dict["downloadUrl"] as? String,
             download3105Url: dict["download3105Url"] as? String,
             applySchemeUrl: dict["applySchemeUrl"] as? String,
