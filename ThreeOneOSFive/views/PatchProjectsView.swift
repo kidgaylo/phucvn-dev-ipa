@@ -186,7 +186,7 @@ struct PatchProjectsView: View {
                 }
 
                 ScrollView(showsIndicators: false) {
-                    LazyVStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 18) {
                         if (!hasLocalContent && (store.isBusy || isImportingWallpapers))
                             || (gameProjectItems.isEmpty && store.isLoadingGameCategory(selectedGameCategory)) {
                             loadingState
@@ -244,12 +244,6 @@ struct PatchProjectsView: View {
                                             }
                                         }
                                     }
-                                    .id("\(selectedGameCategory.id)-\(selectedCategory.id)")
-                                    .transition(
-                                        reduceMotion
-                                            ? .opacity
-                                            : .opacity.combined(with: .scale(scale: 0.985))
-                                    )
 
                                     if !uncategorizedProjectItems.isEmpty {
                                         VStack(alignment: .leading, spacing: 12) {
@@ -977,9 +971,7 @@ struct PatchProjectsView: View {
 
     private func selectGameCategory(_ gameCategory: PatchGameCategory) {
         if selectedGameCategory != gameCategory {
-            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84)) {
-                selectedGameCategory = gameCategory
-            }
+            selectedGameCategory = gameCategory
         }
         store.loadBundledCategory(gameCategory)
     }
@@ -994,9 +986,7 @@ struct PatchProjectsView: View {
                     isSelected: selectedCategory == category
                 ) {
                     guard selectedCategory != category else { return }
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84)) {
-                        selectedCategory = category
-                    }
+                    selectedCategory = category
                 }
             }
         }

@@ -140,8 +140,12 @@ final class KeyAuthManager: ObservableObject {
         switch phase {
         case .unlocked(let ticket):
             if !SecCoreBridge.shared.isActiveTicketValid(ticket) {
-                lockWithSessionWipe(message: nil)
-                bootstrap()
+                if let savedKey = KeychainLicenseVault.loadLicenseKey(), !savedKey.isEmpty {
+                    Task { await performActivation(key: savedKey, isAuto: true) }
+                } else {
+                    lockSessionOnly()
+                    bootstrap()
+                }
                 return
             }
             if !isHeartbeatInFlight, Date().timeIntervalSince(lastForegroundHeartbeatAt) >= 10 {
@@ -150,6 +154,10 @@ final class KeyAuthManager: ObservableObject {
             }
         case .checking:
             break
+        case .requiresKey:
+            if let savedKey = KeychainLicenseVault.loadLicenseKey(), !savedKey.isEmpty {
+                bootstrap()
+            }
         default:
             bootstrap()
         }
@@ -293,7 +301,7 @@ final class KeyAuthManager: ObservableObject {
                 licenseExpiresAt = nil
             } else {
                 let secs = min(max(0, resp.license?.remainingSeconds ?? 0), Int64.max / 2)
-                licenseExpiresAt = Date().addingTimeInterval(TimeInterval(secs))
+                licenseExpiresAt = secs > 0 ? Date().addingTimeInterval(TimeInterval(secs)) : nil
             }
             phase = .unlocked(ticket: resp.ticket)
             SecCoreBridge.shared.setRuntimeCrashEnforcementArmed(!resp.securityBypass)
@@ -335,7 +343,11 @@ final class KeyAuthManager: ObservableObject {
                 SecCoreBridge.shared.applyServerSecurityBypass(false)
                 lockWithSessionWipe(tamperMessage: resp.message)
             } else if resp.code == "NO_SESSION" {
-                lockWithSessionWipe(message: resp.message)
+                if let savedKey = KeychainLicenseVault.loadLicenseKey(), !savedKey.isEmpty {
+                    await performActivation(key: savedKey, isAuto: true)
+                } else {
+                    lockWithSessionWipe(message: resp.message)
+                }
             }
             return
         }
@@ -377,7 +389,7 @@ final class KeyAuthManager: ObservableObject {
                 licenseExpiresAt = nil
             } else {
                 let secs = min(max(0, resp.license?.remainingSeconds ?? 0), Int64.max / 2)
-                licenseExpiresAt = Date().addingTimeInterval(TimeInterval(secs))
+                licenseExpiresAt = secs > 0 ? Date().addingTimeInterval(TimeInterval(secs)) : nil
             }
             if case .unlocked(let prevTicket) = phase, prevTicket == resp.ticket {
                 // Keep view identity steady when ticket is unchanged.
@@ -551,7 +563,9 @@ final class KeyAuthManager: ObservableObject {
     private func evaluateContinuousSecurityGuard() {
         let blk = SecCoreBridge.shared.checkBackgroundServerBlock()
         if blk.blocked {
-            KeychainLicenseVault.clearLicenseKey()
+            if blk.code == "DEVICE_BANNED" {
+                KeychainLicenseVault.clearLicenseKey()
+            }
             lockSessionOnly()
             if blk.code == "DEVICE_BANNED" {
                 phase = .deviceBanned(blk.message)
@@ -560,13 +574,19 @@ final class KeyAuthManager: ObservableObject {
             }
             return
         }
-        if case .unlocked = phase {
+        if case .unlocked(let startTicket) = phase {
             Task.detached(priority: .utility) { [weak self] in
                 if !SecCoreBridge.shared.verifyRuntimeGuardCheckpoint(contextCode: 1) {
                     let postBlk = SecCoreBridge.shared.checkBackgroundServerBlock()
                     await MainActor.run {
                         guard let self else { return }
-                        KeychainLicenseVault.clearLicenseKey()
+                        guard case .unlocked(let currentTicket) = self.phase,
+                              currentTicket == startTicket else {
+                            return
+                        }
+                        if postBlk.blocked && postBlk.code == "DEVICE_BANNED" {
+                            KeychainLicenseVault.clearLicenseKey()
+                        }
                         self.lockSessionOnly()
                         if postBlk.blocked && postBlk.code == "DEVICE_BANNED" {
                             self.phase = .deviceBanned(postBlk.message)
@@ -627,6 +647,13 @@ struct KeyGatekeeperView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, AppTheme.pageInset)
                 .padding(.vertical, 34)
+            }
+        }
+        .onAppear {
+            if keyInput.isEmpty,
+               let saved = KeychainLicenseVault.loadLicenseKey(),
+               !saved.isEmpty {
+                keyInput = saved
             }
         }
     }
