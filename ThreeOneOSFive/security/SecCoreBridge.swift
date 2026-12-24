@@ -265,7 +265,7 @@ final class SecCoreBridge {
         let toolHex = SHA256.hash(data: Data(homeToolTitle.utf8))
             .map { String(format: "%02x", $0) }
             .joined()
-        let expectedName = "ead7acb7c0a50bd7265b8f9c51e39468077042afaf482be0ace688c180143fb2"
+        let expectedName = "f0220dd3ec048ffe184d41c3e4b1f76b2d0dd1aa368f0ca4846c8f44e7f7b379"
         let expectedAuthor = "80b160deabe93e0af96e629463fd0b27bb726ad2159de9a0d501f0829febf730"
         let expectedNexus = "4be369e3e5b67bf65f3390857a585360dfaf3ca3d29e30ab765d9d0480f7271e"
         return nameHex == expectedName

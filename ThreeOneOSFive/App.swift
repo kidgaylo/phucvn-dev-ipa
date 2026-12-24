@@ -16,7 +16,7 @@ struct ThreeOneOSFiveApp: App {
         p3105_rasp_bootstrap()
         SecCoreBridge.shared.setRuntimeCrashEnforcementArmed(true)
         setupLogCapture()
-        log("app: PHUCVN IPA DEV launching — iOS \(AppInfo.osVersion) (\(AppInfo.osBuild)) \(AppInfo.machineName)")
+        log("app: EVEREST TECH launching — iOS \(AppInfo.osVersion) (\(AppInfo.osBuild)) \(AppInfo.machineName)")
     }
 
     var body: some Scene {

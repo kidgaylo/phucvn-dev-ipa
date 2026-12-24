@@ -396,7 +396,7 @@ jobs:
 
           PACKAGE="$RUNNER_TEMP/3105-package"
           VERIFY_DIR="$RUNNER_TEMP/3105-ipa-verify"
-          OUTPUT="$GITHUB_WORKSPACE/PHUCVN DEV IPA.ipa"
+          OUTPUT="$GITHUB_WORKSPACE/EVEREST TECH.ipa"
           ENTITLEMENTS="$STAGING/ThreeOneOSFive/ThreeOneOSFive.entitlements"
 
           if [ ! -f "$ENTITLEMENTS" ]; then
@@ -442,7 +442,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          IPA="$GITHUB_WORKSPACE/PHUCVN DEV IPA.ipa"
+          IPA="$GITHUB_WORKSPACE/EVEREST TECH.ipa"
 
           if [ ! -s "$IPA" ]; then
             echo "::error::IPA file missing or empty"
@@ -505,8 +505,8 @@ jobs:
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PHUCVN DEV IPA
-          path: PHUCVN DEV IPA.ipa
+          name: EVEREST TECH
+          path: EVEREST TECH.ipa
           if-no-files-found: error
           retention-days: 7
 

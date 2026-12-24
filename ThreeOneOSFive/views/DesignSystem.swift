@@ -1,10 +1,10 @@
 import SwiftUI
 import UIKit
 
-/// Shared visual language for the PHUCVN IPA DEV interface.
+/// Shared visual language for the EVEREST TECH interface.
 /// Presentation-only components live here; file, patch and device services are untouched.
 enum AppBrand {
-    static let name = "PHUCVN IPA DEV"
+    static let name = "EVEREST TECH"
     static let author = "PHUCVN"
     static let artworkAsset = "BrandArtwork"
 }
