@@ -410,13 +410,13 @@ jobs:
 
           /usr/bin/ditto \
             "$APP" \
-            "$PACKAGE/Payload/3105.app"
+            "$PACKAGE/Payload/EVEREST TECH.app"
 
-          echo "Ad-hoc signing embedded dylib & Payload/3105.app with App Group entitlements..."
-          /usr/bin/codesign -f -s - --timestamp=none "$PACKAGE/Payload/3105.app/Frameworks/libsec_core.dylib"
-          /usr/bin/codesign -f -s - --entitlements "$ENTITLEMENTS" --timestamp=none "$PACKAGE/Payload/3105.app"
-          /usr/bin/codesign --verify --deep --strict "$PACKAGE/Payload/3105.app"
-          /usr/bin/codesign -d --entitlements :- "$PACKAGE/Payload/3105.app" 2>&1 | grep -q "com.apple.security.application-groups"
+          echo "Ad-hoc signing embedded dylib & Payload/EVEREST TECH.app with App Group entitlements..."
+          /usr/bin/codesign -f -s - --timestamp=none "$PACKAGE/Payload/EVEREST TECH.app/Frameworks/libsec_core.dylib"
+          /usr/bin/codesign -f -s - --entitlements "$ENTITLEMENTS" --timestamp=none "$PACKAGE/Payload/EVEREST TECH.app"
+          /usr/bin/codesign --verify --deep --strict "$PACKAGE/Payload/EVEREST TECH.app"
+          /usr/bin/codesign -d --entitlements :- "$PACKAGE/Payload/EVEREST TECH.app" 2>&1 | grep -q "com.apple.security.application-groups"
 
           cd "$PACKAGE"
 
@@ -427,9 +427,9 @@ jobs:
           echo "Verifying entitlements & sealed dylib inside packaged IPA..."
           mkdir -p "$VERIFY_DIR"
           /usr/bin/unzip -q "$OUTPUT" -d "$VERIFY_DIR"
-          /usr/bin/codesign --verify --deep --strict "$VERIFY_DIR/Payload/3105.app"
-          python3 "$STAGING/scripts/macho_hash.py" verify-seal "$VERIFY_DIR/Payload/3105.app/Frameworks/libsec_core.dylib"
-          IPA_ENTITLEMENTS=$(/usr/bin/codesign -d --entitlements :- "$VERIFY_DIR/Payload/3105.app" 2>&1)
+          /usr/bin/codesign --verify --deep --strict "$VERIFY_DIR/Payload/EVEREST TECH.app"
+          python3 "$STAGING/scripts/macho_hash.py" verify-seal "$VERIFY_DIR/Payload/EVEREST TECH.app/Frameworks/libsec_core.dylib"
+          IPA_ENTITLEMENTS=$(/usr/bin/codesign -d --entitlements :- "$VERIFY_DIR/Payload/EVEREST TECH.app" 2>&1)
           echo "$IPA_ENTITLEMENTS"
           echo "$IPA_ENTITLEMENTS" | grep -q "com.apple.security.application-groups"
           rm -rf "$VERIFY_DIR"
@@ -451,16 +451,16 @@ jobs:
 
           IPA_LIST=$(/usr/bin/unzip -l "$IPA")
           echo "$IPA_LIST" | grep -E \
-            'Payload/3105\.app/(Info\.plist|3105|GameEndpointsConfig\.json|GameVariantsConfig\.plist|GameModulesCatalog\.json|Frameworks/libsec_core\.dylib|_CodeSignature/CodeResources)$'
+            'Payload/EVEREST TECH\.app/(Info\.plist|3105|GameEndpointsConfig\.json|GameVariantsConfig\.plist|GameModulesCatalog\.json|Frameworks/libsec_core\.dylib|_CodeSignature/CodeResources)$'
 
           for req in \
-            "Payload/3105.app/Info.plist" \
-            "Payload/3105.app/3105" \
-            "Payload/3105.app/GameEndpointsConfig.json" \
-            "Payload/3105.app/GameVariantsConfig.plist" \
-            "Payload/3105.app/GameModulesCatalog.json" \
-            "Payload/3105.app/Frameworks/libsec_core.dylib" \
-            "Payload/3105.app/_CodeSignature/CodeResources"; do
+            "Payload/EVEREST TECH.app/Info.plist" \
+            "Payload/EVEREST TECH.app/3105" \
+            "Payload/EVEREST TECH.app/GameEndpointsConfig.json" \
+            "Payload/EVEREST TECH.app/GameVariantsConfig.plist" \
+            "Payload/EVEREST TECH.app/GameModulesCatalog.json" \
+            "Payload/EVEREST TECH.app/Frameworks/libsec_core.dylib" \
+            "Payload/EVEREST TECH.app/_CodeSignature/CodeResources"; do
             if ! echo "$IPA_LIST" | grep -Fq "$req"; then
               echo "::error::Missing required entry in IPA: $req"
               exit 1
