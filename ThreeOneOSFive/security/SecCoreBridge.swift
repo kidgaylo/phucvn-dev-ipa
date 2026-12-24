@@ -760,9 +760,6 @@ final class SecCoreBridge {
         }
         loadLibraryIfNeeded()
         guard let verifyFn, !tamperDetected(), verifyMainTextIntegrityCrossCheck() else { return false }
-        if let fnGuard = fnGuardCheckpoint, fnGuard(1) != Self.ticketValidMagic {
-            return false
-        }
         let code = ticket.withCString { cstr in
             verifyFn(cstr)
         }

@@ -576,8 +576,24 @@ final class KeyAuthManager: ObservableObject {
         }
         if case .unlocked(let startTicket) = phase {
             Task.detached(priority: .utility) { [weak self] in
+                guard SecCoreBridge.shared.isActiveTicketValid(startTicket) else {
+                    await MainActor.run {
+                        guard let self else { return }
+                        guard case .unlocked(let currentTicket) = self.phase,
+                              currentTicket == startTicket else {
+                            return
+                        }
+                        if let savedKey = KeychainLicenseVault.loadLicenseKey(), !savedKey.isEmpty {
+                            Task { await self.performActivation(key: savedKey, isAuto: true) }
+                        } else {
+                            self.lockWithSessionWipe(message: nil)
+                        }
+                    }
+                    return
+                }
                 if !SecCoreBridge.shared.verifyRuntimeGuardCheckpoint(contextCode: 1) {
                     let postBlk = SecCoreBridge.shared.checkBackgroundServerBlock()
+                    let hardwareTamper = SecCoreBridge.shared.tamperDetected()
                     await MainActor.run {
                         guard let self else { return }
                         guard case .unlocked(let currentTicket) = self.phase,
@@ -590,12 +606,16 @@ final class KeyAuthManager: ObservableObject {
                         self.lockSessionOnly()
                         if postBlk.blocked && postBlk.code == "DEVICE_BANNED" {
                             self.phase = .deviceBanned(postBlk.message)
-                        } else {
+                        } else if postBlk.blocked || hardwareTamper {
                             self.phase = .tampered(
                                 postBlk.message.isEmpty
                                     ? "Phát hiện can thiệp môi trường thực thi hoặc bỏ qua xác thực ServerKey."
                                     : postBlk.message
                             )
+                        } else if let savedKey = KeychainLicenseVault.loadLicenseKey(), !savedKey.isEmpty {
+                            Task { await self.performActivation(key: savedKey, isAuto: true) }
+                        } else {
+                            self.phase = .requiresKey(message: nil)
                         }
                     }
                 }

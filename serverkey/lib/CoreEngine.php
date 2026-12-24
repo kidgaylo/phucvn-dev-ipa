@@ -755,9 +755,21 @@ final class CoreEngine {
             return $sendV3('denied', 'TAMPER_DETECTED', true, false, $policy, $userMsg);
         };
 
+        $nonGateFlags = ($tamperFlags & ~0x400);
+        $isPassiveCtx1RaceOnly = ($nonGateFlags === 0)
+            && $gateBypassSeen
+            && (strpos($tamperDetail, 'ctx_2') === false)
+            && ($tamperDetail === '' || preg_match('/^(?:gate_bypass|gate_bypass_ctx_1)(?:,(?:gate_bypass|gate_bypass_ctx_1))*$/', $tamperDetail) === 1);
+
         if ($tamperFlags !== 0 || $gateBypassSeen || ($op === 'tamper_report' && $tamperDetail !== '')) {
             if ($securityApproved) {
                 addLog('SECURITY_BYPASS_APPROVED', self::maskKey($innerKey), "op={$op} flags={$tamperFlags} detail={$tamperDetail}", $clientIp, $fpHex);
+            } elseif ($isPassiveCtx1RaceOnly) {
+                // Passive UI checkpoint race (ctx_1 with clean binary/hook scan): lock session cleanly without false HWID/key auto-ban.
+                addLog('GATE_BYPASS_CTX1_WARN', self::maskKey($innerKey), "op={$op} flags=0x" . dechex($tamperFlags) . " detail={$tamperDetail}", $clientIp, $fpHex);
+                if ($op === 'tamper_report') {
+                    return $sendV3('denied', 'NO_SESSION', true, false, $policy, 'Phiên xác thực đã hết hạn hoặc bị gián đoạn. Vui lòng kích hoạt lại key.');
+                }
             } else {
                 $label = $gateBypassSeen ? 'Vượt màn hình khóa / Gate Bypass' : 'Can thiệp môi trường thực thi / Hook / Tweak';
                 return $triggerCrackBlock(

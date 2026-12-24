@@ -9,7 +9,7 @@ use obfstr::obfstr;
 use rand::rngs::OsRng;
 use rand::RngCore;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
@@ -23,6 +23,7 @@ const BYPASS_STATE_APPROVED: u8 = 2;
 
 static RUNTIME_INTEGRITY_WORD: AtomicU64 = AtomicU64::new(TAMPER_CLEAN_MARKER);
 static SECURITY_BYPASS_STATE: AtomicU8 = AtomicU8::new(BYPASS_STATE_PENDING);
+static HAS_EVER_UNLOCKED_IN_PROCESS: AtomicBool = AtomicBool::new(false);
 
 /// Thread-safe encrypted/masked vault holding session & V4 bundle keys only while genuinely authorized.
 pub struct ProtectedVault {
@@ -140,6 +141,10 @@ pub fn is_any_vault_active() -> bool {
     with_vault_in(VaultSlot::App, |v| v.active) || with_vault_in(VaultSlot::Menu, |v| v.active)
 }
 
+pub fn has_ever_unlocked_in_process() -> bool {
+    HAS_EVER_UNLOCKED_IN_PROCESS.load(Ordering::SeqCst)
+}
+
 #[inline(always)]
 pub fn is_runtime_tamper_latched() -> bool {
     if is_security_bypass_approved() {
@@ -246,6 +251,7 @@ pub fn activate_vault_session_in(
         v.is_permanent = payload.license.is_permanent;
         v.active = true;
     });
+    HAS_EVER_UNLOCKED_IN_PROCESS.store(true, Ordering::SeqCst);
 
     Ok(full_ticket)
 }

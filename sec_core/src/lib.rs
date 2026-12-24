@@ -569,7 +569,9 @@ unsafe fn activate_for_slot(slot: sabotage::VaultSlot, key_cstr: *const c_char) 
     let res = match execute_v3_exchange_flattened(slot, obfstr!("activate"), &key_owned) {
         Ok(json_s) => to_c_string(json_s),
         Err(e) => {
-            sabotage::wipe_vault_slot(slot, false);
+            if !matches!(e, ExchangeFailure::Network(_)) {
+                sabotage::wipe_vault_slot(slot, false);
+            }
             to_c_string(e.into_error_json(true))
         }
     };
@@ -962,7 +964,18 @@ pub extern "C" fn sec_core_guard_checkpoint(ctx_code: u32) -> i32 {
         return 0;
     }
     let scan = perform_flattened_tamper_scan(false);
-    let gate_bypass = ctx_code >= 1 && !sabotage::is_any_vault_active();
+    let vault_inactive = !sabotage::is_any_vault_active();
+    // Only classify inactive vault as a crack Gate Bypass if either:
+    // - ctx_code >= 2 (privileged Apply/ModSkin action entered with inactive vault), or
+    // - ctx_code == 1 (UI root checkpoint) and no verified ServerKey unlock EVER occurred in this process.
+    // Passive ctx_code == 1 checks racing with normal expiry/network/logout vault wipes return 0 cleanly.
+    let gate_bypass = if ctx_code >= 2 {
+        vault_inactive
+    } else if ctx_code == 1 {
+        vault_inactive && !sabotage::has_ever_unlocked_in_process()
+    } else {
+        false
+    };
     if gate_bypass {
         GATE_BYPASS_LATCHED.store(true, Ordering::SeqCst);
         record_client_tamper_detail(&format!("gate_bypass_ctx_{ctx_code}"));
@@ -977,6 +990,9 @@ pub extern "C" fn sec_core_guard_checkpoint(ctx_code: u32) -> i32 {
         std::thread::spawn(move || {
             send_tamper_report_beacon(flags, &detail, gate_bypass);
         });
+        return 0;
+    }
+    if vault_inactive && ctx_code >= 1 {
         return 0;
     }
     TICKET_VALID_MAGIC
