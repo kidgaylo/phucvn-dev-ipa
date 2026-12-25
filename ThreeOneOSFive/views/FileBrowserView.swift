@@ -144,12 +144,10 @@ struct FileBrowserView: View {
             )
         )
         .toolbar {
-            if let filesTabSession {
-                ToolbarItem(placement: .navigationBarTrailing) {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                if let filesTabSession {
                     FilesTabToolbarButton(session: filesTabSession)
                 }
-            }
-            ToolbarItem(placement: .navigationBarTrailing) {
                 sortMenu
             }
             ToolbarItem(placement: .navigationBarTrailing) {

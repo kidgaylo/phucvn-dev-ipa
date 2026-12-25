@@ -206,16 +206,16 @@ struct CleanerView: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
-        if !records.isEmpty {
-            ToolbarItem(placement: .navigationBarLeading) {
+        ToolbarItem(placement: .navigationBarLeading) {
+            if records.isEmpty {
+                refreshButton
+            } else {
                 selectionMenu
             }
-            ToolbarItemGroup(placement: .navigationBarTrailing) {
+        }
+        ToolbarItemGroup(placement: .navigationBarTrailing) {
+            if !records.isEmpty {
                 sortMenu
-                refreshButton
-            }
-        } else {
-            ToolbarItem(placement: .navigationBarLeading) {
                 refreshButton
             }
         }
