@@ -8,7 +8,7 @@ struct FilesTabSwitcherView: View {
     @State private var renameText = ""
 
     var body: some View {
-        NavigationStack {
+        AppNavigationStack {
             List {
                 ForEach(session.tabs) { tab in
                     Button {
@@ -35,11 +35,11 @@ struct FilesTabSwitcherView: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
+            .appHiddenScrollBackground()
             .background { AppPageBackground() }
             .navigationTitle(language.text("browser.tabs"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(AppTheme.pageBackground.opacity(0.94), for: .navigationBar)
+            .appNavigationBarBackground(AppTheme.pageBackground.opacity(0.94))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(language.text("common.done")) { dismiss() }

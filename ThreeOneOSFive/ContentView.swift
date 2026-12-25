@@ -92,39 +92,55 @@ struct ContentView: View {
         .patchStorePresentation(patchStore)
     }
 
+    @ViewBuilder
     private var regularLayout: some View {
-        NavigationSplitView {
-            List {
-                ForEach(featureVisibility.visibleSections) { section in
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            selectSection(section.rawValue)
-                        }
-                    } label: {
-                        Label(language.text(section.titleKey), systemImage: section.systemImage)
-                            .fontWeight(section.rawValue == tabNavigation.selectedTab ? .semibold : .regular)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .listRowBackground(
-                        section.rawValue == tabNavigation.selectedTab
-                            ? AppTheme.accent.opacity(0.14)
-                            : Color.clear
-                    )
-                    .accessibilityAddTraits(
-                        section.rawValue == tabNavigation.selectedTab ? .isSelected : []
-                    )
-                }
+        if #available(iOS 16.0, *) {
+            NavigationSplitView {
+                regularSidebarList
+                    .navigationTitle(AppBrand.name)
+                    .navigationSplitViewColumnWidth(min: 210, ideal: 240, max: 300)
+            } detail: {
+                sectionContent(selectedVisibleSection)
+                    .id(selectedVisibleSection.rawValue)
             }
-            .navigationTitle(AppBrand.name)
-            .navigationSplitViewColumnWidth(min: 210, ideal: 240, max: 300)
-        } detail: {
-            sectionContent(selectedVisibleSection)
-                .id(selectedVisibleSection.rawValue)
+            .navigationSplitViewStyle(.balanced)
+            .patchStorePresentation(patchStore)
+        } else {
+            NavigationView {
+                regularSidebarList
+                    .navigationTitle(AppBrand.name)
+                sectionContent(selectedVisibleSection)
+                    .id(selectedVisibleSection.rawValue)
+            }
+            .navigationViewStyle(.columns)
+            .patchStorePresentation(patchStore)
         }
-        .navigationSplitViewStyle(.balanced)
-        .patchStorePresentation(patchStore)
+    }
+
+    private var regularSidebarList: some View {
+        List {
+            ForEach(featureVisibility.visibleSections) { section in
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        selectSection(section.rawValue)
+                    }
+                } label: {
+                    Label(language.text(section.titleKey), systemImage: section.systemImage)
+                        .appFontWeight(section.rawValue == tabNavigation.selectedTab ? .semibold : .regular)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(
+                    section.rawValue == tabNavigation.selectedTab
+                        ? AppTheme.accent.opacity(0.14)
+                        : Color.clear
+                )
+                .accessibilityAddTraits(
+                    section.rawValue == tabNavigation.selectedTab ? .isSelected : []
+                )
+            }
+        }
     }
 
     @ViewBuilder

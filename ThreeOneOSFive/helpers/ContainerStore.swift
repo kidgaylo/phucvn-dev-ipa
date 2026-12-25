@@ -98,8 +98,18 @@ enum ContainerStore {
     private static let resolvedContainerCachePrefix = "3105.resolvedContainer."
 
     static var hasDirectContainerAccess: Bool {
-        KernelExploit.hasSandboxAccess()
-            || access(ContainerDiscoveryMerger.canonicalPath(appDataRoot), R_OK) == 0
+        if KernelExploit.hasSandboxAccess() {
+            return true
+        }
+        let canonicalRoot = canonicalPathOrSelf(appDataRoot)
+        guard access(canonicalRoot, R_OK) == 0 else {
+            return false
+        }
+        return (try? FileManager.default.contentsOfDirectory(atPath: canonicalRoot)) != nil
+    }
+
+    private static func canonicalPathOrSelf(_ path: String) -> String {
+        ContainerDiscoveryMerger.canonicalPath(path)
     }
 
     static var supportsWorseQueryOnCurrentOS: Bool {

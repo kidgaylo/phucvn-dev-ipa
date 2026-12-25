@@ -6,6 +6,7 @@ struct LogView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appLanguage) private var language
     @State private var copied = false
+    @State private var showShareSheet = false
 
     private var shareText: String {
         var lines: [String] = []
@@ -18,7 +19,7 @@ struct LogView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        AppNavigationStack {
             Group {
                 if appLog.entries.isEmpty {
                     VStack(spacing: 14) {
@@ -83,7 +84,7 @@ struct LogView: View {
             .background(AppPageBackground())
             .navigationTitle(language.text("logs.title"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(AppTheme.pageBackground.opacity(0.94), for: .navigationBar)
+            .appNavigationBarBackground(AppTheme.pageBackground.opacity(0.94))
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button(language.text("logs.clear"), role: .destructive) { appLog.entries.removeAll() }
@@ -100,15 +101,28 @@ struct LogView: View {
                     .disabled(appLog.entries.isEmpty)
                     .accessibilityLabel(language.text("logs.copy"))
 
-                    ShareLink(item: shareText) {
-                        Image(systemName: "square.and.arrow.up")
+                    if #available(iOS 16.0, *) {
+                        ShareLink(item: shareText) {
+                            Image(systemName: "square.and.arrow.up")
+                        }
+                        .disabled(appLog.entries.isEmpty)
+                        .accessibilityLabel(language.text("logs.share"))
+                    } else {
+                        Button {
+                            showShareSheet = true
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                        }
+                        .disabled(appLog.entries.isEmpty)
+                        .accessibilityLabel(language.text("logs.share"))
                     }
-                    .disabled(appLog.entries.isEmpty)
-                    .accessibilityLabel(language.text("logs.share"))
 
                     Button(language.text("common.done")) { dismiss() }
-                        .fontWeight(.semibold)
+                        .appFontWeight(.semibold)
                 }
+            }
+            .sheet(isPresented: $showShareSheet) {
+                AppActivityShareSheet(items: [shareText])
             }
         }
     }

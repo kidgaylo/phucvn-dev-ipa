@@ -211,7 +211,7 @@ jobs:
 
           python3 "$STAGING/scripts/obfuscate_build.py" "${OBF_ARGS[@]}"
 
-          export IPHONEOS_DEPLOYMENT_TARGET=16.0
+          export IPHONEOS_DEPLOYMENT_TARGET=15.0
           cargo build \
             --release \
             --manifest-path "$STAGING/sec_core/Cargo.toml" \

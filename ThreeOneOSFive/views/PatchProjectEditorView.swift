@@ -45,7 +45,7 @@ struct PatchProjectEditorView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        AppNavigationStack {
             Form {
                 Section(language.text("patch.project")) {
                     TextField(language.text("patch.project_name"), text: $name)
@@ -58,7 +58,7 @@ struct PatchProjectEditorView: View {
                 if existingProject == nil {
                     Section {
                         if let capturedBundle = initialDraft?.bundleIdentifiers.first {
-                            LabeledContent(language.text("patch.target_bundle")) {
+                            AppLabeledContent(language.text("patch.target_bundle")) {
                                 Text(capturedBundle)
                                     .font(.caption.monospaced())
                                     .foregroundStyle(.secondary)
@@ -104,7 +104,7 @@ struct PatchProjectEditorView: View {
                             }
                         }
                         if !directories.isEmpty {
-                            LabeledContent(language.text("patch.folders")) {
+                            AppLabeledContent(language.text("patch.folders")) {
                                 Text("\(directories.count)")
                                     .foregroundStyle(.secondary)
                             }
@@ -157,7 +157,7 @@ struct PatchProjectEditorView: View {
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
+            .appHiddenScrollBackground()
             .background { AppPageBackground() }
             .tint(AppTheme.accent)
             .navigationTitle(language.text(existingProject == nil ? "patch.new" : "patch.edit"))
@@ -304,7 +304,7 @@ struct PatchRuleEditorView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        AppNavigationStack {
             Form {
                 Section {
                     TextField("com.example.app", text: $bundleID)
@@ -357,7 +357,7 @@ struct PatchRuleEditorView: View {
                         }
                     }
                     if !replacementFilename.isEmpty {
-                        LabeledContent(
+                        AppLabeledContent(
                             language.text("patch.file_size"),
                             value: ByteCountFormatter.string(
                                 fromByteCount: Int64(replacementData.count),
@@ -374,7 +374,7 @@ struct PatchRuleEditorView: View {
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
+            .appHiddenScrollBackground()
             .background { AppPageBackground() }
             .tint(AppTheme.accent)
             .navigationTitle(language.text(originalRule == nil ? "patch.add_rule" : "patch.edit_rule"))

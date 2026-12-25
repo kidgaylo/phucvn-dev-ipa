@@ -684,7 +684,7 @@ struct KeyGatekeeperView: View {
             VStack(spacing: 6) {
                 Text(AppBrand.name)
                     .font(.system(size: 23, weight: .heavy, design: .rounded))
-                    .tracking(-0.4)
+                    .appTracking(-0.4)
                     .foregroundStyle(
                         LinearGradient(
                             colors: [.white, AppTheme.goldSoft],
@@ -982,7 +982,7 @@ struct KeyGatekeeperView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(language.text("gate.device_id_label"))
                         .font(.system(size: 9, weight: .bold, design: .rounded))
-                        .tracking(1.1)
+                        .appTracking(1.1)
                         .foregroundStyle(AppTheme.accentSoft)
                     Text(manager.deviceFP)
                         .font(.system(size: 10, weight: .medium, design: .monospaced))

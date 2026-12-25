@@ -46,19 +46,19 @@ struct CleanerView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        AppNavigationStack {
             VStack(spacing: 0) {
                 cleanerHeading
                 cleanerList
                     .listStyle(.insetGrouped)
-                    .scrollContentBackground(.hidden)
+                    .appHiddenScrollBackground()
                     .background { AppPageBackground() }
                     .tint(AppTheme.accent)
             }
             .background { AppPageBackground() }
             .navigationTitle(language.text("cleaner.title"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(AppTheme.pageBackground.opacity(0.94), for: .navigationBar)
+            .appNavigationBarBackground(AppTheme.pageBackground.opacity(0.94))
             .toolbar { toolbarContent }
             .alert(item: $activeAlert, content: alert(for:))
             .onAppear {
@@ -81,7 +81,7 @@ struct CleanerView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(language.text("cleaner.heading_title"))
                         .font(.system(size: 25, weight: .bold, design: .rounded))
-                        .tracking(-0.55)
+                        .appTracking(-0.55)
                         .foregroundStyle(.white)
                     Text(language.text("cleaner.heading_subtitle"))
                         .font(.system(size: 11, weight: .medium))
@@ -117,11 +117,11 @@ struct CleanerView: View {
 
     private var summarySection: some View {
         Section {
-            LabeledContent(language.text("cleaner.available")) {
+            AppLabeledContent(language.text("cleaner.available")) {
                 Text(sizeText(totalAvailableBytes))
                     .monospacedDigit()
             }
-            LabeledContent(language.text("cleaner.selected")) {
+            AppLabeledContent(language.text("cleaner.selected")) {
                 Text(language.text("cleaner.selected_summary", Int64(selectedBundleIDs.count), sizeText(selectedBytes)))
                     .monospacedDigit()
             }
@@ -299,7 +299,7 @@ struct CleanerView: View {
                         ? language.text("cleaner.cleaning")
                         : language.text("cleaner.clean_button", sizeText(selectedBytes))
                 )
-                .fontWeight(.semibold)
+                .appFontWeight(.semibold)
             }
             .frame(maxWidth: .infinity, minHeight: 44)
         }

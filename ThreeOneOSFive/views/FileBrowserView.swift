@@ -36,6 +36,7 @@ struct FileBrowserView: View {
     @State private var transferSession: FileTransferSession?
     @State private var transferConflict: FileTransferConflict?
     @State private var deleteTargets: [FileEntry] = []
+    @State private var legacyShareItem: AppShareURLItem?
     @AppStorage(FileBrowserSortOrder.storageKey)
     private var sortOrderRaw = FileBrowserSortOrder.nameAscending.rawValue
 
@@ -111,10 +112,10 @@ struct FileBrowserView: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
+            .appHiddenScrollBackground()
             .background { AppPageBackground() }
             .environment(\.defaultMinListRowHeight, AppTheme.fileRowHeight)
-            .scrollDismissesKeyboard(.interactively)
+            .appScrollDismissesKeyboardInteractively()
             .overlay {
                 Group {
                     switch overlayState {
@@ -136,16 +137,12 @@ struct FileBrowserView: View {
         .background { AppPageBackground() }
         .navigationTitle(currentPath == containerPath ? title : (currentPath as NSString).lastPathComponent)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(AppTheme.pageBackground.opacity(0.94), for: .navigationBar)
-        .navigationDestination(for: FileBrowserDestination.self) { destination in
-            FileBrowserView(
-                containerPath: destination.containerPath,
-                startPath: destination.startPath,
-                title: destination.title,
-                bundleID: destination.bundleID,
+        .appNavigationBarBackground(AppTheme.pageBackground.opacity(0.94))
+        .modifier(
+            FileBrowserDestinationModifier(
                 filesTabSession: filesTabSession
             )
-        }
+        )
         .toolbar {
             if let filesTabSession {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -257,6 +254,9 @@ struct FileBrowserView: View {
             )
             .ignoresSafeArea()
         }
+        .sheet(item: $legacyShareItem) { item in
+            AppActivityShareSheet(items: [item.url])
+        }
         .sheet(isPresented: $isShowingImportPicker) {
             FileDocumentPicker(
                 allowsMultipleSelection: true,
@@ -271,6 +271,9 @@ struct FileBrowserView: View {
                 }
             )
             .ignoresSafeArea()
+        }
+        .sheet(item: $legacyShareItem) { item in
+            AppActivityShareSheet(items: [item.url])
         }
         .overlay {
             ZStack {
@@ -489,18 +492,34 @@ struct FileBrowserView: View {
             .buttonStyle(.plain)
             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 12))
         } else if entry.isDirectory {
-            NavigationLink(
-                value: FileBrowserDestination(
-                    containerPath: containerPath,
-                    startPath: entry.path,
-                    title: entry.name,
-                    bundleID: bundleID
-                )
-            ) {
-                FileEntryRow(entry: entry, language: language, selectionState: nil)
+            if #available(iOS 16.0, *) {
+                NavigationLink(
+                    value: FileBrowserDestination(
+                        containerPath: containerPath,
+                        startPath: entry.path,
+                        title: entry.name,
+                        bundleID: bundleID
+                    )
+                ) {
+                    FileEntryRow(entry: entry, language: language, selectionState: nil)
+                }
+                .contextMenu { fileActions(for: entry) }
+                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 12))
+            } else {
+                NavigationLink {
+                    FileBrowserView(
+                        containerPath: containerPath,
+                        startPath: entry.path,
+                        title: entry.name,
+                        bundleID: bundleID,
+                        filesTabSession: filesTabSession
+                    )
+                } label: {
+                    FileEntryRow(entry: entry, language: language, selectionState: nil)
+                }
+                .contextMenu { fileActions(for: entry) }
+                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 12))
             }
-            .contextMenu { fileActions(for: entry) }
-            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 12))
         } else {
             NavigationLink {
                 FileQuickLookView(file: entry)
@@ -539,8 +558,16 @@ struct FileBrowserView: View {
         } label: {
             Label(language.text("browser.move"), systemImage: "folder")
         }
-        ShareLink(item: URL(fileURLWithPath: entry.path)) {
-            Label(language.text("browser.share"), systemImage: "square.and.arrow.up")
+        if #available(iOS 16.0, *) {
+            ShareLink(item: URL(fileURLWithPath: entry.path)) {
+                Label(language.text("browser.share"), systemImage: "square.and.arrow.up")
+            }
+        } else {
+            Button {
+                legacyShareItem = AppShareURLItem(url: URL(fileURLWithPath: entry.path))
+            } label: {
+                Label(language.text("browser.share"), systemImage: "square.and.arrow.up")
+            }
         }
         Divider()
         if bundleID != nil {
@@ -1805,6 +1832,7 @@ struct FileQuickLookView: View {
     @State private var previewURL: URL?
     @State private var previewDirectory: URL?
     @State private var previewFailed = false
+    @State private var legacyShareItem: AppShareURLItem?
 
     var body: some View {
         Group {
@@ -1833,11 +1861,22 @@ struct FileQuickLookView: View {
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 if let previewURL {
-                    ShareLink(item: previewURL) {
-                        Image(systemName: "square.and.arrow.up")
+                    if #available(iOS 16.0, *) {
+                        ShareLink(item: previewURL) {
+                            Image(systemName: "square.and.arrow.up")
+                        }
+                    } else {
+                        Button {
+                            legacyShareItem = AppShareURLItem(url: previewURL)
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                        }
                     }
                 }
             }
+        }
+        .sheet(item: $legacyShareItem) { item in
+            AppActivityShareSheet(items: [item.url])
         }
         .task(id: file.id) {
             let sourceURL = URL(fileURLWithPath: file.path)
@@ -1937,6 +1976,26 @@ private struct FileQuickLookController: UIViewControllerRepresentable {
             previewItemAt index: Int
         ) -> any QLPreviewItem {
             url as NSURL
+        }
+    }
+}
+
+private struct FileBrowserDestinationModifier: ViewModifier {
+    let filesTabSession: FilesTabSession?
+
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, *) {
+            content.navigationDestination(for: FileBrowserDestination.self) { destination in
+                FileBrowserView(
+                    containerPath: destination.containerPath,
+                    startPath: destination.startPath,
+                    title: destination.title,
+                    bundleID: destination.bundleID,
+                    filesTabSession: filesTabSession
+                )
+            }
+        } else {
+            content
         }
     }
 }

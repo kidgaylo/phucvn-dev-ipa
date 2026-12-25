@@ -67,7 +67,7 @@ struct ModSkinStudioView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        AppNavigationStack {
             configuredNavigationBody
         }
         .tint(AppTheme.gold)

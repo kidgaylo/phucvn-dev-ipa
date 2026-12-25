@@ -191,7 +191,7 @@ struct OnboardingView: View {
             AppLogo(size: 104)
             Text(AppBrand.name)
                 .font(.system(size: 25, weight: .heavy, design: .rounded))
-                .tracking(-0.6)
+                .appTracking(-0.6)
                 .foregroundStyle(.primary)
 
             VStack(spacing: 9) {
@@ -251,13 +251,14 @@ struct OnboardingView: View {
                             .foregroundStyle(.secondary)
                     }
                     ForEach(ExploitSupportPolicy.verifiedIOS27Builds, id: \.build) { v in
-                        ViewThatFits(in: .horizontal) {
+                        AppAdaptiveStack {
                             HStack(spacing: 12) {
                                 Text(v.label)
                                 Spacer()
                                 Text(v.build)
                                     .font(.caption.monospaced().weight(.medium))
                             }
+                        } secondary: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(v.label)
                                 Text(v.build)
@@ -346,7 +347,7 @@ struct OnboardingView: View {
     }
 
     private func versionRow(icon: String, title: String, value: String, color: Color) -> some View {
-        ViewThatFits(in: .horizontal) {
+        AppAdaptiveStack {
             HStack(spacing: 10) {
                 Image(systemName: icon).foregroundStyle(color)
                 Text(title).fontWeight(.semibold)
@@ -355,6 +356,7 @@ struct OnboardingView: View {
                     .font(.subheadline.monospaced())
                     .foregroundStyle(.secondary)
             }
+        } secondary: {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 10) {
                     Image(systemName: icon)
@@ -394,10 +396,11 @@ struct OnboardingView: View {
 
     private var controls: some View {
         VStack(spacing: 12) {
-            ViewThatFits(in: .horizontal) {
+            AppAdaptiveStack {
                 HStack(spacing: 12) {
                     controlButtons
                 }
+            } secondary: {
                 VStack(spacing: 10) {
                     controlButtons
                 }

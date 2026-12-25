@@ -69,61 +69,78 @@ struct AppDataBrowserView: View {
             .id(tabSession.selectedTabID)
     }
 
+    @ViewBuilder
     private func navigationContent(tabID: UUID) -> some View {
-        NavigationStack(path: navigationPath(for: tabID)) {
-            appList
-                .navigationTitle("")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbarBackground(AppTheme.pageBackground.opacity(0.96), for: .navigationBar)
-                .toolbar {
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        FilesTabToolbarButton(session: $tabSession)
+        if #available(iOS 16.0, *) {
+            NavigationStack(path: navigationPath(for: tabID)) {
+                configuredAppList
+                    .navigationDestination(for: FileBrowserDestination.self) { destination in
+                        destinationView(for: destination)
                     }
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        Button { reload() } label: {
-                            if isResolving {
-                                ProgressView()
-                            } else {
-                                Image(systemName: "arrow.clockwise")
-                            }
+            }
+        } else {
+            NavigationView {
+                configuredAppList
+            }
+            .navigationViewStyle(.stack)
+        }
+    }
+
+    private var configuredAppList: some View {
+        appList
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+            .appNavigationBarBackground(AppTheme.pageBackground.opacity(0.96))
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    FilesTabToolbarButton(session: $tabSession)
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button { reload() } label: {
+                        if isResolving {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "arrow.clockwise")
                         }
-                        .disabled(isResolving)
-                        .accessibilityLabel(language.text("browser.retry"))
                     }
-                    AppUtilityToolbar(
-                        language: language,
-                        onOpenSettings: onOpenSettings,
-                        onOpenLogs: onOpenLogs
-                    )
+                    .disabled(isResolving)
+                    .accessibilityLabel(language.text("browser.retry"))
                 }
-                .onAppear {
-                    if workspaceURL == nil {
-                        workspaceURL = try? PatchWorkspaceService.documentsRootURL()
-                        _ = try? PatchWorkspaceService.patchesRootURL()
-                    }
-                    if isActive, !hasLoaded {
-                        hasLoaded = true
-                        reload()
-                    }
+                AppUtilityToolbar(
+                    language: language,
+                    onOpenSettings: onOpenSettings,
+                    onOpenLogs: onOpenLogs
+                )
+            }
+            .onAppear {
+                if workspaceURL == nil {
+                    workspaceURL = try? PatchWorkspaceService.documentsRootURL()
+                    _ = try? PatchWorkspaceService.patchesRootURL()
                 }
-                .navigationDestination(for: FileBrowserDestination.self) { destination in
-                    if destination.startPath == destination.containerPath {
-                        FileBrowserView(
-                            containerPath: destination.containerPath,
-                            title: destination.title,
-                            bundleID: destination.bundleID,
-                            filesTabSession: $tabSession
-                        )
-                    } else {
-                        FileBrowserView(
-                            containerPath: destination.containerPath,
-                            startPath: destination.startPath,
-                            title: destination.title,
-                            bundleID: destination.bundleID,
-                            filesTabSession: $tabSession
-                        )
-                    }
+                if isActive, !hasLoaded {
+                    hasLoaded = true
+                    reload()
                 }
+            }
+    }
+
+    @ViewBuilder
+    private func destinationView(for destination: FileBrowserDestination) -> some View {
+        if destination.startPath == destination.containerPath {
+            FileBrowserView(
+                containerPath: destination.containerPath,
+                title: destination.title,
+                bundleID: destination.bundleID,
+                filesTabSession: $tabSession
+            )
+        } else {
+            FileBrowserView(
+                containerPath: destination.containerPath,
+                startPath: destination.startPath,
+                title: destination.title,
+                bundleID: destination.bundleID,
+                filesTabSession: $tabSession
+            )
         }
     }
 
@@ -282,7 +299,7 @@ struct AppDataBrowserView: View {
                             .frame(width: 6, height: 6)
                         Text("LIVE")
                             .font(.system(size: 9, weight: .heavy, design: .monospaced))
-                            .tracking(1.1)
+                            .appTracking(1.1)
                             .foregroundStyle(AppTheme.success)
                     }
                     .padding(.horizontal, 9)
@@ -295,7 +312,7 @@ struct AppDataBrowserView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(language.text("files.hero_title"))
                             .font(.system(size: 27, weight: .bold, design: .rounded))
-                            .tracking(-0.75)
+                            .appTracking(-0.75)
                             .foregroundStyle(.white)
                         Text(language.text("files.hero_subtitle"))
                             .font(.system(size: 11, weight: .medium))
@@ -307,12 +324,12 @@ struct AppDataBrowserView: View {
                         Text(String(format: "%02d", filteredApps.count))
                             .font(.system(size: 29, weight: .bold, design: .rounded))
                             .monospacedDigit()
-                            .tracking(-1)
+                            .appTracking(-1)
                             .foregroundStyle(AppTheme.accent)
-                            .contentTransition(.numericText())
+                            .appNumericContentTransition()
                         Text(language.text("files.apps_unit"))
                             .font(.system(size: 8, weight: .bold, design: .rounded))
-                            .tracking(1.1)
+                            .appTracking(1.1)
                             .foregroundStyle(AppTheme.subduedText)
                     }
                 }
@@ -406,7 +423,7 @@ struct AppDataBrowserView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(language.text(hasAppSearchQuery ? "files.search_results_header" : "files.detected_apps_header"))
                             .font(.system(size: 10, weight: .heavy, design: .rounded))
-                            .tracking(1.25)
+                            .appTracking(1.25)
                             .foregroundStyle(AppTheme.accentSoft)
                         Text(hasAppSearchQuery
                              ? language.text("browser.search_count", Int64(filteredApps.count), Int64(apps.count))
@@ -443,7 +460,7 @@ struct AppDataBrowserView: View {
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity)
         }
-        .scrollDismissesKeyboard(.interactively)
+        .appScrollDismissesKeyboardInteractively()
         .overlay {
             Group {
                 switch overlayState {
@@ -469,6 +486,7 @@ struct AppDataBrowserView: View {
         }
     }
 
+    @ViewBuilder
     private func workspaceCard(_ url: URL) -> some View {
         let destination = FileBrowserDestination(
             containerPath: url.path,
@@ -476,37 +494,51 @@ struct AppDataBrowserView: View {
             title: AppBrand.name,
             bundleID: nil
         )
-
-        return Button {
-            pushDestination(destination)
-        } label: {
-            HStack(spacing: 13) {
-                AppRowIcon(systemName: "shippingbox.fill", tint: AppTheme.success, symbolSize: 19, frameSize: 45)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(AppBrand.name)
-                        .font(.system(size: 13, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
-                    Text(language.text("browser.workspace_subtitle"))
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(AppTheme.subduedText)
-                }
-                Spacer()
-                Image(systemName: "arrow.up.right")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(AppTheme.success)
-                    .frame(width: 31, height: 31)
-                    .background(AppTheme.success.opacity(0.10), in: Circle())
+        let cardLabel = HStack(spacing: 13) {
+            AppRowIcon(systemName: "shippingbox.fill", tint: AppTheme.success, symbolSize: 19, frameSize: 45)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(AppBrand.name)
+                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                Text(language.text("browser.workspace_subtitle"))
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(AppTheme.subduedText)
             }
-            .padding(13)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(cardSurface(tint: AppTheme.success))
-            .contentShape(RoundedRectangle(cornerRadius: 21, style: .continuous))
+            Spacer()
+            Image(systemName: "arrow.up.right")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(AppTheme.success)
+                .frame(width: 31, height: 31)
+                .background(AppTheme.success.opacity(0.10), in: Circle())
         }
-        .buttonStyle(AppPressableStyle())
-        .contextMenu {
-            openInNewTabButton(destination)
+        .padding(13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardSurface(tint: AppTheme.success))
+        .contentShape(RoundedRectangle(cornerRadius: 21, style: .continuous))
+
+        if #available(iOS 16.0, *) {
+            Button {
+                pushDestination(destination)
+            } label: {
+                cardLabel
+            }
+            .buttonStyle(AppPressableStyle())
+            .contextMenu {
+                openInNewTabButton(destination)
+            }
+            .accessibilityLabel(language.text("files.open_workspace_a11y", AppBrand.name))
+        } else {
+            NavigationLink {
+                destinationView(for: destination)
+            } label: {
+                cardLabel
+            }
+            .buttonStyle(AppPressableStyle())
+            .contextMenu {
+                openInNewTabButton(destination)
+            }
+            .accessibilityLabel(language.text("files.open_workspace_a11y", AppBrand.name))
         }
-        .accessibilityLabel(language.text("files.open_workspace_a11y", AppBrand.name))
     }
 
     @ViewBuilder
@@ -521,9 +553,23 @@ struct AppDataBrowserView: View {
         if app.containerPath.isEmpty {
             appCard(app, isAvailable: false)
                 .accessibilityHint(language.text("files.missing_container_hint"))
-        } else {
+        } else if #available(iOS 16.0, *) {
             Button {
                 pushDestination(destination)
+            } label: {
+                appCard(app, isAvailable: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(RoundedRectangle(cornerRadius: 21, style: .continuous))
+            }
+            .buttonStyle(AppPressableStyle())
+            .contextMenu {
+                openInNewTabButton(destination)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityHint(language.text("files.tap_to_open_hint"))
+        } else {
+            NavigationLink {
+                destinationView(for: destination)
             } label: {
                 appCard(app, isAvailable: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -576,7 +622,7 @@ struct AppDataBrowserView: View {
                 if !app.version.isEmpty {
                     Text("VERSION  \(app.version)")
                         .font(.system(size: 8, weight: .bold, design: .monospaced))
-                        .tracking(0.45)
+                        .appTracking(0.45)
                         .foregroundStyle(AppTheme.accentSoft.opacity(0.86))
                         .lineLimit(1)
                 }

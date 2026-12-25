@@ -24,7 +24,7 @@ struct HomeDashboardView: View {
     ]
 
     var body: some View {
-        NavigationStack {
+        AppNavigationStack {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 18) {
                     heading.appEntrance(isVisible: hasAppeared, delay: 0.00)
@@ -52,7 +52,7 @@ struct HomeDashboardView: View {
             .background(Color.clear)
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar(.hidden, for: .navigationBar)
+            .appNavigationBarHidden()
             .onAppear {
                 hasAppeared = true
                 if isActive { playEntrySequence() }
@@ -98,14 +98,14 @@ struct HomeDashboardView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(AppBrand.name)
                     .font(.system(size: 17, weight: .heavy, design: .rounded))
-                    .tracking(-0.45)
+                    .appTracking(-0.45)
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.78)
 
                 Text(language.text("home.control_center"))
                     .font(.system(size: 9, weight: .bold, design: .rounded))
-                    .tracking(1.65)
+                    .appTracking(1.65)
                     .foregroundStyle(AppTheme.subduedText)
             }
 
@@ -184,7 +184,7 @@ struct HomeDashboardView: View {
                     Spacer()
                     Text(AppBrand.author)
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .tracking(1.1)
+                        .appTracking(1.1)
                         .foregroundStyle(AppTheme.goldSoft)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
@@ -197,7 +197,7 @@ struct HomeDashboardView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(language.text("home.hero_title"))
                         .font(.system(size: dynamicTypeSize.isAccessibilitySize ? 24 : 26, weight: .bold, design: .rounded))
-                        .tracking(-0.6)
+                        .appTracking(-0.6)
                         .foregroundStyle(
                             LinearGradient(
                                 colors: [Color.white, AppTheme.goldSoft, Color.white.opacity(0.86)],
@@ -290,7 +290,7 @@ struct HomeDashboardView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(language.text("gate.license_section"))
                             .font(.system(size: 9, weight: .bold, design: .rounded))
-                            .tracking(1.1)
+                            .appTracking(1.1)
                             .foregroundStyle(AppTheme.subduedText)
                         Text(license.keyMasked.isEmpty ? "—" : license.keyMasked)
                             .font(.system(size: 13, weight: .bold, design: .monospaced))
@@ -401,7 +401,7 @@ struct HomeDashboardView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(language.text("home.current_device"))
                         .font(.system(size: 8, weight: .bold, design: .rounded))
-                        .tracking(1.25)
+                        .appTracking(1.25)
                         .foregroundStyle(AppTheme.subduedText)
                     Text(AppInfo.hardwareDisplayName)
                         .font(.system(size: 15, weight: .bold, design: .rounded))
@@ -556,7 +556,7 @@ struct HomeDashboardView: View {
                 .frame(width: 20, height: 2)
             Text("\(AppBrand.name) · \(AppBrand.author)")
                 .font(.system(size: 9, weight: .bold, design: .rounded))
-                .tracking(1.6)
+                .appTracking(1.6)
                 .foregroundStyle(AppTheme.subduedText.opacity(0.7))
             Capsule()
                 .fill(AppTheme.accentSoft.opacity(0.45))
@@ -591,7 +591,7 @@ private struct HomeToolCard: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
                     .font(.system(size: 14, weight: .bold, design: .rounded))
-                    .tracking(-0.15)
+                    .appTracking(-0.15)
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.84)

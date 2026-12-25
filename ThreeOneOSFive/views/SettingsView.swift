@@ -8,7 +8,7 @@ struct SettingsView: View {
     @EnvironmentObject private var languageStore: LanguageSettingsStore
 
     var body: some View {
-        NavigationStack {
+        AppNavigationStack {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 22) {
                     pageHeading
@@ -112,7 +112,7 @@ struct SettingsView: View {
                             Spacer(minLength: 8)
                             Text(language.text(appState.isSupported ? "settings.supported" : "settings.unsupported"))
                                 .font(.system(size: 9, weight: .heavy, design: .rounded))
-                                .tracking(0.45)
+                                .appTracking(0.45)
                                 .foregroundStyle(appState.isSupported ? AppTheme.success : AppTheme.warning)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 7)
@@ -236,7 +236,7 @@ struct SettingsView: View {
             .background { AppPageBackground() }
             .navigationTitle(language.text("settings.title"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(AppTheme.pageBackground.opacity(0.92), for: .navigationBar)
+            .appNavigationBarBackground(AppTheme.pageBackground.opacity(0.92))
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button(language.text("common.close")) { dismiss() }
@@ -255,7 +255,7 @@ struct SettingsView: View {
                 StudioEyebrow(text: language.text("settings.eyebrow"))
                 Text(language.text("settings.title"))
                     .font(.system(size: 27, weight: .bold, design: .rounded))
-                    .tracking(-0.55)
+                    .appTracking(-0.55)
                     .foregroundStyle(.white)
                 Text(language.text("settings.subtitle"))
                     .font(.system(size: 11, weight: .medium))
@@ -286,7 +286,7 @@ struct SettingsView: View {
                 Spacer(minLength: 8)
                 Text(language.text(hasGroup ? "settings.app_group_active" : "settings.app_group_missing"))
                     .font(.system(size: 9, weight: .heavy, design: .rounded))
-                    .tracking(0.45)
+                    .appTracking(0.45)
                     .foregroundStyle(hasGroup ? AppTheme.success : AppTheme.danger)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 7)
@@ -338,7 +338,7 @@ struct SettingsView: View {
                 } label: {
                     Text(appState.kernelExploitRunning ? "..." : (active ? "OK" : "Active"))
                         .font(.system(size: 9, weight: .heavy, design: .rounded))
-                        .tracking(0.45)
+                        .appTracking(0.45)
                         .foregroundStyle(active ? AppTheme.success : (hasSiri ? AppTheme.accent : AppTheme.danger))
                         .padding(.horizontal, 9)
                         .padding(.vertical, 7)
@@ -397,7 +397,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(AppInfo.hardwareDisplayName)
                         .font(.system(size: 19, weight: .bold, design: .rounded))
-                        .tracking(-0.35)
+                        .appTracking(-0.35)
                         .foregroundStyle(.white)
                         .lineLimit(2)
                         .minimumScaleFactor(0.82)
@@ -419,7 +419,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(language.text("settings.app_label"))
                         .font(.system(size: 8, weight: .bold, design: .rounded))
-                        .tracking(1.2)
+                        .appTracking(1.2)
                         .foregroundStyle(AppTheme.subduedText)
                     Text(AppBrand.name)
                         .font(.system(size: 12, weight: .bold, design: .rounded))
@@ -454,7 +454,7 @@ struct SettingsView: View {
         VStack(spacing: 6) {
             Text(AppBrand.name)
                 .font(.system(size: 10, weight: .heavy, design: .rounded))
-                .tracking(1.75)
+                .appTracking(1.75)
                 .foregroundStyle(AppTheme.accentSoft.opacity(0.8))
             Text(language.text("patch.by_author", AppBrand.author))
                 .font(.system(size: 9, weight: .medium))
@@ -488,7 +488,7 @@ private struct SettingsGroup<Content: View>: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title)
                 .font(.system(size: 9, weight: .heavy, design: .rounded))
-                .tracking(1.55)
+                .appTracking(1.55)
                 .foregroundStyle(AppTheme.accentSoft)
                 .padding(.horizontal, 3)
 

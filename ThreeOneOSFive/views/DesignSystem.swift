@@ -177,7 +177,7 @@ struct StudioEyebrow: View {
     var body: some View {
         Text(text.uppercased())
             .font(.system(size: 10, weight: .bold, design: .rounded))
-            .tracking(1.6)
+            .appTracking(1.6)
             .foregroundStyle(AppTheme.gold)
             .lineLimit(1)
     }
@@ -191,13 +191,13 @@ struct StudioSectionHeading: View {
         HStack(alignment: .lastTextBaseline, spacing: 12) {
             Text(title)
                 .font(.system(size: 19, weight: .bold, design: .rounded))
-                .tracking(-0.25)
+                .appTracking(-0.25)
                 .foregroundStyle(.primary)
             Spacer(minLength: 4)
             if let detail, !detail.isEmpty {
                 Text(detail)
                     .font(.system(size: 9, weight: .bold, design: .monospaced))
-                    .tracking(0.8)
+                    .appTracking(0.8)
                     .foregroundStyle(AppTheme.subduedText)
             }
         }
@@ -298,7 +298,7 @@ struct BrandIdentityPanel: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(AppBrand.name)
                     .font(.system(size: 17, weight: .heavy, design: .rounded))
-                    .tracking(-0.35)
+                    .appTracking(-0.35)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
@@ -339,7 +339,7 @@ struct AppStatusPill: View {
                 .foregroundStyle(tint)
             Text(title)
                 .font(.system(size: 9, weight: .bold, design: .rounded))
-                .tracking(0.75)
+                .appTracking(0.75)
                 .foregroundStyle(AppTheme.accent)
                 .lineLimit(1)
         }
@@ -513,7 +513,7 @@ struct ProvisioningBundleIDNoticeCard: View {
                         HStack {
                             Text(language.text("provision.bundle_label"))
                                 .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                                .tracking(0.8)
+                                .appTracking(0.8)
                                 .foregroundStyle(AppTheme.goldSoft)
                             Spacer()
                             if details.foundProvision {
@@ -589,6 +589,195 @@ struct ProvisioningBundleIDNoticeCard: View {
                     }
                 }
             }
+        }
+    }
+}
+
+// MARK: - iOS 15 Compatibility Helpers
+
+struct AppNavigationStack<Content: View>: View {
+    private let content: () -> Content
+
+    init(@ViewBuilder content: @escaping () -> Content) {
+        self.content = content
+    }
+
+    var body: some View {
+        if #available(iOS 16.0, *) {
+            NavigationStack {
+                content()
+            }
+        } else {
+            NavigationView {
+                content()
+            }
+            .navigationViewStyle(.stack)
+        }
+    }
+}
+
+struct AppLabeledContent<Content: View>: View {
+    private let title: String
+    private let stringValue: String?
+    private let customContent: (() -> Content)?
+
+    init(_ title: String, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.stringValue = nil
+        self.customContent = content
+    }
+
+    var body: some View {
+        if #available(iOS 16.0, *) {
+            if let stringValue {
+                LabeledContent(title, value: stringValue)
+            } else if let customContent {
+                LabeledContent(title) {
+                    customContent()
+                }
+            }
+        } else {
+            HStack(spacing: 12) {
+                Text(title)
+                Spacer(minLength: 8)
+                if let stringValue {
+                    Text(stringValue)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.trailing)
+                } else if let customContent {
+                    customContent()
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
+extension AppLabeledContent where Content == EmptyView {
+    init(_ title: String, value: String) {
+        self.title = title
+        self.stringValue = value
+        self.customContent = nil
+    }
+}
+
+struct AppAdaptiveStack<Primary: View, Secondary: View>: View {
+    private let primary: () -> Primary
+    private let secondary: () -> Secondary
+
+    init(
+        @ViewBuilder primary: @escaping () -> Primary,
+        @ViewBuilder secondary: @escaping () -> Secondary
+    ) {
+        self.primary = primary
+        self.secondary = secondary
+    }
+
+    var body: some View {
+        if #available(iOS 16.0, *) {
+            ViewThatFits(in: .horizontal) {
+                primary()
+                secondary()
+            }
+        } else {
+            primary()
+        }
+    }
+}
+
+struct AppActivityShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+struct AppShareURLItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+extension View {
+    @ViewBuilder
+    func appTracking(_ tracking: CGFloat) -> some View {
+        if #available(iOS 16.0, *) {
+            self.tracking(tracking)
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func appFontWeight(_ weight: Font.Weight?) -> some View {
+        if #available(iOS 16.0, *) {
+            self.fontWeight(weight)
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func appNavigationBarBackground(_ style: some ShapeStyle) -> some View {
+        if #available(iOS 16.0, *) {
+            self.toolbarBackground(style, for: .navigationBar)
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func appNavigationBarHidden() -> some View {
+        if #available(iOS 16.0, *) {
+            self.toolbar(.hidden, for: .navigationBar)
+        } else {
+            self.navigationBarHidden(true)
+        }
+    }
+
+    @ViewBuilder
+    func appHiddenScrollBackground() -> some View {
+        if #available(iOS 16.0, *) {
+            self.scrollContentBackground(.hidden)
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func appScrollDismissesKeyboardInteractively() -> some View {
+        if #available(iOS 16.0, *) {
+            self.scrollDismissesKeyboard(.interactively)
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func appNumericContentTransition() -> some View {
+        if #available(iOS 16.0, *) {
+            self.contentTransition(.numericText())
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func appNavigationDestination<Destination: View>(
+        isPresented: Binding<Bool>,
+        @ViewBuilder destination: @escaping () -> Destination
+    ) -> some View {
+        if #available(iOS 16.0, *) {
+            self.navigationDestination(isPresented: isPresented, destination: destination)
+        } else {
+            self.background(
+                NavigationLink(isActive: isPresented, destination: destination) {
+                    EmptyView()
+                }
+                .hidden()
+            )
         }
     }
 }

@@ -13,6 +13,9 @@ struct ThreeOneOSFiveApp: App {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init() {
+        if #unavailable(iOS 16.0) {
+            UITableView.appearance().backgroundColor = .clear
+        }
         p3105_rasp_bootstrap()
         SecCoreBridge.shared.setRuntimeCrashEnforcementArmed(true)
         setupLogCapture()
@@ -156,6 +159,12 @@ class AppState: ObservableObject {
     var isSupported: Bool { unsupportedMessage == nil }
 
     func detectSupport() {
+        if ContainerStore.hasDirectContainerAccess {
+            unsupportedMessage = nil
+            exploitStatus = .success(method: bs_has_access() ? "blobswap" : "direct")
+            return
+        }
+
         let v = AppInfo.versionTuple
         let supported = ExploitSupportPolicy.isSupported(
             major: v.major,

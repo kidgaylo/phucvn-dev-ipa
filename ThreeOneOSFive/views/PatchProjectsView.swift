@@ -120,7 +120,7 @@ struct PatchProjectsView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        AppNavigationStack {
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
                     AppRowIcon(systemName: "square.stack.3d.up.fill", tint: AppTheme.gold, symbolSize: 19, frameSize: 46)
@@ -128,7 +128,7 @@ struct PatchProjectsView: View {
                         StudioEyebrow(text: language.text("projects.eyebrow"))
                         Text(language.text("projects.title"))
                             .font(.system(size: 24, weight: .bold, design: .rounded))
-                            .tracking(-0.45)
+                            .appTracking(-0.45)
                             .foregroundStyle(.white)
                         Text(language.text("projects.subtitle"))
                             .font(.system(size: 11, weight: .medium))
@@ -314,7 +314,7 @@ struct PatchProjectsView: View {
             .background { AppPageBackground() }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(AppTheme.pageBackground.opacity(0.94), for: .navigationBar)
+            .appNavigationBarBackground(AppTheme.pageBackground.opacity(0.94))
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
@@ -482,7 +482,7 @@ struct PatchProjectsView: View {
                 }
 #endif
             }
-            .navigationDestination(isPresented: $showSimulatedWallpaperDetail) {
+            .appNavigationDestination(isPresented: $showSimulatedWallpaperDetail) {
                 if let package = wallpaperPackages.first {
                     InstalledWallpaperPackageDetailView(
                         package: package,
@@ -606,7 +606,7 @@ struct PatchProjectsView: View {
                         .foregroundStyle(AppTheme.accentSoft)
                     Text("\(language.text("original.section_title")) · \(selectedGameCategory.title)")
                         .font(.system(size: 17, weight: .bold, design: .rounded))
-                        .tracking(-0.2)
+                        .appTracking(-0.2)
                         .foregroundStyle(.white)
                 }
                 Spacer(minLength: 6)
@@ -1058,12 +1058,12 @@ struct PatchProjectsView: View {
                 .foregroundStyle(AppTheme.accentSoft)
             Text(title)
                 .font(.system(size: 17, weight: .bold, design: .rounded))
-                .tracking(-0.2)
+                .appTracking(-0.2)
                 .foregroundStyle(.white)
             Spacer(minLength: 4)
             Text(language.text("projects.pack_count_header", Int64(count)))
                 .font(.system(size: 9, weight: .bold, design: .monospaced))
-                .tracking(0.8)
+                .appTracking(0.8)
                 .foregroundStyle(AppTheme.subduedText)
         }
     }
@@ -1277,7 +1277,7 @@ private struct PresetLogModeBadge: View {
                     .font(.system(size: 7.5, weight: .bold))
                 Text(language.text(cfg.labelKey))
                     .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
-                    .tracking(0.5)
+                    .appTracking(0.5)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
             }
@@ -1363,7 +1363,7 @@ private struct PatchProjectGridCard: View {
                         if isRemoteServerPack {
                             Text("SERVER")
                                 .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
-                                .tracking(0.8)
+                                .appTracking(0.8)
                                 .foregroundStyle(AppTheme.goldSoft)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
@@ -1379,7 +1379,7 @@ private struct PatchProjectGridCard: View {
                                     .font(.system(size: 8, weight: .bold))
                                 Text(language.text("menu.risk_badge"))
                                     .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
-                                    .tracking(0.6)
+                                    .appTracking(0.6)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.75)
                             }
@@ -1394,7 +1394,7 @@ private struct PatchProjectGridCard: View {
 
                 Text(item.displayName(fallback: language.text("patch.locked_project"), language: language))
                     .font(.system(size: 14, weight: .bold, design: .rounded))
-                    .tracking(-0.15)
+                    .appTracking(-0.15)
                     .foregroundStyle(.white)
                     .lineLimit(2)
                     .minimumScaleFactor(0.82)
@@ -1459,7 +1459,7 @@ struct PatchUnlockView: View {
     @State private var password = ""
 
     var body: some View {
-        NavigationStack {
+        AppNavigationStack {
             Form {
                 Section {
                     SecureField(language.text("patch.password"), text: $password)
@@ -1779,10 +1779,10 @@ private struct PatchProjectDetailView: View {
                                     .foregroundStyle(AppTheme.accent)
                             }
                         }
-                        LabeledContent(language.text("patch.files")) {
+                        AppLabeledContent(language.text("patch.files")) {
                             Text("\(project.rules.count)")
                         }
-                        LabeledContent(language.text("patch.folders")) {
+                        AppLabeledContent(language.text("patch.folders")) {
                             Text("\(project.directories.count)")
                         }
                         if let workspaceURL = item.workspaceURL {
@@ -2548,7 +2548,7 @@ private struct ModSkinRuleInspectorSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        AppNavigationStack {
             List {
                 if let image = UIImage(data: rule.replacementData) {
                     Section(language.text("modskin.preview_images")) {
@@ -2561,9 +2561,9 @@ private struct ModSkinRuleInspectorSheet: View {
                 }
 
                 Section(language.text("modskin.asset_info")) {
-                    LabeledContent(language.text("modskin.asset_type"), value: ModSkinInspector.assetShortDescription(for: rule, language: language))
-                    LabeledContent(language.text("modskin.asset_format"), value: ModSkinInspector.assetFormatLabel(for: rule.replacementData, language: language))
-                    LabeledContent(
+                    AppLabeledContent(language.text("modskin.asset_type"), value: ModSkinInspector.assetShortDescription(for: rule, language: language))
+                    AppLabeledContent(language.text("modskin.asset_format"), value: ModSkinInspector.assetFormatLabel(for: rule.replacementData, language: language))
+                    AppLabeledContent(
                         language.text("modskin.asset_size"),
                         value: ByteCountFormatter.string(
                             fromByteCount: Int64(rule.replacementData.count),
