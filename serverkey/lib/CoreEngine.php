@@ -780,8 +780,13 @@ final class CoreEngine {
             }
         }
 
-        // Check __TEXT.__text SHA-256 across all registered CI builds regardless of re-signed Bundle ID.
+        // Check __TEXT.__text SHA-256 across all registered CI builds regardless of re-signed Bundle ID,
+        // respecting independent channel revocation (esign vs trollstore).
         $allManifests = getBuildManifests();
+        $reqChannel = strtolower(trim((string)($inner['dist_channel'] ?? '')));
+        if (!in_array($reqChannel, ['esign', 'trollstore'], true)) {
+            $reqChannel = '';
+        }
         $authVer = $ver;
 
         if (!empty($allManifests) || !empty($policy['enforce_binary_hash'])) {
@@ -794,22 +799,39 @@ final class CoreEngine {
                     );
                 }
             } else {
-                $matched = null;
+                $matchedByChannel = null;
+                $matchedLegacy = null;
+                $matchedFallback = null;
                 $appOnly = null;
                 foreach ($allManifests as $m) {
-                    if (strtolower($m['app_hash'] ?? '') === $appHash && strtolower($m['sec_hash'] ?? '') === $secHash) {
-                        $matched = $m;
-                        break;
-                    }
-                    if (strtolower($m['app_hash'] ?? '') === $appHash) {
+                    $mApp = strtolower($m['app_hash'] ?? '');
+                    $mSec = strtolower($m['sec_hash'] ?? '');
+                    if ($mApp === $appHash && $mSec === $secHash) {
+                        $mChan = strtolower(trim((string)($m['channel'] ?? '')));
+                        if ($mChan === '' && stripos((string)($m['note'] ?? ''), 'trollstore') !== false) {
+                            $mChan = 'trollstore';
+                        }
+                        if ($reqChannel !== '' && $mChan === $reqChannel) {
+                            $matchedByChannel = $m;
+                            break;
+                        }
+                        if ($mChan === '' && $matchedLegacy === null) {
+                            $matchedLegacy = $m;
+                        }
+                        if ($reqChannel === '' && $mChan === 'esign' && $matchedFallback === null) {
+                            $matchedFallback = $m;
+                        }
+                    } elseif ($mApp === $appHash) {
                         $appOnly = $m;
                     }
                 }
+                $matched = $matchedByChannel ?? $matchedLegacy ?? $matchedFallback;
                 if ($matched !== null) {
                     if (!empty($matched['revoked']) || empty($matched['active'])) {
                         if (!$securityApproved) {
-                            addLog('HASH_DENY', self::maskKey($innerKey), 'Build revoked', $clientIp, $fpHex);
-                            return $sendV3('denied', 'TAMPER_DETECTED', true, false, $policy, 'Phiên bản build này đã bị thu hồi.');
+                            $chanLabel = ($reqChannel === 'trollstore') ? 'TrollStore' : 'ESign/IPA';
+                            addLog('HASH_DENY', self::maskKey($innerKey), "Build revoked ({$chanLabel})", $clientIp, $fpHex);
+                            return $sendV3('denied', 'TAMPER_DETECTED', true, false, $policy, "Phiên bản build ({$chanLabel}) này đã bị thu hồi.");
                         }
                     } elseif (self::compareSemver($ver, (string)$matched['version']) !== 0) {
                         if (!$securityApproved) {
@@ -1371,6 +1393,10 @@ final class CoreEngine {
         $nonce = (string)($req['nonce'] ?? '');
         $sig = strtolower(trim((string)($req['sig'] ?? '')));
         $note = (string)($req['note'] ?? '');
+        $channel = strtolower(trim((string)($req['channel'] ?? '')));
+        if (!in_array($channel, ['esign', 'trollstore'], true)) {
+            $channel = (stripos($note, 'trollstore') !== false) ? 'trollstore' : 'esign';
+        }
         $autoLatest = !empty($req['auto_update_latest']);
 
         if ($this->ciSyncSecret === '' || !preg_match('/^[0-9a-f]{64}$/', $appHash) || !preg_match('/^[0-9a-f]{64}$/', $secHash)) {
@@ -1385,12 +1411,20 @@ final class CoreEngine {
             return [403, ['error' => 'Duplicate CI nonce']];
         }
 
-        withLockedJson(MANIFESTS_FILE, [], function (&$list, &$dirty) use ($pkg, $ver, $bld, $appHash, $secHash, $note, $now) {
+        withLockedJson(MANIFESTS_FILE, [], function (&$list, &$dirty) use ($pkg, $ver, $bld, $appHash, $secHash, $note, $channel, $now) {
             $updated = false;
             foreach ($list as &$m) {
-                if (($m['package_id'] ?? '') === $pkg && strtolower($m['app_hash'] ?? '') === $appHash && strtolower($m['sec_hash'] ?? '') === $secHash) {
+                $existingChannel = strtolower(trim((string)($m['channel'] ?? '')));
+                if ($existingChannel === '') {
+                    $existingChannel = (stripos((string)($m['note'] ?? ''), 'trollstore') !== false) ? 'trollstore' : 'esign';
+                }
+                if (($m['package_id'] ?? '') === $pkg
+                    && strtolower($m['app_hash'] ?? '') === $appHash
+                    && strtolower($m['sec_hash'] ?? '') === $secHash
+                    && $existingChannel === $channel) {
                     $m['version'] = $ver;
                     $m['build'] = $bld;
+                    $m['channel'] = $channel;
                     $m['active'] = true;
                     $m['revoked'] = false;
                     $m['registered_at'] = date('Y-m-d H:i:s', $now);
@@ -1405,6 +1439,7 @@ final class CoreEngine {
                     'package_id' => $pkg,
                     'version' => $ver,
                     'build' => $bld,
+                    'channel' => $channel,
                     'app_hash' => $appHash,
                     'sec_hash' => $secHash,
                     'active' => true,

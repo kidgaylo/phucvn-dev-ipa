@@ -302,6 +302,7 @@ pub fn build_v3_request_full(
         "gate_bypass": gate_bypass,
         "device_model": device_model,
         "ios_version": ios_version,
+        "dist_channel": crate::device::get_distribution_channel(),
         "client_proof": proof_hex,
         "ts": ts,
     });

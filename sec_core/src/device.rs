@@ -22,6 +22,9 @@ extern "C" {
     fn CFDataCreate(alloc: *const c_void, bytes: *const u8, length: isize) -> *const c_void;
     fn CFDataGetLength(the_data: *const c_void) -> isize;
     fn CFDataGetBytePtr(the_data: *const c_void) -> *const u8;
+    fn CFGetTypeID(cf: *const c_void) -> usize;
+    fn CFBooleanGetTypeID() -> usize;
+    fn CFBooleanGetValue(boolean: *const c_void) -> u8;
 }
 
 #[cfg(target_vendor = "apple")]
@@ -284,4 +287,71 @@ pub fn get_device_fingerprint() -> String {
     hasher.update(b"|");
     hasher.update(persistent_id.as_bytes());
     hex::encode(hasher.finalize())
+}
+
+#[cfg(target_vendor = "apple")]
+fn has_boolean_entitlement(key: &str) -> bool {
+    let Ok(c_key) = CString::new(key) else {
+        return false;
+    };
+    unsafe {
+        type SecTaskCreateFromSelfFn = unsafe extern "C" fn(*const c_void) -> *const c_void;
+        type SecTaskCopyValueForEntitlementFn =
+            unsafe extern "C" fn(*const c_void, *const c_void, *mut *const c_void) -> *const c_void;
+
+        let create_sym = CString::new("SecTaskCreateFromSelf").unwrap();
+        let copy_sym = CString::new("SecTaskCopyValueForEntitlement").unwrap();
+        let mut create_ptr = libc::dlsym(libc::RTLD_DEFAULT, create_sym.as_ptr());
+        let mut copy_ptr = libc::dlsym(libc::RTLD_DEFAULT, copy_sym.as_ptr());
+        if create_ptr.is_null() || copy_ptr.is_null() {
+            let sec_path = CString::new("/System/Library/Frameworks/Security.framework/Security").unwrap();
+            let handle = libc::dlopen(sec_path.as_ptr(), libc::RTLD_LAZY);
+            if !handle.is_null() {
+                if create_ptr.is_null() {
+                    create_ptr = libc::dlsym(handle, create_sym.as_ptr());
+                }
+                if copy_ptr.is_null() {
+                    copy_ptr = libc::dlsym(handle, copy_sym.as_ptr());
+                }
+            }
+        }
+        if create_ptr.is_null() || copy_ptr.is_null() {
+            return false;
+        }
+
+        let create_self: SecTaskCreateFromSelfFn = core::mem::transmute(create_ptr);
+        let copy_ent: SecTaskCopyValueForEntitlementFn = core::mem::transmute(copy_ptr);
+        let task = create_self(kCFAllocatorDefault);
+        if task.is_null() {
+            return false;
+        }
+        let cf_key = CFStringCreateWithCString(kCFAllocatorDefault, c_key.as_ptr(), K_CF_STRING_ENCODING_UTF8);
+        if cf_key.is_null() {
+            CFRelease(task);
+            return false;
+        }
+        let val = copy_ent(task, cf_key, core::ptr::null_mut());
+        CFRelease(cf_key);
+        CFRelease(task);
+        if val.is_null() {
+            return false;
+        }
+        let is_true = CFGetTypeID(val) == CFBooleanGetTypeID() && CFBooleanGetValue(val) != 0;
+        CFRelease(val);
+        is_true
+    }
+}
+
+/// Identifies whether the running IPA carries TrollStore unsandboxed entitlements ("trollstore")
+/// or standard provisioning/ESign sideload entitlements ("esign").
+pub fn get_distribution_channel() -> &'static str {
+    #[cfg(target_vendor = "apple")]
+    {
+        if has_boolean_entitlement(obfstr!("com.apple.private.security.no-sandbox"))
+            || has_boolean_entitlement(obfstr!("com.apple.private.security.storage.AppDataContainers"))
+        {
+            return "trollstore";
+        }
+    }
+    "esign"
 }

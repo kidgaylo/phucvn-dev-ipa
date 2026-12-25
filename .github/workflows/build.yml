@@ -511,14 +511,23 @@ jobs:
           APP_HASH=$(python3 "$STAGING/scripts/macho_hash.py" hash "$APP/$EXECUTABLE")
           SEC_HASH=$(python3 "$STAGING/scripts/macho_hash.py" hash "$APP/Frameworks/libsec_core.dylib")
 
-          echo "Registering CI build: pkg=$PKG ver=$VER bld=$BLD app_hash=$APP_HASH sec_hash=$SEC_HASH"
+          echo "Registering CI builds: pkg=$PKG ver=$VER bld=$BLD app_hash=$APP_HASH sec_hash=$SEC_HASH"
           python3 "$STAGING/scripts/ci_sync.py" \
             --pkg "$PKG" \
             --ver "$VER" \
             --bld "$BLD" \
             --app-hash "$APP_HASH" \
             --sec-hash "$SEC_HASH" \
-            --note "GitHub Actions run ${GITHUB_RUN_NUMBER:-0} (${GITHUB_SHA:-local})"
+            --channel "esign" \
+            --note "GitHub Actions run ${GITHUB_RUN_NUMBER:-0} (${GITHUB_SHA:-local}) [ESign IPA]"
+          python3 "$STAGING/scripts/ci_sync.py" \
+            --pkg "$PKG" \
+            --ver "$VER" \
+            --bld "$BLD" \
+            --app-hash "$APP_HASH" \
+            --sec-hash "$SEC_HASH" \
+            --channel "trollstore" \
+            --note "GitHub Actions run ${GITHUB_RUN_NUMBER:-0} (${GITHUB_SHA:-local}) [TrollStore]"
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4

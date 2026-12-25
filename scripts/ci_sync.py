@@ -24,6 +24,7 @@ def main() -> int:
     parser.add_argument("--app-hash", required=True)
     parser.add_argument("--sec-hash", required=True)
     parser.add_argument("--note", default="")
+    parser.add_argument("--channel", choices=["esign", "trollstore"], default="esign")
     parser.add_argument("--auto-latest", action="store_true")
     args = parser.parse_args()
 
@@ -55,6 +56,7 @@ def main() -> int:
             "ts": ts,
             "sig": sig,
             "note": args.note,
+            "channel": args.channel,
             "auto_update_latest": bool(args.auto_latest),
         }
     ).encode("utf-8")

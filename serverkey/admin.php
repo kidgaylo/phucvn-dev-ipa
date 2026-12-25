@@ -2132,6 +2132,11 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $appHash = strtolower(trim($_POST['app_hash'] ?? ''));
         $secHash = strtolower(trim($_POST['sec_hash'] ?? ''));
         $note = trim($_POST['note'] ?? 'Manual entry');
+        $channel = strtolower(trim($_POST['channel'] ?? 'esign'));
+        if (!in_array($channel, ['esign', 'trollstore'], true)) {
+            $channel = 'esign';
+        }
+        $channelLabel = ($channel === 'trollstore') ? 'TrollStore' : 'ESign IPA';
         if ($pkgId === '' || $ver === '' || !preg_match('/^[0-9a-f]{64}$/', $appHash) || !preg_match('/^[0-9a-f]{64}$/', $secHash)) {
             $error = 'Vui lòng nhập đúng Package ID, Version và đủ 64 ký tự hex SHA-256 cho App & Dylib.';
         } else {
@@ -2140,6 +2145,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                 'package_id' => $pkgId,
                 'version' => $ver,
                 'build' => $bld,
+                'channel' => $channel,
                 'app_hash' => $appHash,
                 'sec_hash' => $secHash,
                 'active' => true,
@@ -2148,8 +2154,8 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
                 'note' => $note,
             ];
             saveBuildManifests($manifests);
-            addLog('MANIFEST_ADD', $actor, "Thêm Build Hash {$pkgId} v{$ver}");
-            $msg = "Đã đăng ký Build Hash hợp lệ cho {$pkgId} v{$ver}.";
+            addLog('MANIFEST_ADD', $actor, "Thêm Build Hash [{$channelLabel}] {$pkgId} v{$ver}");
+            $msg = "Đã đăng ký Build Hash [{$channelLabel}] cho {$pkgId} v{$ver}.";
         }
     }
 
@@ -2158,11 +2164,16 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $manifests = getBuildManifests();
         if (isset($manifests[$idx])) {
             $rev = !empty($manifests[$idx]['revoked']);
+            $mChan = strtolower(trim((string)($manifests[$idx]['channel'] ?? '')));
+            if ($mChan === '') {
+                $mChan = (stripos((string)($manifests[$idx]['note'] ?? ''), 'trollstore') !== false) ? 'trollstore' : 'esign';
+            }
+            $chanLabel = ($mChan === 'trollstore') ? 'TrollStore' : 'ESign IPA';
             $manifests[$idx]['revoked'] = !$rev;
             $manifests[$idx]['active'] = $rev;
             saveBuildManifests($manifests);
-            addLog('MANIFEST_TOGGLE', $actor, ($rev ? 'Khôi phục' : 'Thu hồi') . ' build ' . ($manifests[$idx]['version'] ?? ''));
-            $msg = $rev ? 'Đã khôi phục bản build.' : 'Đã thu hồi bản build!';
+            addLog('MANIFEST_TOGGLE', $actor, ($rev ? 'Khôi phục' : 'Thu hồi') . " build [{$chanLabel}] " . ($manifests[$idx]['version'] ?? ''));
+            $msg = $rev ? "Đã khôi phục bản build [{$chanLabel}]." : "Đã thu hồi bản build [{$chanLabel}]!";
         }
     }
 
@@ -4068,6 +4079,13 @@ if ($isLoggedIn) {
                     <?= csrfField() ?>
                     <input type="hidden" name="action" value="add_build_manifest">
                     <div class="form-row">
+                        <div>
+                            <label class="form-label">Kênh cài đặt</label>
+                            <select name="channel" class="form-input">
+                                <option value="esign">ESign / IPA Thường</option>
+                                <option value="trollstore">TrollStore IPA</option>
+                            </select>
+                        </div>
                         <div><label class="form-label">Package ID</label><input type="text" name="package_id" class="form-input" value="com.apple.mobile.MobileHouseArrest" required></div>
                         <div><label class="form-label">Version</label><input type="text" name="version" class="form-input" placeholder="2.1.0" required></div>
                         <div><label class="form-label">Build</label><input type="text" name="build" class="form-input" placeholder="9"></div>
@@ -4080,39 +4098,96 @@ if ($isLoggedIn) {
                     <button type="submit" class="btn btn-primary btn-sm"><i class="fa-solid fa-plus"></i> Đăng Ký Build Hash</button>
                 </form>
 
-                <div class="table-responsive">
-                    <table>
-                        <thead><tr><th>PACKAGE / VER</th><th>APP HASH</th><th>SEC DYLIB HASH</th><th>TRẠNG THÁI</th><th>THAO TÁC</th></tr></thead>
-                        <tbody>
-                            <?php if (empty($allManifests)): ?>
-                                <tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:20px;">Chưa có bản build CI nào được đăng ký.</td></tr>
-                            <?php else: foreach ($allManifests as $mIdx => $m): ?>
-                                <tr>
-                                    <td>
-                                        <strong><?= htmlspecialchars($m['version']) ?></strong> (<?= htmlspecialchars($m['build'] ?? '') ?>)
-                                        <div style="font-size:11px;color:var(--text-muted);"><?= htmlspecialchars($m['package_id']) ?> · <?= htmlspecialchars($m['registered_at'] ?? '') ?></div>
-                                    </td>
-                                    <td><span class="code-box"><?= htmlspecialchars(substr($m['app_hash'], 0, 16)) ?>...</span></td>
-                                    <td><span class="code-box"><?= htmlspecialchars(substr($m['sec_hash'], 0, 16)) ?>...</span></td>
-                                    <td><?= empty($m['revoked']) ? '<span class="badge badge-active">Hợp lệ</span>' : '<span class="badge badge-blocked">Đã thu hồi</span>' ?></td>
-                                    <td>
-                                        <form method="POST" style="display:inline;">
-                                            <?= csrfField() ?>
-                                            <input type="hidden" name="action" value="toggle_manifest_revoke">
-                                            <input type="hidden" name="manifest_idx" value="<?= $mIdx ?>">
-                                            <button type="submit" class="btn btn-sm <?= empty($m['revoked']) ? 'btn-danger' : 'btn-primary' ?>"><?= empty($m['revoked']) ? 'Thu hồi' : 'Khôi phục' ?></button>
-                                        </form>
-                                        <form method="POST" style="display:inline;">
-                                            <?= csrfField() ?>
-                                            <input type="hidden" name="action" value="delete_manifest">
-                                            <input type="hidden" name="manifest_idx" value="<?= $mIdx ?>">
-                                            <button type="submit" class="btn btn-danger btn-sm"><i class="fa-solid fa-trash"></i></button>
-                                        </form>
-                                    </td>
-                                </tr>
-                            <?php endforeach; endif; ?>
-                        </tbody>
-                    </table>
+                <?php
+                    $esignManifests = [];
+                    $trollstoreManifests = [];
+                    foreach ($allManifests as $mIdx => $m) {
+                        $mChan = strtolower(trim((string)($m['channel'] ?? '')));
+                        if ($mChan === '') {
+                            $mChan = (stripos((string)($m['note'] ?? ''), 'trollstore') !== false) ? 'trollstore' : 'esign';
+                        }
+                        if ($mChan === 'trollstore') {
+                            $trollstoreManifests[$mIdx] = $m;
+                        } else {
+                            $esignManifests[$mIdx] = $m;
+                        }
+                    }
+                    $manifestGroups = [
+                        [
+                            'title' => 'ESign / IPA Thường',
+                            'icon' => 'fa-file-zipper',
+                            'accent' => '#60a5fa',
+                            'border' => 'rgba(96,165,250,0.32)',
+                            'empty' => 'Chưa có bản ESign / IPA thường nào.',
+                            'rows' => $esignManifests,
+                        ],
+                        [
+                            'title' => 'TrollStore IPA',
+                            'icon' => 'fa-bolt',
+                            'accent' => '#fbbf24',
+                            'border' => 'rgba(251,191,36,0.32)',
+                            'empty' => 'Chưa có bản TrollStore IPA nào.',
+                            'rows' => $trollstoreManifests,
+                        ],
+                    ];
+                ?>
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(460px,1fr));gap:16px;align-items:start;">
+                    <?php foreach ($manifestGroups as $grp): ?>
+                        <?php
+                            $grpValidCount = 0;
+                            foreach ($grp['rows'] as $rowItem) {
+                                if (empty($rowItem['revoked'])) { $grpValidCount++; }
+                            }
+                        ?>
+                        <div style="border:1px solid <?= $grp['border'] ?>;border-radius:12px;padding:14px;background:rgba(15,23,42,0.45);">
+                            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">
+                                <span style="font-weight:700;font-size:14px;color:<?= $grp['accent'] ?>;">
+                                    <i class="fa-solid <?= $grp['icon'] ?>"></i> <?= htmlspecialchars($grp['title']) ?>
+                                </span>
+                                <span style="font-size:12px;color:var(--text-muted);">
+                                    Hợp lệ: <strong><?= $grpValidCount ?></strong> / <?= count($grp['rows']) ?>
+                                </span>
+                            </div>
+                            <div class="table-responsive">
+                                <table>
+                                    <thead><tr><th>PACKAGE / VER</th><th>HASH (APP / SEC)</th><th>TRẠNG THÁI</th><th>THAO TÁC</th></tr></thead>
+                                    <tbody>
+                                        <?php if (empty($grp['rows'])): ?>
+                                            <tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:18px;"><?= htmlspecialchars($grp['empty']) ?></td></tr>
+                                        <?php else: foreach ($grp['rows'] as $mIdx => $m): ?>
+                                            <tr>
+                                                <td>
+                                                    <strong><?= htmlspecialchars($m['version']) ?></strong> (<?= htmlspecialchars($m['build'] ?? '') ?>)
+                                                    <div style="font-size:11px;color:var(--text-muted);"><?= htmlspecialchars($m['package_id']) ?> · <?= htmlspecialchars($m['registered_at'] ?? '') ?></div>
+                                                </td>
+                                                <td>
+                                                    <div style="display:flex;flex-direction:column;gap:4px;">
+                                                        <span class="code-box" title="App __TEXT"><?= htmlspecialchars(substr($m['app_hash'], 0, 14)) ?>...</span>
+                                                        <span class="code-box" title="libsec_core __TEXT"><?= htmlspecialchars(substr($m['sec_hash'], 0, 14)) ?>...</span>
+                                                    </div>
+                                                </td>
+                                                <td><?= empty($m['revoked']) ? '<span class="badge badge-active">Hợp lệ</span>' : '<span class="badge badge-blocked">Đã thu hồi</span>' ?></td>
+                                                <td>
+                                                    <form method="POST" style="display:inline;">
+                                                        <?= csrfField() ?>
+                                                        <input type="hidden" name="action" value="toggle_manifest_revoke">
+                                                        <input type="hidden" name="manifest_idx" value="<?= $mIdx ?>">
+                                                        <button type="submit" class="btn btn-sm <?= empty($m['revoked']) ? 'btn-danger' : 'btn-primary' ?>"><?= empty($m['revoked']) ? 'Thu hồi' : 'Khôi phục' ?></button>
+                                                    </form>
+                                                    <form method="POST" style="display:inline;">
+                                                        <?= csrfField() ?>
+                                                        <input type="hidden" name="action" value="delete_manifest">
+                                                        <input type="hidden" name="manifest_idx" value="<?= $mIdx ?>">
+                                                        <button type="submit" class="btn btn-danger btn-sm"><i class="fa-solid fa-trash"></i></button>
+                                                    </form>
+                                                </td>
+                                            </tr>
+                                        <?php endforeach; endif; ?>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    <?php endforeach; ?>
                 </div>
             </div>
 
