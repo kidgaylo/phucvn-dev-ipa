@@ -6,6 +6,7 @@ struct AppDataBrowserView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @EnvironmentObject private var appState: AppState
 
     @State private var apps: [InstalledApp] = []
     @State private var appSearchText = ""
@@ -54,7 +55,7 @@ struct AppDataBrowserView: View {
     }
 
     private var overlayState: AppBrowserOverlayState {
-        if (isLoading || isResolving) && apps.isEmpty { return .loading }
+        if (isLoading || isResolving || appState.kernelExploitRunning) && apps.isEmpty { return .loading }
         if apps.isEmpty { return .empty }
         return .none
     }
@@ -174,6 +175,15 @@ struct AppDataBrowserView: View {
                 heroSweepProgress = -1.15
                 heroOrbitRotation = -18
                 heroAuraScale = 0.94
+            }
+        }
+        .onChange(of: appState.exploitStatus) { status in
+            if status.isSuccess && apps.count <= 1 {
+                hasLoaded = true
+                reload()
+            } else if status.isFailed && apps.isEmpty && !isLoading {
+                hasLoaded = true
+                reload()
             }
         }
     }
@@ -742,6 +752,10 @@ struct AppDataBrowserView: View {
         let emptyMessage = language.text("browser.empty")
 
         DispatchQueue.global(qos: .userInitiated).async {
+            if !ContainerStore.hasDirectContainerAccess && bs_has_siri_entitlement() {
+                _ = bs_wait_if_activating(5.0)
+            }
+
             // Fast Pass: resolve installed apps in <1s without blocking on slow bundle/inode scans.
             let apiApps = ContainerStore.installedAppsFromAPI()
             let dynamicIdentifiers = ContainerStore.dynamicAppIdentifiers()
@@ -764,15 +778,26 @@ struct AppDataBrowserView: View {
                 catalog: bundleMetadata
             )
 
-            // Only stop after the fast pass if external-app discovery succeeded
-            // (fast direct/CSStore2 scan or API returned > 1 app, not just host MCM self-entry).
-            if !fastApps.isEmpty || apiApps.count > 1 {
+            // Stop after the fast pass if external-app discovery succeeded, OR if this OS
+            // does not support worse_query and direct container access is unavailable
+            // (prevents 60s+ futile inode scans on iOS 16–18 without sandbox access).
+            let canProceedWithWorseQuery = ContainerStore.supportsWorseQueryOnCurrentOS
+            if !fastApps.isEmpty || apiApps.count > 1 || (!ContainerStore.hasDirectContainerAccess && !canProceedWithWorseQuery) {
                 let enriched = Self.mergeFilterAndSort(identified: baseIdentifiedApps)
                 DispatchQueue.main.async {
                     guard requestID == reloadGeneration else { return }
                     apps = enriched
                     isLoading = false
                     isResolving = false
+                    if enriched.isEmpty {
+                        let v = AppInfo.versionTuple
+                        if ExploitSupportPolicy.supportsBlobSwap(major: v.major, minor: v.minor, patch: v.patch),
+                           !ExploitSupportPolicy.supportsKernelExploit(major: v.major, minor: v.minor, patch: v.patch) {
+                            errorMessage = "\(emptyMessage)\n\n\(bs_diagnostic_report())"
+                        } else {
+                            errorMessage = emptyMessage
+                        }
+                    }
                 }
                 return
             }

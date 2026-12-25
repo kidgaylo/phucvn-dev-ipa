@@ -97,9 +97,28 @@ enum ContainerStore {
 
     private static let resolvedContainerCachePrefix = "3105.resolvedContainer."
 
+    static var hasDirectContainerAccess: Bool {
+        KernelExploit.hasSandboxAccess()
+            || access(ContainerDiscoveryMerger.canonicalPath(appDataRoot), R_OK) == 0
+    }
+
+    static var supportsWorseQueryOnCurrentOS: Bool {
+        let v = AppInfo.versionTuple
+        return ExploitSupportPolicy.supportsWorseQuery(
+            major: v.major,
+            minor: v.minor,
+            patch: v.patch,
+            build: AppInfo.osBuild
+        )
+    }
+
     static func resolveAppContainerPath(bundleID: String) -> String? {
         guard (try? PatchPathValidator.canonicalBundleIdentifier(bundleID)) == bundleID else {
             return nil
+        }
+
+        if !hasDirectContainerAccess && bs_has_siri_entitlement() {
+            _ = bs_wait_if_activating(5.0)
         }
 
         // 1. Cached resolved path from earlier run (verify existence, lease, & label match).
@@ -114,7 +133,7 @@ enum ContainerStore {
                     log("patch: cached container resolved \(bundleID) -> \(canonical)")
                     return canonical
                 }
-                if !bs_has_access(),
+                if !hasDirectContainerAccess,
                    let verifiedLabel = WQContainerBundleIdentifier(canonical),
                    verifiedLabel == bundleID {
                     log("patch: cached container resolved \(bundleID) -> \(canonical)")
@@ -124,12 +143,12 @@ enum ContainerStore {
             UserDefaults.standard.removeObject(forKey: resolvedContainerCachePrefix + bundleID)
         }
 
-        // 2. Fast direct scan when blobswap (Siri) / kexploit sandbox access is active (avoids 18s+ worse_query inode scans).
-        if bs_has_access(),
+        // 2. Fast direct scan when sandbox access is active (blobswap / kexploit / unsandboxed).
+        if hasDirectContainerAccess,
            let direct = resolveAppContainerPathDirectly(bundleID: bundleID) {
             let canonical = ContainerDiscoveryMerger.canonicalPath(direct)
             cacheResolvedContainerPath(canonical, for: bundleID)
-            log("patch: blobswap direct scan resolved \(bundleID) -> \(canonical)")
+            log("patch: direct scan resolved \(bundleID) -> \(canonical)")
             return canonical
         }
 
@@ -169,8 +188,8 @@ enum ContainerStore {
             }
         }
 
-        // 6. LaunchServices CSStore2 database lookup (primary fast path on iOS 26.5 / 27.x worse_query).
-        if !bs_has_access(),
+        // 6. LaunchServices CSStore2 database lookup (primary fast path on iOS 26.0-27.3b1 worse_query).
+        if !hasDirectContainerAccess && supportsWorseQueryOnCurrentOS,
            let lsPath = WQResolveAppContainerPathFast(bundleID),
            isApplicationContainerPath(lsPath) {
             let canonical = ContainerDiscoveryMerger.canonicalPath(lsPath)
@@ -180,8 +199,8 @@ enum ContainerStore {
             return canonical
         }
 
-        // 7. Dynamic volume inode scan + container xattr / metadata plist identification.
-        if !bs_has_access(),
+        // 7. Dynamic volume inode scan + container xattr / metadata plist identification (worse_query OS only).
+        if !hasDirectContainerAccess && supportsWorseQueryOnCurrentOS,
            let scanned = resolveAppContainerPathByMetadataScan(bundleID: bundleID) {
             let canonical = ContainerDiscoveryMerger.canonicalPath(scanned)
             _ = grantContainerAccess(canonical)
@@ -241,9 +260,7 @@ enum ContainerStore {
     }
 
     static func resolveAppContainerPathByMetadataScan(bundleID: String) -> String? {
-        if KernelExploit.requiresSandboxEscape,
-           !shouldUseBadQuery,
-           !KernelExploit.hasSandboxAccess() {
+        if !supportsWorseQueryOnCurrentOS && !hasDirectContainerAccess {
             log("patch: metadata scan skipped — sandbox access not active")
             return nil
         }
@@ -525,11 +542,11 @@ enum ContainerStore {
             ))
         }
 
-        if bs_has_access(),
-           let entries = try? FileManager.default.contentsOfDirectory(atPath: appDataRoot) {
-            let root = ContainerDiscoveryMerger.canonicalPath(appDataRoot)
+        let canonicalRoot = ContainerDiscoveryMerger.canonicalPath(appDataRoot)
+        if hasDirectContainerAccess,
+           let entries = try? FileManager.default.contentsOfDirectory(atPath: canonicalRoot) {
             for name in entries where UUID(uuidString: name) != nil {
-                let dir = (root as NSString).appendingPathComponent(name)
+                let dir = (canonicalRoot as NSString).appendingPathComponent(name)
                 if let meta = readMetadataPlistDirect(containerPath: dir) {
                     appendApp(bundleID: meta.bundleID, containerPath: dir, directName: meta.displayName)
                 }
@@ -540,7 +557,7 @@ enum ContainerStore {
             }
         }
 
-        if !bs_has_access() {
+        if !hasDirectContainerAccess && (!allowInodeScan || supportsWorseQueryOnCurrentOS) {
             let lsMap = WQLaunchServicesAppContainerMap(allowInodeScan)
             for (containerPath, bundleID) in lsMap {
                 appendApp(bundleID: bundleID, containerPath: containerPath)
@@ -674,6 +691,11 @@ enum ContainerStore {
             return entries
         }
 
+        guard shouldUseBadQuery else {
+            log("enumerate: FileManager unavailable for \(clean) on iOS < 26")
+            return []
+        }
+
         let effectiveBound = maxInode > 0 ? maxInode : WQVolumeMaxInode()
         guard effectiveBound > 0 else {
             log("enumerate: dynamic max inode unavailable for \(clean)")
@@ -705,7 +727,7 @@ enum ContainerStore {
     }
 
     static func readContainerMetadata(containerPath: String) -> ContainerMetadata? {
-        if bs_has_access(),
+        if hasDirectContainerAccess,
            let direct = readMetadataPlistDirect(containerPath: containerPath) {
             return direct
         }

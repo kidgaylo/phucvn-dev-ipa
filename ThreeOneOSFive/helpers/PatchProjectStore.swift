@@ -999,15 +999,20 @@ final class PatchProjectStore: ObservableObject {
         error: PatchPackageError
     ) {
         togglingProjectIDs.remove(projectID)
-        if case .serverAuthorizationDenied = error {
+        switch error {
+        case .serverAuthorizationDenied,
+             .missingAppGroupEntitlement,
+             .missingSiriEntitlement:
             present(error)
-        } else if isPrivate && !isAuthorCopy {
-            alert = PatchStoreAlert(
-                titleKey: "common.failed",
-                messageKey: "patch.error.private_operation"
-            )
-        } else {
-            present(error)
+        default:
+            if isPrivate && !isAuthorCopy {
+                alert = PatchStoreAlert(
+                    titleKey: "common.failed",
+                    messageKey: "patch.error.private_operation"
+                )
+            } else {
+                present(error)
+            }
         }
     }
 

@@ -1056,7 +1056,7 @@ pub unsafe extern "C" fn sec_core_attest_challenge(nonce_hex_cstr: *const c_char
     if nonce_hex_cstr.is_null() {
         return to_c_string(String::new());
     }
-    if perform_flattened_tamper_scan(false) != 0 {
+    if !secrets::verify_secrets_binding() {
         return to_c_string(String::new());
     }
     let nonce_hex = CStr::from_ptr(nonce_hex_cstr).to_string_lossy().trim().to_string();

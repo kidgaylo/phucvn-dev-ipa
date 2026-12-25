@@ -61,8 +61,17 @@ struct ThreeOneOSFiveApp: App {
                             appState.detectSupport()
                         }
                         syncServerPresetCatalog(force: true)
-                        DispatchQueue.global(qos: .utility).async {
-                            DevicePatchService.prewarmGameContainers()
+                        if ContainerStore.hasDirectContainerAccess {
+                            DispatchQueue.global(qos: .utility).async {
+                                DevicePatchService.prewarmGameContainers()
+                            }
+                        }
+                    }
+                    .onChange(of: appState.exploitStatus) { status in
+                        if status.isSuccess {
+                            DispatchQueue.global(qos: .utility).async {
+                                DevicePatchService.prewarmGameContainers()
+                            }
                         }
                     }
                     .onOpenURL { url in
@@ -190,8 +199,13 @@ class AppState: ObservableObject {
                 minor: v.minor,
                 patch: v.patch
             ) {
-                if v.major >= 17 || bs_has_siri_entitlement() {
+                if ContainerStore.hasDirectContainerAccess {
+                    exploitStatus = .success(method: bs_has_access() ? "blobswap" : "direct")
+                } else if v.major >= 17 || bs_has_siri_entitlement() {
                     maybeAutoRunBlobSwap()
+                } else {
+                    exploitStatus = .failed(method: "blobswap", code: -2)
+                    log("app: blobswap unavailable on iOS \(AppInfo.osVersion) — missing com.apple.developer.siri entitlement")
                 }
             }
             return

@@ -248,6 +248,7 @@
 "patch.error.keychain" = "Could not securely store or read the package unlock key.";
 "patch.error.app_unavailable" = "App %@ is not installed or cannot be opened. No files were changed.";
 "patch.error.missing_app_group" = "No App Group entitlement is active on iOS 26/27. Re-sign the IPA with AltStore, SideStore, Impactor, LiveContainer, or a certificate keeping App Groups.\n\n%@";
+"patch.error.missing_siri_entitlement" = "App container access is not active (Siri / Sandbox). On iOS 16–18.7+ or 27.3+, re-sign the IPA with a certificate that includes the Siri entitlement (com.apple.developer.siri).\n\n%@";
 "patch.error.target_occupied" = "Path %@ is already used by another active patch. Restore that patch before applying this one.";
 "patch.error.already_applied" = "This patch is already active. Reset or restore original files before applying again.";
 "patch.error.restore_targets_changed" = "The following files changed after applying and require confirmation before restoring:\n%@";

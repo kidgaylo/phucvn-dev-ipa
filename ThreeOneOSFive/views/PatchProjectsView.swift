@@ -2283,11 +2283,14 @@ private struct PatchProjectDetailView: View {
     }
 
     private func privateErrorKey(for error: PatchPackageError) -> String {
-        if case .serverAuthorizationDenied = error {
+        switch error {
+        case .serverAuthorizationDenied,
+             .remoteImportFailed,
+             .missingAppGroupEntitlement,
+             .missingSiriEntitlement:
             return error.localizationKey
-        }
-        if case .remoteImportFailed = error {
-            return error.localizationKey
+        default:
+            break
         }
         guard item?.project?.isPrivate == true,
               item?.isAuthorCopy == false else {
@@ -2297,11 +2300,14 @@ private struct PatchProjectDetailView: View {
     }
 
     private func privateErrorArgument(for error: PatchPackageError) -> String? {
-        if case .serverAuthorizationDenied = error {
+        switch error {
+        case .serverAuthorizationDenied,
+             .remoteImportFailed,
+             .missingAppGroupEntitlement,
+             .missingSiriEntitlement:
             return error.localizationArgument
-        }
-        if case .remoteImportFailed = error {
-            return error.localizationArgument
+        default:
+            break
         }
         guard item?.project?.isPrivate == true,
               item?.isAuthorCopy == false else {

@@ -180,6 +180,7 @@ enum PatchPackageError: Error, Equatable {
     case keychainFailed
     case targetAppUnavailable(String)
     case missingAppGroupEntitlement(String)
+    case missingSiriEntitlement(String)
     case symbolicLinkUnsupported
     case targetOccupied(String)
     case projectAlreadyApplied
@@ -209,6 +210,7 @@ extension PatchPackageError: LocalizedError {
         case .keychainFailed: return "patch.error.keychain"
         case .targetAppUnavailable: return "patch.error.app_unavailable"
         case .missingAppGroupEntitlement: return "patch.error.missing_app_group"
+        case .missingSiriEntitlement: return "patch.error.missing_siri_entitlement"
         case .targetOccupied: return "patch.error.target_occupied"
         case .projectAlreadyApplied: return "patch.error.already_applied"
         case .restoreTargetsChanged: return "patch.error.restore_targets_changed"
@@ -237,7 +239,8 @@ extension PatchPackageError: LocalizedError {
         switch self {
         case .targetAppUnavailable(let bundleID),
              .targetOccupied(let bundleID),
-             .missingAppGroupEntitlement(let bundleID):
+             .missingAppGroupEntitlement(let bundleID),
+             .missingSiriEntitlement(let bundleID):
             return bundleID
         case .restoreTargetsChanged(let paths):
             return paths.joined(separator: "\n")

@@ -356,7 +356,7 @@ function writeJsonFile($path, $data) {
 function getSettings(): array {
     $defaults = [
         'app_name' => 'PHUCVN',
-        'admin_user' => envValue('ADMIN_USERNAME', 'phucvn_admin'),
+        'admin_user' => envValue('ADMIN_USERNAME', 'phucvn'),
         'admin_pass_hash' => envValue('ADMIN_PASS_HASH', ''),
         'allow_register' => false,
         'require_key' => true,

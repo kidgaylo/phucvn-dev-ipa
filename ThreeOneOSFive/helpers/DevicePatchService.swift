@@ -207,8 +207,8 @@ enum DevicePatchService {
                    minor: version.minor,
                    patch: version.patch
                ),
-               !KernelExploit.hasSandboxAccess() {
-                throw PatchPackageError.missingAppGroupEntitlement(bs_diagnostic_report())
+               !ContainerStore.hasDirectContainerAccess {
+                throw PatchPackageError.missingSiriEntitlement(bs_diagnostic_report())
             }
             throw PatchPackageError.targetAppUnavailable(bundleID)
         }

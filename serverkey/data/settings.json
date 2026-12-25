@@ -1,7 +1,7 @@
 {
   "app_name": "PHUCVN",
   "admin_user": "phucvn",
-  "admin_pass_hash": "$2y$10$XsVFcjqo6mcXLcw/tqLo1.mtNIpO4b3bDmLsCcS23Xc6hYUaYamq.",
+  "admin_pass_hash": "pbkdf2_sha256:210000:0dbbcef6d1517c13b9c7556b8824a8c0:8ac0c61723ee6dac62865bcf8fbee8e5e17f03eac1ccd3bbcfa0dd489f26e73e",
   "allow_register": false,
   "require_key": true,
   "auto_activate": true,

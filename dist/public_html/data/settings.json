@@ -1,7 +1,7 @@
 {
   "app_name": "Tobi AIM",
   "admin_user": "phucvn",
-  "admin_pass_hash": "pbkdf2_sha256:210000:9230300612de45baf67eef500af48a17:6a7bb4dcebb565214fb4d01c2c3943a5302f1c03bd29bf435c9275b99c37997b",
+  "admin_pass_hash": "pbkdf2_sha256:210000:0dbbcef6d1517c13b9c7556b8824a8c0:8ac0c61723ee6dac62865bcf8fbee8e5e17f03eac1ccd3bbcfa0dd489f26e73e",
   "allow_register": false,
   "require_key": true,
   "auto_activate": true,
