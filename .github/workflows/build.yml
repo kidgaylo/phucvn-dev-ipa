@@ -394,80 +394,98 @@ jobs:
         run: |
           set -euo pipefail
 
-          PACKAGE="$RUNNER_TEMP/3105-package"
-          VERIFY_DIR="$RUNNER_TEMP/3105-ipa-verify"
-          OUTPUT="$GITHUB_WORKSPACE/EVEREST TECH.ipa"
           ENTITLEMENTS="$STAGING/ThreeOneOSFive/ThreeOneOSFive.entitlements"
+          TROLL_ENTITLEMENTS="$STAGING/ThreeOneOSFive/ThreeOneOSFive.TrollStore.entitlements"
 
-          if [ ! -f "$ENTITLEMENTS" ]; then
-            echo "::error::ThreeOneOSFive.entitlements missing"
-            exit 1
-          fi
-          plutil -lint "$ENTITLEMENTS"
+          for ent in "$ENTITLEMENTS" "$TROLL_ENTITLEMENTS"; do
+            if [ ! -f "$ent" ]; then
+              echo "::error::Entitlements file missing: $ent"
+              exit 1
+            fi
+            plutil -lint "$ent"
+          done
 
-          rm -rf "$PACKAGE" "$VERIFY_DIR"
-          mkdir -p "$PACKAGE/Payload"
+          package_ipa() {
+            local output_ipa="$1"
+            local ent_plist="$2"
+            local required_key="$3"
+            local pkg_dir="$RUNNER_TEMP/3105-package"
+            local verify_dir="$RUNNER_TEMP/3105-ipa-verify"
 
-          /usr/bin/ditto \
-            "$APP" \
-            "$PACKAGE/Payload/EVEREST TECH.app"
+            rm -rf "$pkg_dir" "$verify_dir" "$output_ipa"
+            mkdir -p "$pkg_dir/Payload"
 
-          echo "Ad-hoc signing embedded dylib & Payload/EVEREST TECH.app with App Group entitlements..."
-          /usr/bin/codesign -f -s - --timestamp=none "$PACKAGE/Payload/EVEREST TECH.app/Frameworks/libsec_core.dylib"
-          /usr/bin/codesign -f -s - --entitlements "$ENTITLEMENTS" --timestamp=none "$PACKAGE/Payload/EVEREST TECH.app"
-          /usr/bin/codesign --verify --deep --strict "$PACKAGE/Payload/EVEREST TECH.app"
-          /usr/bin/codesign -d --entitlements :- "$PACKAGE/Payload/EVEREST TECH.app" 2>&1 | grep -q "com.apple.security.application-groups"
+            /usr/bin/ditto \
+              "$APP" \
+              "$pkg_dir/Payload/EVEREST TECH.app"
 
-          cd "$PACKAGE"
+            echo "Ad-hoc signing embedded dylib & Payload/EVEREST TECH.app ($(basename "$ent_plist"))..."
+            /usr/bin/codesign -f -s - --timestamp=none "$pkg_dir/Payload/EVEREST TECH.app/Frameworks/libsec_core.dylib"
+            /usr/bin/codesign -f -s - --entitlements "$ent_plist" --timestamp=none "$pkg_dir/Payload/EVEREST TECH.app"
+            /usr/bin/codesign --verify --deep --strict "$pkg_dir/Payload/EVEREST TECH.app"
+            /usr/bin/codesign -d --entitlements :- "$pkg_dir/Payload/EVEREST TECH.app" 2>&1 | grep -q "$required_key"
 
-          /usr/bin/zip -qry "$OUTPUT" Payload
+            (
+              cd "$pkg_dir"
+              /usr/bin/zip -qry "$output_ipa" Payload
+            )
 
-          /usr/bin/unzip -tq "$OUTPUT"
+            /usr/bin/unzip -tq "$output_ipa"
 
-          echo "Verifying entitlements & sealed dylib inside packaged IPA..."
-          mkdir -p "$VERIFY_DIR"
-          /usr/bin/unzip -q "$OUTPUT" -d "$VERIFY_DIR"
-          /usr/bin/codesign --verify --deep --strict "$VERIFY_DIR/Payload/EVEREST TECH.app"
-          python3 "$STAGING/scripts/macho_hash.py" verify-seal "$VERIFY_DIR/Payload/EVEREST TECH.app/Frameworks/libsec_core.dylib"
-          IPA_ENTITLEMENTS=$(/usr/bin/codesign -d --entitlements :- "$VERIFY_DIR/Payload/EVEREST TECH.app" 2>&1)
-          echo "$IPA_ENTITLEMENTS"
-          echo "$IPA_ENTITLEMENTS" | grep -q "com.apple.security.application-groups"
-          rm -rf "$VERIFY_DIR"
+            echo "Verifying entitlements & sealed dylib inside $(basename "$output_ipa")..."
+            mkdir -p "$verify_dir"
+            /usr/bin/unzip -q "$output_ipa" -d "$verify_dir"
+            /usr/bin/codesign --verify --deep --strict "$verify_dir/Payload/EVEREST TECH.app"
+            python3 "$STAGING/scripts/macho_hash.py" verify-seal "$verify_dir/Payload/EVEREST TECH.app/Frameworks/libsec_core.dylib"
+            IPA_ENTITLEMENTS=$(/usr/bin/codesign -d --entitlements :- "$verify_dir/Payload/EVEREST TECH.app" 2>&1)
+            echo "$IPA_ENTITLEMENTS"
+            echo "$IPA_ENTITLEMENTS" | grep -q "$required_key"
+            rm -rf "$pkg_dir" "$verify_dir"
 
-          echo "IPA CREATED SUCCESSFULLY"
-          ls -lh "$OUTPUT"
+            echo "IPA CREATED SUCCESSFULLY: $output_ipa"
+            ls -lh "$output_ipa"
+          }
+
+          package_ipa "$GITHUB_WORKSPACE/EVEREST TECH.ipa" "$ENTITLEMENTS" "com.apple.security.application-groups"
+          package_ipa "$GITHUB_WORKSPACE/EVEREST TECH TrollStore.ipa" "$TROLL_ENTITLEMENTS" "com.apple.private.security.no-sandbox"
 
       - name: Verify IPA package
         shell: bash
         run: |
           set -euo pipefail
 
-          IPA="$GITHUB_WORKSPACE/EVEREST TECH.ipa"
+          verify_ipa_archive() {
+            local ipa="$1"
 
-          if [ ! -s "$IPA" ]; then
-            echo "::error::IPA file missing or empty"
-            exit 1
-          fi
-
-          IPA_LIST=$(/usr/bin/unzip -l "$IPA")
-          echo "$IPA_LIST" | grep -E \
-            'Payload/EVEREST TECH\.app/(Info\.plist|3105|GameEndpointsConfig\.json|GameVariantsConfig\.plist|GameModulesCatalog\.json|Frameworks/libsec_core\.dylib|_CodeSignature/CodeResources)$'
-
-          for req in \
-            "Payload/EVEREST TECH.app/Info.plist" \
-            "Payload/EVEREST TECH.app/3105" \
-            "Payload/EVEREST TECH.app/GameEndpointsConfig.json" \
-            "Payload/EVEREST TECH.app/GameVariantsConfig.plist" \
-            "Payload/EVEREST TECH.app/GameModulesCatalog.json" \
-            "Payload/EVEREST TECH.app/Frameworks/libsec_core.dylib" \
-            "Payload/EVEREST TECH.app/_CodeSignature/CodeResources"; do
-            if ! echo "$IPA_LIST" | grep -Fq "$req"; then
-              echo "::error::Missing required entry in IPA: $req"
+            if [ ! -s "$ipa" ]; then
+              echo "::error::IPA file missing or empty: $ipa"
               exit 1
             fi
-          done
 
-          echo "IPA verification successful."
+            local ipa_list
+            ipa_list=$(/usr/bin/unzip -l "$ipa")
+            echo "$ipa_list" | grep -E \
+              'Payload/EVEREST TECH\.app/(Info\.plist|3105|GameEndpointsConfig\.json|GameVariantsConfig\.plist|GameModulesCatalog\.json|Frameworks/libsec_core\.dylib|_CodeSignature/CodeResources)$'
+
+            for req in \
+              "Payload/EVEREST TECH.app/Info.plist" \
+              "Payload/EVEREST TECH.app/3105" \
+              "Payload/EVEREST TECH.app/GameEndpointsConfig.json" \
+              "Payload/EVEREST TECH.app/GameVariantsConfig.plist" \
+              "Payload/EVEREST TECH.app/GameModulesCatalog.json" \
+              "Payload/EVEREST TECH.app/Frameworks/libsec_core.dylib" \
+              "Payload/EVEREST TECH.app/_CodeSignature/CodeResources"; do
+              if ! echo "$ipa_list" | grep -Fq "$req"; then
+                echo "::error::Missing required entry in $(basename "$ipa"): $req"
+                exit 1
+              fi
+            done
+          }
+
+          verify_ipa_archive "$GITHUB_WORKSPACE/EVEREST TECH.ipa"
+          verify_ipa_archive "$GITHUB_WORKSPACE/EVEREST TECH TrollStore.ipa"
+
+          echo "Both IPA packages verified successfully."
 
       - name: Register build hashes with Server Key (CI Sync)
         env:
@@ -507,6 +525,14 @@ jobs:
         with:
           name: EVEREST TECH
           path: EVEREST TECH.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload TrollStore IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EVEREST TECH TrollStore
+          path: EVEREST TECH TrollStore.ipa
           if-no-files-found: error
           retention-days: 7
 
