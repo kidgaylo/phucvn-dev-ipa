@@ -257,29 +257,21 @@ struct AppPageBackground: View {
             ZStack {
                 AppTheme.pageBackground
 
-                // Restrained obsidian + champagne gold ambient atmosphere.
-                RadialGradient(
-                    colors: [AppTheme.gold.opacity(0.11), AppTheme.goldDeep.opacity(0.03), .clear],
-                    center: .center,
-                    startRadius: 0,
-                    endRadius: proxy.size.width * 0.62
-                )
-                .frame(width: proxy.size.width * 1.18, height: proxy.size.width * 1.18)
-                .offset(x: proxy.size.width * 0.36, y: -proxy.size.height * 0.36)
-
-                RadialGradient(
-                    colors: [Color(red: 0.16, green: 0.20, blue: 0.34).opacity(0.18), .clear],
-                    center: .center,
-                    startRadius: 0,
-                    endRadius: proxy.size.width * 0.56
-                )
-                .frame(width: proxy.size.width * 1.05, height: proxy.size.width * 1.05)
-                .offset(x: -proxy.size.width * 0.44, y: proxy.size.height * 0.40)
+                Image("AppBuffaloBackground")
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .clipped()
+                    .opacity(0.68)
 
                 LinearGradient(
-                    colors: [Color.white.opacity(0.022), .clear, Color.black.opacity(0.24)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
+                    colors: [
+                        Color.black.opacity(0.42),
+                        Color.black.opacity(0.18),
+                        Color.black.opacity(0.56)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
                 )
             }
             .frame(width: proxy.size.width, height: proxy.size.height)

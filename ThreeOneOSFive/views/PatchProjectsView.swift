@@ -533,14 +533,36 @@ struct PatchProjectsView: View {
         .frame(maxWidth: .infinity, minHeight: 70, alignment: .leading)
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
-        .background(
-            LinearGradient(
-                colors: [AppTheme.elevatedBackground, AppTheme.consoleBackground],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            ),
-            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-        )
+        .background {
+            ZStack {
+                LinearGradient(
+                    colors: [Color(red: 0.055, green: 0.055, blue: 0.068), Color(red: 0.03, green: 0.03, blue: 0.038)],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+
+                GeometryReader { proxy in
+                    Image("ModButtonBuffaloBanner")
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .clipped()
+                        .opacity(0.75)
+                }
+
+                LinearGradient(
+                    stops: [
+                        .init(color: Color(red: 0.05, green: 0.05, blue: 0.06).opacity(0.95), location: 0.0),
+                        .init(color: Color(red: 0.05, green: 0.05, blue: 0.06).opacity(0.76), location: 0.40),
+                        .init(color: .clear, location: 0.80),
+                        .init(color: Color.black.opacity(0.32), location: 1.0)
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
         .overlay { StudioGlassHighlight(cornerRadius: 18, intensity: 0.9) }
         .overlay { AppCardBorder(cornerRadius: 18) }
         .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
@@ -1435,28 +1457,36 @@ private struct PatchProjectGridCard: View {
         .padding(.vertical, 12)
         .background {
             ZStack {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: isApplied && !isMaintenance
-                                ? [Color(red: 0.065, green: 0.145, blue: 0.115), AppTheme.consoleBackground]
-                                : [AppTheme.elevatedBackground, AppTheme.consoleBackground],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                if isRemoteServerPack && !isApplied && !isMaintenance {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [.clear, AppTheme.gold.opacity(0.08)],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
+                LinearGradient(
+                    colors: isApplied && !isMaintenance
+                        ? [Color(red: 0.055, green: 0.135, blue: 0.105), Color(red: 0.03, green: 0.04, blue: 0.04)]
+                        : [Color(red: 0.055, green: 0.055, blue: 0.068), Color(red: 0.03, green: 0.03, blue: 0.038)],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+
+                GeometryReader { proxy in
+                    Image("ModButtonBuffaloBanner")
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .clipped()
+                        .opacity(isApplied && !isMaintenance ? 0.62 : 0.82)
                 }
+
+                LinearGradient(
+                    stops: [
+                        .init(color: (isApplied && !isMaintenance ? Color(red: 0.045, green: 0.13, blue: 0.095) : Color(red: 0.05, green: 0.05, blue: 0.06)).opacity(0.95), location: 0.0),
+                        .init(color: (isApplied && !isMaintenance ? Color(red: 0.045, green: 0.12, blue: 0.09) : Color(red: 0.05, green: 0.05, blue: 0.06)).opacity(0.75), location: 0.38),
+                        .init(color: .clear, location: 0.78),
+                        .init(color: Color.black.opacity(0.32), location: 1.0)
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
             }
-            .overlay { StudioGlassHighlight(cornerRadius: 18, intensity: 0.85) }
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay { StudioGlassHighlight(cornerRadius: 18, intensity: 0.72) }
             .overlay {
                 if isMaintenance {
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -1471,7 +1501,7 @@ private struct PatchProjectGridCard: View {
                     AppCardBorder(cornerRadius: 18, highlightGold: isRemoteServerPack)
                 }
             }
-            .shadow(color: isApplied && !isMaintenance ? (isRisk ? AppTheme.warning : AppTheme.success).opacity(0.14) : .black.opacity(0.22), radius: 10, y: 4)
+            .shadow(color: isApplied && !isMaintenance ? (isRisk ? AppTheme.warning : AppTheme.success).opacity(0.14) : .black.opacity(0.24), radius: 10, y: 4)
         }
     }
 }

@@ -49,7 +49,7 @@ struct HomeDashboardView: View {
                 .padding(.top, 13)
                 .padding(.bottom, 28)
             }
-            .background(Color.clear)
+            .background { AppPageBackground() }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .appNavigationBarHidden()
