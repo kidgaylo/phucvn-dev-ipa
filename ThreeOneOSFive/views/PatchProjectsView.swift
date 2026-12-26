@@ -42,11 +42,6 @@ struct PatchProjectsView: View {
 
     private var allProjectItems: [PatchLibraryItem] { store.items }
 
-    private let gridColumns = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12)
-    ]
-
     private var gameProjectItems: [PatchLibraryItem] {
         allProjectItems.filter { $0.gameCategory == selectedGameCategory }
     }
@@ -220,7 +215,7 @@ struct PatchProjectsView: View {
                                                 systemImage: showActiveOnly ? "bolt.circle.fill" : "magnifyingglass",
                                                 count: matches.count
                                             )
-                                            LazyVGrid(columns: gridColumns, spacing: 12) {
+                                            LazyVStack(spacing: 10) {
                                                 ForEach(matches) { item in
                                                     itemCard(item)
                                                 }
@@ -238,7 +233,7 @@ struct PatchProjectsView: View {
                                             systemImage: selectedCategory.systemImage,
                                             count: sectionItems.count
                                         )
-                                        LazyVGrid(columns: gridColumns, spacing: 12) {
+                                        LazyVStack(spacing: 10) {
                                             ForEach(sectionItems) { item in
                                                 itemCard(item)
                                             }
@@ -252,7 +247,7 @@ struct PatchProjectsView: View {
                                                 systemImage: "shippingbox.fill",
                                                 count: uncategorizedProjectItems.count
                                             )
-                                            LazyVGrid(columns: gridColumns, spacing: 12) {
+                                            LazyVStack(spacing: 10) {
                                                 ForEach(uncategorizedProjectItems) { item in
                                                     itemCard(item)
                                                 }
@@ -267,7 +262,7 @@ struct PatchProjectsView: View {
                                         title: language.text("tab.wallpapers"),
                                         detail: "\(allWallpaperPackages.count)"
                                     )
-                                    LazyVGrid(columns: gridColumns, spacing: 12) {
+                                    LazyVStack(spacing: 10) {
                                         ForEach(allWallpaperPackages) { package in
                                             NavigationLink {
                                                 InstalledWallpaperPackageDetailView(
@@ -503,29 +498,19 @@ struct PatchProjectsView: View {
     }
 
     private func wallpaperCard(_ package: WallpaperStagedPackage) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top) {
-                AppRowIcon(
-                    systemName: wallpaperSymbol,
-                    tint: AppTheme.accentSoft,
-                    symbolSize: 18,
-                    frameSize: 40
-                )
-                Spacer(minLength: 0)
-                Image(systemName: "arrow.up.right")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(AppTheme.subduedText)
-                    .frame(width: 26, height: 26)
-                    .background(Color.white.opacity(0.055), in: Circle())
-            }
-            Spacer(minLength: 0)
+        HStack(spacing: 13) {
+            AppRowIcon(
+                systemName: wallpaperSymbol,
+                tint: AppTheme.accentSoft,
+                symbolSize: 18,
+                frameSize: 44
+            )
             VStack(alignment: .leading, spacing: 4) {
                 Text(package.displayName)
-                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .font(.system(size: 14.5, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.82)
-                    .multilineTextAlignment(.leading)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 Text(language.text(
                     "wallpaper.package_summary",
                     Int64(package.payload.descriptors.count),
@@ -534,23 +519,30 @@ struct PatchProjectsView: View {
                         countStyle: .file
                     )
                 ))
-                .font(.system(size: 9, weight: .medium))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(AppTheme.subduedText)
                 .lineLimit(1)
             }
+            Spacer(minLength: 8)
+            Image(systemName: "arrow.up.right")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(AppTheme.subduedText)
+                .frame(width: 28, height: 28)
+                .background(Color.white.opacity(0.06), in: Circle())
         }
-        .frame(maxWidth: .infinity, minHeight: 122, alignment: .topLeading)
-        .padding(14)
+        .frame(maxWidth: .infinity, minHeight: 70, alignment: .leading)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
         .background(
             LinearGradient(
                 colors: [AppTheme.elevatedBackground, AppTheme.consoleBackground],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             ),
-            in: RoundedRectangle(cornerRadius: 22, style: .continuous)
+            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
         )
-        .overlay { StudioGlassHighlight(cornerRadius: 22, intensity: 0.9) }
-        .overlay { AppCardBorder(cornerRadius: 22) }
+        .overlay { StudioGlassHighlight(cornerRadius: 18, intensity: 0.9) }
+        .overlay { AppCardBorder(cornerRadius: 18) }
         .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
     }
 
@@ -1106,18 +1098,18 @@ struct PatchProjectsView: View {
                 }
             }
         } else {
-            ZStack(alignment: .topTrailing) {
+            ZStack(alignment: .trailing) {
                 NavigationLink {
                     PatchProjectDetailView(store: store, projectID: item.id)
                 } label: {
-                PatchProjectGridCard(
-                    item: item,
-                    isApplied: store.isApplied(item.id),
-                    isMaintenance: isMaintenance,
-                    isRisk: isRisk,
-                    logMode: logMode,
-                    language: language
-                )
+                    PatchProjectGridCard(
+                        item: item,
+                        isApplied: store.isApplied(item.id),
+                        isMaintenance: isMaintenance,
+                        isRisk: isRisk,
+                        logMode: logMode,
+                        language: language
+                    )
                 }
                 .buttonStyle(AppPressableStyle())
 
@@ -1142,7 +1134,7 @@ struct PatchProjectsView: View {
                         store.setEnabled(enabled, for: item)
                     }
                 }
-                .padding(6)
+                .padding(.trailing, 8)
             }
             .contextMenu {
                 if !item.isRemoteOnDemand && !PatchProjectLibrary.isRemoteServerPreset(for: item) {
@@ -1344,20 +1336,23 @@ private struct PatchProjectGridCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top) {
-                AppRowIcon(
-                    systemName: item.isLocked ? "lock.doc.fill" : (item.category?.systemImage ?? "shippingbox.fill"),
-                    tint: iconTint,
-                    symbolSize: 18,
-                    frameSize: 40
-                )
-                Spacer(minLength: 64)
-            }
-
-            Spacer(minLength: 0)
+        HStack(spacing: 13) {
+            AppRowIcon(
+                systemName: item.isLocked ? "lock.doc.fill" : (item.category?.systemImage ?? "shippingbox.fill"),
+                tint: iconTint,
+                symbolSize: 19,
+                frameSize: 46
+            )
 
             VStack(alignment: .leading, spacing: 5) {
+                Text(item.displayName(fallback: language.text("patch.locked_project"), language: language))
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .appTracking(-0.15)
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.84)
+                    .multilineTextAlignment(.leading)
+
                 if isRemoteServerPack || isRisk || !logMode.isEmpty {
                     HStack(spacing: 4) {
                         if isRemoteServerPack {
@@ -1392,15 +1387,7 @@ private struct PatchProjectGridCard: View {
                     }
                 }
 
-                Text(item.displayName(fallback: language.text("patch.locked_project"), language: language))
-                    .font(.system(size: 14, weight: .bold, design: .rounded))
-                    .appTracking(-0.15)
-                    .foregroundStyle(.white)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.82)
-                    .multilineTextAlignment(.leading)
-
-                HStack(spacing: 4) {
+                HStack(spacing: 5) {
                     if isMaintenance {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 10.5, weight: .bold))
@@ -1409,44 +1396,66 @@ private struct PatchProjectGridCard: View {
                         Image(systemName: isRisk ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(isRisk ? AppTheme.warning : AppTheme.success)
+                    } else {
+                        Circle()
+                            .fill(AppTheme.subduedText.opacity(0.7))
+                            .frame(width: 5, height: 5)
                     }
                     Text(subtitleText)
-                        .font(.system(size: 10.5, weight: (isApplied || isMaintenance) ? .bold : .medium))
+                        .font(.system(size: 11, weight: (isApplied || isMaintenance) ? .bold : .medium))
                         .foregroundStyle(isMaintenance ? AppTheme.warning : (isApplied ? (isRisk ? AppTheme.warning : AppTheme.success) : AppTheme.subduedText))
                         .lineLimit(1)
                         .minimumScaleFactor(0.82)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if !item.isLocked {
+                Spacer(minLength: 62)
+            }
         }
-        .frame(maxWidth: .infinity, minHeight: 138, alignment: .topLeading)
-        .padding(15)
+        .frame(maxWidth: .infinity, minHeight: 74, alignment: .leading)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
         .background {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: isApplied && !isMaintenance
-                            ? [Color(red: 0.065, green: 0.145, blue: 0.115), AppTheme.consoleBackground]
-                            : [AppTheme.elevatedBackground, AppTheme.consoleBackground],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
+            ZStack {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: isApplied && !isMaintenance
+                                ? [Color(red: 0.065, green: 0.145, blue: 0.115), AppTheme.consoleBackground]
+                                : [AppTheme.elevatedBackground, AppTheme.consoleBackground],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
                     )
-                )
-                .overlay { StudioGlassHighlight(cornerRadius: 22, intensity: 0.85) }
-                .overlay {
-                    if isMaintenance {
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .strokeBorder(AppTheme.warning.opacity(0.45), lineWidth: 1.15)
-                    } else if isApplied {
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .strokeBorder((isRisk ? AppTheme.warning : AppTheme.success).opacity(0.55), lineWidth: 1.25)
-                    } else if isRisk {
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .strokeBorder(AppTheme.warning.opacity(0.42), lineWidth: 1.0)
-                    } else {
-                        AppCardBorder(cornerRadius: 22, highlightGold: isRemoteServerPack)
-                    }
+                if isRemoteServerPack && !isApplied && !isMaintenance {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [.clear, AppTheme.gold.opacity(0.08)],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
                 }
-                .shadow(color: isApplied && !isMaintenance ? (isRisk ? AppTheme.warning : AppTheme.success).opacity(0.14) : .black.opacity(0.22), radius: 10, y: 4)
+            }
+            .overlay { StudioGlassHighlight(cornerRadius: 18, intensity: 0.85) }
+            .overlay {
+                if isMaintenance {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(AppTheme.warning.opacity(0.45), lineWidth: 1.15)
+                } else if isApplied {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder((isRisk ? AppTheme.warning : AppTheme.success).opacity(0.55), lineWidth: 1.25)
+                } else if isRisk {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(AppTheme.warning.opacity(0.42), lineWidth: 1.0)
+                } else {
+                    AppCardBorder(cornerRadius: 18, highlightGold: isRemoteServerPack)
+                }
+            }
+            .shadow(color: isApplied && !isMaintenance ? (isRisk ? AppTheme.warning : AppTheme.success).opacity(0.14) : .black.opacity(0.22), radius: 10, y: 4)
         }
     }
 }
@@ -2666,7 +2675,7 @@ private struct PatchPowerSwitch: View {
         if isRisk {
             return AppTheme.warning.opacity(isOn ? 0.75 : 0.52)
         }
-        return isOn ? Color.white.opacity(0.35) : Color.white.opacity(0.18)
+        return isOn ? Color.white.opacity(0.35) : AppTheme.gold.opacity(0.35)
     }
 
     var body: some View {
@@ -2685,10 +2694,18 @@ private struct PatchPowerSwitch: View {
             onToggle(!isOn)
         } label: {
             ZStack {
-                Capsule()
-                    .fill(trackGradient)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(
+                        isOn || (isMaintenance && !isOn) || isRisk
+                            ? trackGradient
+                            : LinearGradient(
+                                colors: [Color(red: 0.08, green: 0.08, blue: 0.10), Color(red: 0.04, green: 0.04, blue: 0.05)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                    )
                     .overlay {
-                        Capsule()
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .strokeBorder(borderColor, lineWidth: 1)
                     }
 
@@ -2697,13 +2714,20 @@ private struct PatchPowerSwitch: View {
                         .controlSize(.small)
                         .tint(.white)
                 } else {
-                    HStack {
+                    HStack(spacing: 0) {
                         if isOn { Spacer(minLength: 0) }
                         ZStack {
-                            Circle()
-                                .fill(Color.white)
-                                .frame(width: 24, height: 24)
-                                .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(isOn ? Color.white : Color(red: 0.14, green: 0.14, blue: 0.17))
+                                .frame(width: 26, height: 24)
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .strokeBorder(
+                                            isOn ? Color.clear : Color.white.opacity(0.14),
+                                            lineWidth: 0.8
+                                        )
+                                }
+                                .shadow(color: .black.opacity(0.32), radius: 3, y: 1)
 
                             if isMaintenance && !isOn {
                                 Image(systemName: "xmark")
@@ -2712,15 +2736,25 @@ private struct PatchPowerSwitch: View {
                             } else if isOn {
                                 Image(systemName: "checkmark")
                                     .font(.system(size: 11, weight: .black))
-                                    .foregroundStyle(AppTheme.success)
+                                    .foregroundStyle(isRisk ? AppTheme.warning : AppTheme.success)
+                            } else {
+                                Image(systemName: "sparkle")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(AppTheme.goldSoft)
                             }
                         }
-                        if !isOn { Spacer(minLength: 0) }
+                        if !isOn {
+                            Spacer(minLength: 0)
+                            RoundedRectangle(cornerRadius: 1, style: .continuous)
+                                .fill(Color.white.opacity(0.65))
+                                .frame(width: 9, height: 2)
+                                .padding(.trailing, 7)
+                        }
                     }
                     .padding(.horizontal, 3)
                 }
             }
-            .frame(width: 52, height: 30)
+            .frame(width: 56, height: 32)
             .scaleEffect(maintenanceRejected ? 1.07 : 1.0)
             .padding(6)
             .contentShape(Rectangle())

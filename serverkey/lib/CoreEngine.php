@@ -872,7 +872,6 @@ final class CoreEngine {
                     $reasonTag = ($matchedByHashAny !== null && $reqChannel !== '')
                         ? "Channel build retired/unavailable ({$reqChannel})"
                         : 'Unregistered or retired build __TEXT hash';
-                    recordUnrecognizedBuild($pkg, $ver, $bld, $reqChannel, $appHash, $secHash, $fpHex);
                     addLog(
                         'UNRECOGNIZED_BUILD',
                         self::maskKey($innerKey),
