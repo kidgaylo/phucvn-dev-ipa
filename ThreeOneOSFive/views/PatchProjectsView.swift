@@ -1337,12 +1337,28 @@ private struct PatchProjectGridCard: View {
 
     var body: some View {
         HStack(spacing: 13) {
-            AppRowIcon(
-                systemName: item.isLocked ? "lock.doc.fill" : (item.category?.systemImage ?? "shippingbox.fill"),
-                tint: iconTint,
-                symbolSize: 19,
-                frameSize: 46
-            )
+            ZStack(alignment: .bottomTrailing) {
+                Image("ModButtonIcon")
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 46, height: 46)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(iconTint.opacity(isApplied ? 0.85 : 0.45), lineWidth: 1)
+                    }
+                    .shadow(color: iconTint.opacity(0.20), radius: 5, y: 2)
+
+                if item.isLocked {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 18, height: 18)
+                        .background(AppTheme.pageBackground.opacity(0.92), in: Circle())
+                        .overlay { Circle().strokeBorder(AppTheme.gold.opacity(0.65), lineWidth: 0.8) }
+                        .offset(x: 3, y: 3)
+                }
+            }
 
             VStack(alignment: .leading, spacing: 5) {
                 Text(item.displayName(fallback: language.text("patch.locked_project"), language: language))

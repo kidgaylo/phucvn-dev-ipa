@@ -89,11 +89,13 @@ struct ThreeOneOSFiveApp: App {
             .onAppear {
                 keyAuthManager.startIfNeeded()
                 syncServerPresetCatalog(force: false)
+                BackgroundMusicPlayer.shared.playIfNeeded()
             }
             .onChange(of: keyAuthManager.presetStatuses) { _ in
                 syncServerPresetCatalog(force: false)
             }
             .onChange(of: scenePhase) { phase in
+                BackgroundMusicPlayer.shared.handleScenePhase(phase == .active)
                 if phase == .active {
                     keyAuthManager.handleForegroundReturn()
                     if !showOnboarding {
