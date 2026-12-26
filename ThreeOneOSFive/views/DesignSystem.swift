@@ -1,5 +1,7 @@
+import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Shared visual language for the EVEREST TECH interface.
 /// Presentation-only components live here; file, patch and device services are untouched.
@@ -252,17 +254,27 @@ struct StudioPanel<Content: View>: View {
 }
 
 struct AppPageBackground: View {
+    @ObservedObject private var themeStore = CustomThemeImageStore.shared
+
     var body: some View {
         GeometryReader { proxy in
             ZStack {
                 AppTheme.pageBackground
 
-                Image("AppBuffaloBackground")
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: proxy.size.width, height: proxy.size.height)
-                    .clipped()
-                    .opacity(0.68)
+                Group {
+                    if let customImage = themeStore.customImage {
+                        Image(uiImage: customImage)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Image("AppBuffaloBackground")
+                            .resizable()
+                            .scaledToFill()
+                    }
+                }
+                .frame(width: proxy.size.width, height: proxy.size.height)
+                .clipped()
+                .opacity(0.68)
 
                 LinearGradient(
                     colors: [
@@ -764,12 +776,267 @@ extension View {
         if #available(iOS 16.0, *) {
             self.navigationDestination(isPresented: isPresented, destination: destination)
         } else {
-            self.background(
-                NavigationLink(isActive: isPresented, destination: destination) {
-                    EmptyView()
+                self.background(
+                    NavigationLink(isActive: isPresented, destination: destination) {
+                        EmptyView()
+                    }
+                    .hidden()
+                )
+        }
+    }
+}
+
+// MARK: - Custom Appearance Picker
+
+enum CustomThemePickerMode: String, Identifiable {
+    case photoLibrary
+    case files
+
+    var id: String { rawValue }
+}
+
+struct AppPhotoLibraryPicker: UIViewControllerRepresentable {
+    let onImageData: (Data) -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onImageData: onImageData, onCancel: onCancel)
+    }
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var config = PHPickerConfiguration()
+        config.filter = .images
+        config.selectionLimit = 1
+        config.preferredAssetRepresentationMode = .current
+        let controller = PHPickerViewController(configuration: config)
+        controller.delegate = context.coordinator
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let onImageData: (Data) -> Void
+        let onCancel: () -> Void
+
+        init(onImageData: @escaping (Data) -> Void, onCancel: @escaping () -> Void) {
+            self.onImageData = onImageData
+            self.onCancel = onCancel
+        }
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            guard let provider = results.first?.itemProvider else {
+                onCancel()
+                return
+            }
+
+            if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                    if let data {
+                        DispatchQueue.main.async {
+                            self.onImageData(data)
+                        }
+                        return
+                    }
+                    self.loadUIImageFallback(from: provider)
                 }
-                .hidden()
-            )
+            } else {
+                loadUIImageFallback(from: provider)
+            }
+        }
+
+        private func loadUIImageFallback(from provider: NSItemProvider) {
+            guard provider.canLoadObject(ofClass: UIImage.self) else {
+                DispatchQueue.main.async {
+                    self.onCancel()
+                }
+                return
+            }
+            provider.loadObject(ofClass: UIImage.self) { object, _ in
+                if let image = object as? UIImage,
+                   let data = image.jpegData(compressionQuality: 0.92) {
+                    DispatchQueue.main.async {
+                        self.onImageData(data)
+                    }
+                } else {
+                    DispatchQueue.main.async {
+                        self.onCancel()
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct CustomThemeControlCard: View {
+    let language: AppLanguage
+    @ObservedObject private var themeStore = CustomThemeImageStore.shared
+    @State private var activePicker: CustomThemePickerMode?
+
+    private var hasCustom: Bool { themeStore.customImage != nil }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                ZStack {
+                    if let custom = themeStore.customImage {
+                        Image(uiImage: custom)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Image("AppBuffaloBackground")
+                            .resizable()
+                            .scaledToFill()
+                    }
+                }
+                .frame(width: 54, height: 54)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(AppTheme.gold.opacity(0.45), lineWidth: 1)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(language.text("theme.custom_title"))
+                        .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                    Text(language.text(hasCustom ? "theme.status_custom" : "theme.status_default"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(hasCustom ? AppTheme.success : AppTheme.subduedText)
+                        .lineLimit(2)
+                }
+
+                Spacer(minLength: 4)
+
+                if themeStore.isImporting {
+                    ProgressView()
+                        .tint(AppTheme.gold)
+                } else {
+                    AppStatusPill(
+                        title: language.text(hasCustom ? "theme.badge_custom" : "theme.badge_default"),
+                        tint: hasCustom ? AppTheme.success : AppTheme.goldSoft
+                    )
+                }
+            }
+
+            if let errorMessage = themeStore.errorMessage, !errorMessage.isEmpty {
+                Text(errorMessage)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(AppTheme.danger)
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    activePicker = .photoLibrary
+                } label: {
+                    Label(language.text("theme.pick_photo"), systemImage: "photo.on.rectangle.angled")
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .foregroundStyle(AppTheme.pageBackground)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(AppTheme.goldGradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(AppPressableStyle())
+                .disabled(themeStore.isImporting)
+
+                Button {
+                    activePicker = .files
+                } label: {
+                    Label(language.text("theme.pick_file"), systemImage: "folder")
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(AppTheme.elevatedBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(AppTheme.hairline, lineWidth: 1)
+                        }
+                }
+                .buttonStyle(AppPressableStyle())
+                .disabled(themeStore.isImporting)
+            }
+
+            if hasCustom {
+                Button(role: .destructive) {
+                    themeStore.resetToDefault()
+                } label: {
+                    Label(language.text("theme.reset_default"), systemImage: "arrow.counterclockwise")
+                        .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(AppTheme.danger)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .background(AppTheme.danger.opacity(0.12), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .strokeBorder(AppTheme.danger.opacity(0.32), lineWidth: 0.9)
+                        }
+                }
+                .buttonStyle(AppPressableStyle())
+            }
+        }
+        .sheet(item: $activePicker) { mode in
+            switch mode {
+            case .photoLibrary:
+                AppPhotoLibraryPicker(
+                    onImageData: { data in
+                        activePicker = nil
+                        themeStore.importImageData(data)
+                    },
+                    onCancel: { activePicker = nil }
+                )
+                .ignoresSafeArea()
+            case .files:
+                FileDocumentPicker(
+                    allowedContentTypes: [.image],
+                    copiesSelectedDocument: true,
+                    allowsMultipleSelection: false,
+                    onSelection: { result in
+                        activePicker = nil
+                        if case .success(let urls) = result, let first = urls.first {
+                            themeStore.importImageURL(first)
+                        }
+                    },
+                    onCancel: { activePicker = nil }
+                )
+                .ignoresSafeArea()
+            }
+        }
+    }
+}
+
+struct CustomThemePickerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.appLanguage) private var language
+
+    var body: some View {
+        AppNavigationStack {
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(language.text("theme.sheet_subtitle"))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(AppTheme.subduedText)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    StudioPanel {
+                        CustomThemeControlCard(language: language)
+                    }
+                }
+                .padding(.horizontal, AppTheme.pageInset)
+                .padding(.top, 16)
+                .padding(.bottom, 28)
+            }
+            .background { AppPageBackground() }
+            .navigationTitle(language.text("theme.custom_title"))
+            .navigationBarTitleDisplayMode(.inline)
+            .appNavigationBarBackground(AppTheme.pageBackground.opacity(0.94))
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button(language.text("common.done")) { dismiss() }
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .foregroundStyle(AppTheme.accent)
+                }
+            }
         }
     }
 }

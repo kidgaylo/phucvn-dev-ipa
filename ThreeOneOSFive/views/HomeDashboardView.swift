@@ -12,6 +12,7 @@ struct HomeDashboardView: View {
     @State private var heroAuraScale: CGFloat = 1
     @State private var entranceGeneration = 0
     @State private var showModSkinStudio = false
+    @State private var showCustomThemeSheet = false
 
     let isActive: Bool
     let onSelectSection: (AppSection) -> Void
@@ -544,6 +545,25 @@ struct HomeDashboardView: View {
                         )
                     }
                     .buttonStyle(AppPressableStyle())
+                }
+
+                Button {
+                    showCustomThemeSheet = true
+                } label: {
+                    HomeToolCard(
+                        symbol: "photo.fill.on.rectangle.fill",
+                        title: language.text("theme.home_card_title"),
+                        detail: language.text("theme.home_card_detail"),
+                        tint: AppTheme.gold,
+                        isVisible: hasAppeared,
+                        entranceDelay: 0.46,
+                        sheenDelay: 0.36
+                    )
+                }
+                .buttonStyle(AppPressableStyle())
+                .sheet(isPresented: $showCustomThemeSheet) {
+                    CustomThemePickerSheet()
+                        .environment(\.appLanguage, language)
                 }
             }
         }

@@ -67,6 +67,7 @@
 					3105M201 /* HomeDashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105M101; };
 		3105M202 /* pro_nhac.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = 3105M102; };
 		3105M203 /* BackgroundMusicPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105M103; };
+		3105M204 /* CustomThemeImageStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105M104; };
 						3105A233 /* ContainerStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105A104; };
 		3105A234 /* AppDataBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105A105; };
 		3105A228 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = 3105A120; };
@@ -172,6 +173,7 @@
 								3105M101 /* HomeDashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeDashboardView.swift; sourceTree = "<group>"; };
 		3105M102 /* pro_nhac.mp3 */ = {isa = PBXFileReference; lastKnownFileType = audio.mp3; path = pro_nhac.mp3; sourceTree = "<group>"; };
 		3105M103 /* BackgroundMusicPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundMusicPlayer.swift; sourceTree = "<group>"; };
+		3105M104 /* CustomThemeImageStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomThemeImageStore.swift; sourceTree = "<group>"; };
 		3105A122 /* vi */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = vi; path = vi.lproj/Localizable.strings; sourceTree = "<group>"; };
 		3105A123 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };
 		3105A124 /* ko */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ko; path = ko.lproj/Localizable.strings; sourceTree = "<group>"; };
@@ -312,6 +314,7 @@
 			children = (
 				3105A099 /* Localization.swift */,
 				3105M103 /* BackgroundMusicPlayer.swift */,
+				3105M104 /* CustomThemeImageStore.swift */,
 				3105A104 /* ContainerStore.swift */,
 				3105A108 /* ContainerIdentityResolver.swift */,
 				3105A109 /* ContainerBrowserLogic.swift */,
@@ -545,6 +548,7 @@
 				3105S204,
 				3105D200,
 				3105M203,
+				3105M204,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -786,3 +786,16 @@
 "projects.sync_server" = "Đồng bộ ServerKey";
 "projects.empty_search_title" = "Không tìm thấy gói mod";
 "projects.empty_search_message" = "Thử từ khóa khác hoặc tắt bộ lọc Đang bật.";
+
+"theme.custom_section" = "Giao diện & Hình ảnh";
+"theme.custom_title" = "Ảnh nền & Nút tùy chỉnh";
+"theme.status_custom" = "Đang dùng ảnh riêng của bạn cho nền app và các nút";
+"theme.status_default" = "Đang dùng giao diện mặc định Trâu Vàng";
+"theme.badge_custom" = "ẢNH RIÊNG";
+"theme.badge_default" = "MẶC ĐỊNH";
+"theme.pick_photo" = "Chọn từ Thư viện";
+"theme.pick_file" = "Từ Tệp";
+"theme.reset_default" = "Khôi phục ảnh mặc định";
+"theme.sheet_subtitle" = "Chọn ảnh bất kỳ từ Thư viện ảnh hoặc Tệp — ảnh nền toàn app và nền các nút bật mod sẽ tự đổi ngay lập tức.";
+"theme.home_card_title" = "Đổi ảnh app";
+"theme.home_card_detail" = "Nền & nút mod";

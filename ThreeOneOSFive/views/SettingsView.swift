@@ -14,6 +14,11 @@ struct SettingsView: View {
                     pageHeading
                     deviceCard
 
+                    SettingsGroup(title: language.text("theme.custom_section")) {
+                        CustomThemeControlCard(language: language)
+                            .padding(.vertical, 6)
+                    }
+
                     SettingsGroup(title: language.text("settings.language_section")) {
                         ForEach(Array(AppLanguage.allCases.enumerated()), id: \.element.id) { index, option in
                             if index > 0 {

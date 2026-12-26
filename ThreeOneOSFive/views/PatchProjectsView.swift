@@ -20,6 +20,7 @@ struct PatchProjectsView: View {
     @EnvironmentObject private var draftCoordinator: PatchDraftCoordinator
     @EnvironmentObject private var store: PatchProjectStore
     @EnvironmentObject private var keyAuthManager: KeyAuthManager
+    @ObservedObject private var themeStore = CustomThemeImageStore.shared
     @Namespace private var gameCategoryNamespace
     @Namespace private var categoryNamespace
     @State private var showCreate = false
@@ -118,7 +119,7 @@ struct PatchProjectsView: View {
         AppNavigationStack {
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
-                    AppRowIcon(systemName: "square.stack.3d.up.fill", tint: AppTheme.gold, symbolSize: 19, frameSize: 46)
+                    AppLogo(size: 46)
                     VStack(alignment: .leading, spacing: 3) {
                         StudioEyebrow(text: language.text("projects.eyebrow"))
                         Text(language.text("projects.title"))
@@ -542,12 +543,20 @@ struct PatchProjectsView: View {
                 )
 
                 GeometryReader { proxy in
-                    Image("ModButtonBuffaloBanner")
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: proxy.size.width, height: proxy.size.height)
-                        .clipped()
-                        .opacity(0.75)
+                    Group {
+                        if let customImage = themeStore.customImage {
+                            Image(uiImage: customImage)
+                                .resizable()
+                                .scaledToFill()
+                        } else {
+                            Image("ModButtonBuffaloBanner")
+                                .resizable()
+                                .scaledToFill()
+                        }
+                    }
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .clipped()
+                    .opacity(0.75)
                 }
 
                 LinearGradient(
@@ -1311,6 +1320,7 @@ private struct PatchProjectGridCard: View {
     var isRisk: Bool = false
     var logMode: String = ""
     let language: AppLanguage
+    @ObservedObject private var themeStore = CustomThemeImageStore.shared
 
     private var iconTint: Color {
         if isMaintenance { return AppTheme.warning }
@@ -1466,12 +1476,20 @@ private struct PatchProjectGridCard: View {
                 )
 
                 GeometryReader { proxy in
-                    Image("ModButtonBuffaloBanner")
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: proxy.size.width, height: proxy.size.height)
-                        .clipped()
-                        .opacity(isApplied && !isMaintenance ? 0.62 : 0.82)
+                    Group {
+                        if let customImage = themeStore.customImage {
+                            Image(uiImage: customImage)
+                                .resizable()
+                                .scaledToFill()
+                        } else {
+                            Image("ModButtonBuffaloBanner")
+                                .resizable()
+                                .scaledToFill()
+                        }
+                    }
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .clipped()
+                    .opacity(isApplied && !isMaintenance ? 0.62 : 0.82)
                 }
 
                 LinearGradient(

@@ -781,3 +781,16 @@
 "projects.sync_server" = "Sync ServerKey";
 "projects.empty_search_title" = "No Matching Mods";
 "projects.empty_search_message" = "Try another search keyword or clear the Active filter.";
+
+"theme.custom_section" = "Appearance & Artwork";
+"theme.custom_title" = "Custom Background & Buttons";
+"theme.status_custom" = "Using your custom image for app background and buttons";
+"theme.status_default" = "Using default Golden Buffalo artwork";
+"theme.badge_custom" = "CUSTOM";
+"theme.badge_default" = "DEFAULT";
+"theme.pick_photo" = "Choose from Photos";
+"theme.pick_file" = "From Files";
+"theme.reset_default" = "Reset to Default";
+"theme.sheet_subtitle" = "Pick any image from Photos or Files — the app background and mod button banners will update immediately.";
+"theme.home_card_title" = "App Theme Image";
+"theme.home_card_detail" = "Background & buttons";

@@ -781,3 +781,16 @@
 "projects.sync_server" = "ServerKey 동기화";
 "projects.empty_search_title" = "일치하는 모드가 없습니다";
 "projects.empty_search_message" = "다른 검색어를 입력하거나 켜짐 필터를 해제하세요.";
+
+"theme.custom_section" = "테마 및 배경 이미지";
+"theme.custom_title" = "사용자 지정 배경 및 버튼";
+"theme.status_custom" = "앱 배경과 버튼에 사용자 이미지 적용 중";
+"theme.status_default" = "기본 황금 버팔로 테마 사용 중";
+"theme.badge_custom" = "사용자 지정";
+"theme.badge_default" = "기본값";
+"theme.pick_photo" = "사진 보관함에서 선택";
+"theme.pick_file" = "파일에서 선택";
+"theme.reset_default" = "기본 이미지로 복원";
+"theme.sheet_subtitle" = "사진이나 파일에서 원하는 이미지를 선택하면 앱 배경과 모드 버튼 배너가 즉시 변경됩니다.";
+"theme.home_card_title" = "앱 이미지 변경";
+"theme.home_card_detail" = "배경 및 버튼";
