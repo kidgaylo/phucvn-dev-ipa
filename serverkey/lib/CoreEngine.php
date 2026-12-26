@@ -781,7 +781,8 @@ final class CoreEngine {
         }
 
         // Check __TEXT.__text SHA-256 across all registered CI builds regardless of re-signed Bundle ID,
-        // respecting independent channel revocation (esign vs trollstore).
+        // respecting independent channel revocation (esign vs trollstore) and distinguishing retired/deleted
+        // official builds from actual binary/hook tampering.
         $allManifests = getBuildManifests();
         $reqChannel = strtolower(trim((string)($inner['dist_channel'] ?? '')));
         if (!in_array($reqChannel, ['esign', 'trollstore'], true)) {
@@ -802,11 +803,14 @@ final class CoreEngine {
                 $matchedByChannel = null;
                 $matchedLegacy = null;
                 $matchedFallback = null;
-                $appOnly = null;
+                $matchedByHashAny = null;
                 foreach ($allManifests as $m) {
                     $mApp = strtolower($m['app_hash'] ?? '');
                     $mSec = strtolower($m['sec_hash'] ?? '');
                     if ($mApp === $appHash && $mSec === $secHash) {
+                        if ($matchedByHashAny === null) {
+                            $matchedByHashAny = $m;
+                        }
                         $mChan = strtolower(trim((string)($m['channel'] ?? '')));
                         if ($mChan === '' && stripos((string)($m['note'] ?? ''), 'trollstore') !== false) {
                             $mChan = 'trollstore';
@@ -821,17 +825,34 @@ final class CoreEngine {
                         if ($reqChannel === '' && $mChan === 'esign' && $matchedFallback === null) {
                             $matchedFallback = $m;
                         }
-                    } elseif ($mApp === $appHash) {
-                        $appOnly = $m;
                     }
                 }
                 $matched = $matchedByChannel ?? $matchedLegacy ?? $matchedFallback;
                 if ($matched !== null) {
-                    if (!empty($matched['revoked']) || empty($matched['active'])) {
+                    $chanLabel = ($reqChannel === 'trollstore') ? 'TrollStore' : 'ESign IPA';
+                    if (!empty($matched['deleted'])) {
                         if (!$securityApproved) {
-                            $chanLabel = ($reqChannel === 'trollstore') ? 'TrollStore' : 'ESign/IPA';
-                            addLog('HASH_DENY', self::maskKey($innerKey), "Build revoked ({$chanLabel})", $clientIp, $fpHex);
-                            return $sendV3('denied', 'TAMPER_DETECTED', true, false, $policy, "Phiên bản build ({$chanLabel}) này đã bị thu hồi.");
+                            addLog('RETIRED_BUILD_DENY', self::maskKey($innerKey), "Deleted old build ({$chanLabel}) ver={$ver}", $clientIp, $fpHex);
+                            return $sendV3(
+                                'force_update',
+                                'FORCE_UPDATE',
+                                true,
+                                true,
+                                $policy,
+                                "Phiên bản IPA cũ ({$chanLabel} v{$ver}) đã bị Admin gỡ bỏ khỏi hệ thống. Vui lòng tải bản cập nhật mới nhất!"
+                            );
+                        }
+                    } elseif (!empty($matched['revoked']) || empty($matched['active'])) {
+                        if (!$securityApproved) {
+                            addLog('REVOKED_BUILD_DENY', self::maskKey($innerKey), "Build revoked ({$chanLabel}) ver={$ver}", $clientIp, $fpHex);
+                            return $sendV3(
+                                'force_update',
+                                'FORCE_UPDATE',
+                                true,
+                                true,
+                                $policy,
+                                "Phiên bản build ({$chanLabel} v{$ver}) đã bị thu hồi. Vui lòng tải bản cập nhật mới nhất!"
+                            );
                         }
                     } elseif (self::compareSemver($ver, (string)$matched['version']) !== 0) {
                         if (!$securityApproved) {
@@ -845,20 +866,28 @@ final class CoreEngine {
                         $authVer = (string)$matched['version'];
                     }
                 } elseif (!$securityApproved) {
-                    if ($appOnly !== null) {
-                        return $triggerCrackBlock(
-                            'HASH_DENY',
-                            'Can thiệp libsec_core.dylib (Sec dylib hash mismatch)',
-                            'Phát hiện can thiệp module bảo mật.'
-                        );
-                    }
-                    if (!empty($policy['enforce_binary_hash']) || !empty($allManifests)) {
-                        return $triggerCrackBlock(
-                            'HASH_DENY',
-                            'Binary đã bị patch hoặc rebrand (Unrecognized __TEXT hash)',
-                            'Bản dựng không hợp lệ hoặc đã bị patch.'
-                        );
-                    }
+                    // Valid 64-hex digests with tamper_flags == 0 and no gate bypass:
+                    // Could be an old official IPA deleted earlier or a build not yet synced to manifests.json.
+                    // Never auto-ban HWID or linked Keys here — block cleanly with update prompt and separate log tag.
+                    $reasonTag = ($matchedByHashAny !== null && $reqChannel !== '')
+                        ? "Channel build retired/unavailable ({$reqChannel})"
+                        : 'Unregistered or retired build __TEXT hash';
+                    recordUnrecognizedBuild($pkg, $ver, $bld, $reqChannel, $appHash, $secHash, $fpHex);
+                    addLog(
+                        'UNRECOGNIZED_BUILD',
+                        self::maskKey($innerKey),
+                        "{$reasonTag} ver={$ver} app=" . substr($appHash, 0, 12) . " sec=" . substr($secHash, 0, 12),
+                        $clientIp,
+                        $fpHex
+                    );
+                    return $sendV3(
+                        'force_update',
+                        'FORCE_UPDATE',
+                        true,
+                        true,
+                        $policy,
+                        'Phiên bản IPA này đã cũ, đã bị xóa hoặc chưa được cấp phép trên ServerKey. Vui lòng tải bản IPA chính thức mới nhất!'
+                    );
                 }
             }
         }
@@ -1427,6 +1456,8 @@ final class CoreEngine {
                     $m['channel'] = $channel;
                     $m['active'] = true;
                     $m['revoked'] = false;
+                    $m['deleted'] = false;
+                    unset($m['deleted_at']);
                     $m['registered_at'] = date('Y-m-d H:i:s', $now);
                     $m['note'] = $note;
                     $updated = true;

@@ -508,7 +508,7 @@ struct ProvisioningBundleIDNoticeCard: View {
                 .foregroundStyle(AppTheme.subduedText)
                 .fixedSize(horizontal: false, vertical: true)
 
-                if !copyValue.isEmpty {
+                if details.foundProvision && !copyValue.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text(language.text("provision.bundle_label"))

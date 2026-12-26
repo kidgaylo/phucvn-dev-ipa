@@ -45,7 +45,7 @@
 "gate.download_new_build_button" = "Tải bản build mới";
 "provision.card_title" = "Bundle App ID chứng chỉ";
 "provision.card_instruction" = "Máy bạn đang chạy iOS %@. Hãy sao chép Bundle App ID đọc từ file .mobileprovision bên dưới rồi ký lại app (ESign / GBox / Scarlet) đúng bằng Bundle App ID này (kèm quyền Siri).";
-"provision.card_missing_provision" = "Máy bạn đang chạy iOS %@, nhưng chưa tìm thấy embedded.mobileprovision trong app. Hãy ký lại IPA bằng chứng chỉ có file .mobileprovision (kèm quyền Siri).";
+"provision.card_missing_provision" = "Máy bạn đang chạy iOS %@, nhưng chưa tìm thấy embedded.mobileprovision trong app (nên không đọc được Bundle ID thật của chứng chỉ). Khi ký trên ESign/GBox, hãy TẮT tùy chọn xóa file cấu hình và nhập đúng Bundle ID nằm trong file .mobileprovision của bạn (kèm quyền Siri).";
 "provision.bundle_label" = "BUNDLE APP ID TRONG CHỨNG CHỈ (.MOBILEPROVISION)";
 "provision.copy_button" = "Sao chép";
 "provision.copied" = "Đã sao chép!";

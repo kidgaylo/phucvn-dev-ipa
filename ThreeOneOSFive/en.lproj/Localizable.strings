@@ -45,7 +45,7 @@
 "gate.download_new_build_button" = "Download New Build";
 "provision.card_title" = "Certificate Bundle App ID";
 "provision.card_instruction" = "Your device is on iOS %@. Copy the Bundle App ID extracted from embedded.mobileprovision below and re-sign this app using that exact Bundle App ID (with Siri entitlement).";
-"provision.card_missing_provision" = "Your device is on iOS %@, but embedded.mobileprovision was not found. Re-sign the IPA with a certificate profile that includes Siri.";
+"provision.card_missing_provision" = "Your device is on iOS %@, but embedded.mobileprovision was not found (so the certificate's App ID cannot be read here). Disable 'Delete mobileprovision' in ESign/GBox and re-sign using the exact App ID inside your .mobileprovision (with Siri entitlement).";
 "provision.bundle_label" = "BUNDLE APP ID FROM .MOBILEPROVISION";
 "provision.copy_button" = "Copy";
 "provision.copied" = "Copied!";

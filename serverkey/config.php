@@ -91,6 +91,7 @@ define('KEYS_FILE', DATA_DIR . '/keys.json');
 define('SETTINGS_FILE', DATA_DIR . '/settings.json');
 define('LOGS_FILE', DATA_DIR . '/logs.json');
 define('MANIFESTS_FILE', DATA_DIR . '/build_manifests.json');
+define('UNRECOGNIZED_BUILDS_FILE', DATA_DIR . '/unrecognized_builds.json');
 define('NONCES_FILE', DATA_DIR . '/api_nonces.json');
 define('RATE_LIMITS_FILE', DATA_DIR . '/rate_limits.json');
 define('LOGIN_LIMITS_FILE', DATA_DIR . '/login_limits.json');
@@ -1541,6 +1542,76 @@ function saveBuildManifests(array $manifests): bool {
     return writeJsonFile(MANIFESTS_FILE, array_values($manifests));
 }
 
+function getUnrecognizedBuilds(): array {
+    return readJsonFile(UNRECOGNIZED_BUILDS_FILE, []);
+}
+
+function recordUnrecognizedBuild(string $pkg, string $ver, string $bld, string $channel, string $appHash, string $secHash, string $fpHex): void {
+    $appHash = strtolower(trim($appHash));
+    $secHash = strtolower(trim($secHash));
+    if (!preg_match('/^[0-9a-f]{64}$/', $appHash) || !preg_match('/^[0-9a-f]{64}$/', $secHash)) {
+        return;
+    }
+    $chan = in_array($channel, ['esign', 'trollstore'], true) ? $channel : '';
+    withLockedJson(UNRECOGNIZED_BUILDS_FILE, [], function (&$list, &$dirty) use ($pkg, $ver, $bld, $chan, $appHash, $secHash, $fpHex) {
+        $nowStr = date('Y-m-d H:i:s');
+        $found = false;
+        foreach ($list as &$item) {
+            if (strtolower($item['app_hash'] ?? '') === $appHash
+                && strtolower($item['sec_hash'] ?? '') === $secHash
+                && ($item['channel'] ?? '') === $chan) {
+                $item['package_id'] = $pkg;
+                $item['version'] = $ver;
+                $item['build'] = $bld;
+                $item['last_seen'] = $nowStr;
+                $item['last_fp'] = $fpHex;
+                $item['hits'] = intval($item['hits'] ?? 0) + 1;
+                $found = true;
+                break;
+            }
+        }
+        unset($item);
+        if (!$found) {
+            array_unshift($list, [
+                'package_id' => $pkg,
+                'version' => $ver,
+                'build' => $bld,
+                'channel' => $chan,
+                'app_hash' => $appHash,
+                'sec_hash' => $secHash,
+                'last_seen' => $nowStr,
+                'last_fp' => $fpHex,
+                'hits' => 1,
+            ]);
+            if (count($list) > 25) {
+                $list = array_slice($list, 0, 25);
+            }
+        }
+        $dirty = true;
+        return true;
+    });
+}
+
+function removeUnrecognizedBuild(string $appHash, string $secHash): void {
+    $appHash = strtolower(trim($appHash));
+    $secHash = strtolower(trim($secHash));
+    withLockedJson(UNRECOGNIZED_BUILDS_FILE, [], function (&$list, &$dirty) use ($appHash, $secHash) {
+        $next = [];
+        foreach ($list as $item) {
+            if (strtolower($item['app_hash'] ?? '') === $appHash
+                && strtolower($item['sec_hash'] ?? '') === $secHash) {
+                $dirty = true;
+                continue;
+            }
+            $next[] = $item;
+        }
+        if ($dirty) {
+            $list = $next;
+        }
+        return true;
+    });
+}
+
 function getBannedDevices(): array {
     return readJsonFile(BANNED_DEVICES_FILE, []);
 }
@@ -1808,6 +1879,97 @@ function unbanDeviceHwid(string $hwid): bool {
         }
         return $removed;
     });
+}
+
+function unbanDeviceHwidByQuery(string $input): array {
+    $clean = trim($input);
+    if ($clean === '') {
+        return ['ok' => false, 'reason' => 'empty'];
+    }
+    return withLockedJson(BANNED_DEVICES_FILE, [], function (&$list, &$dirty) use ($clean) {
+        $exactIdx = null;
+        $prefixIndices = [];
+        foreach ($list as $idx => $item) {
+            $itemHwid = trim((string)($item['hwid'] ?? ''));
+            if ($itemHwid === '') {
+                continue;
+            }
+            if (strcasecmp($itemHwid, $clean) === 0) {
+                $exactIdx = $idx;
+                break;
+            }
+            if (strlen($clean) >= 6 && stripos($itemHwid, $clean) === 0) {
+                $prefixIndices[] = $idx;
+            }
+        }
+        if ($exactIdx === null) {
+            if (count($prefixIndices) > 1) {
+                return ['ok' => false, 'reason' => 'ambiguous', 'count' => count($prefixIndices)];
+            }
+            if (count($prefixIndices) === 1) {
+                $exactIdx = $prefixIndices[0];
+            }
+        }
+        if ($exactIdx === null) {
+            return ['ok' => false, 'reason' => 'not_found'];
+        }
+        $removedItem = $list[$exactIdx];
+        array_splice($list, $exactIdx, 1);
+        $dirty = true;
+        return [
+            'ok' => true,
+            'hwid' => trim((string)($removedItem['hwid'] ?? '')),
+            'source_key' => trim((string)($removedItem['source_key'] ?? '')),
+        ];
+    });
+}
+
+function unbanAllDeviceHwids(): int {
+    return withLockedJson(BANNED_DEVICES_FILE, [], function (&$list, &$dirty) {
+        $count = count($list);
+        if ($count > 0) {
+            $list = [];
+            $dirty = true;
+        }
+        return $count;
+    });
+}
+
+function unbanKeysLinkedToDevice(string $hwid): array {
+    $cleanHwid = trim($hwid);
+    if ($cleanHwid === '') {
+        return [];
+    }
+    $restoredMasked = [];
+    withLockedJson(KEYS_FILE, [], function (&$keys, &$dirty) use ($cleanHwid, &$restoredMasked) {
+        foreach ($keys as &$k) {
+            normalizeKey($k);
+            if (strtolower((string)($k['status'] ?? 'active')) !== 'banned') {
+                continue;
+            }
+            $matched = false;
+            if (!empty($k['devices']) && is_array($k['devices'])) {
+                foreach ($k['devices'] as $dev) {
+                    if (strcasecmp(trim((string)($dev['hwid'] ?? '')), $cleanHwid) === 0) {
+                        $matched = true;
+                        break;
+                    }
+                }
+            }
+            if (!$matched) {
+                continue;
+            }
+            $k['status'] = 'active';
+            unset($k['ban_reason'], $k['banned_at'], $k['banned_by']);
+            $dirty = true;
+            $rawK = (string)($k['key'] ?? '');
+            $len = strlen($rawK);
+            $restoredMasked[] = $len > 8 ? (substr($rawK, 0, 4) . '****' . substr($rawK, -4)) : '****';
+        }
+        unset($k);
+        return true;
+    });
+    return $restoredMasked;
 }
 
 function getApprovedDevices(): array {

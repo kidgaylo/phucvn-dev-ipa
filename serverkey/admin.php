@@ -2179,11 +2179,183 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
 
     elseif ($act === 'delete_manifest') {
         $idx = intval($_POST['manifest_idx'] ?? -1);
+        $permanent = !empty($_POST['permanent']);
         $manifests = getBuildManifests();
         if (isset($manifests[$idx])) {
-            array_splice($manifests, $idx, 1);
+            $mChan = strtolower(trim((string)($manifests[$idx]['channel'] ?? '')));
+            if ($mChan === '') {
+                $mChan = (stripos((string)($manifests[$idx]['note'] ?? ''), 'trollstore') !== false) ? 'trollstore' : 'esign';
+            }
+            $chanLabel = ($mChan === 'trollstore') ? 'TrollStore' : 'ESign IPA';
+            $verLabel = (string)($manifests[$idx]['version'] ?? '');
+            if ($permanent) {
+                array_splice($manifests, $idx, 1);
+                saveBuildManifests($manifests);
+                addLog('MANIFEST_PURGE', $actor, "Xóa vĩnh viễn Build Hash [{$chanLabel}] v{$verLabel}");
+                $msg = "Đã xóa vĩnh viễn bản ghi Build Hash [{$chanLabel}] v{$verLabel}.";
+            } else {
+                $manifests[$idx]['deleted'] = true;
+                $manifests[$idx]['active'] = false;
+                $manifests[$idx]['revoked'] = true;
+                $manifests[$idx]['deleted_at'] = date('Y-m-d H:i:s');
+                saveBuildManifests($manifests);
+                addLog('MANIFEST_RETIRE', $actor, "Gỡ bỏ bản build cũ [{$chanLabel}] v{$verLabel} (không auto-ban người dùng bản cũ)");
+                $msg = "Đã xóa bản build [{$chanLabel}] v{$verLabel} khỏi danh sách. Người mở IPA cũ sẽ được nhắc tải bản mới thay vì bị Ban nhầm.";
+            }
+        }
+    }
+
+    elseif ($act === 'restore_retired_manifest') {
+        $idx = intval($_POST['manifest_idx'] ?? -1);
+        $manifests = getBuildManifests();
+        if (isset($manifests[$idx])) {
+            $manifests[$idx]['deleted'] = false;
+            $manifests[$idx]['revoked'] = false;
+            $manifests[$idx]['active'] = true;
+            unset($manifests[$idx]['deleted_at']);
             saveBuildManifests($manifests);
-            $msg = 'Đã xóa bản ghi Build Hash.';
+            $verLabel = (string)($manifests[$idx]['version'] ?? '');
+            addLog('MANIFEST_RESTORE', $actor, "Khôi phục bản build v{$verLabel} từ danh sách đã xóa");
+            $msg = "Đã khôi phục bản build v{$verLabel} về lại danh sách hợp lệ.";
+        }
+    }
+
+    elseif ($act === 'clone_manifest_channel') {
+        $idx = intval($_POST['manifest_idx'] ?? -1);
+        $targetChan = strtolower(trim((string)($_POST['target_channel'] ?? '')));
+        if (in_array($targetChan, ['esign', 'trollstore'], true)) {
+            $manifests = getBuildManifests();
+            if (isset($manifests[$idx])) {
+                $src = $manifests[$idx];
+                $appH = strtolower(trim((string)($src['app_hash'] ?? '')));
+                $secH = strtolower(trim((string)($src['sec_hash'] ?? '')));
+                $exists = false;
+                foreach ($manifests as &$m) {
+                    $mChan = strtolower(trim((string)($m['channel'] ?? '')));
+                    if ($mChan === '') {
+                        $mChan = (stripos((string)($m['note'] ?? ''), 'trollstore') !== false) ? 'trollstore' : 'esign';
+                    }
+                    if (strtolower($m['app_hash'] ?? '') === $appH
+                        && strtolower($m['sec_hash'] ?? '') === $secH
+                        && $mChan === $targetChan) {
+                        $m['deleted'] = false;
+                        $m['revoked'] = false;
+                        $m['active'] = true;
+                        $m['channel'] = $targetChan;
+                        unset($m['deleted_at']);
+                        $exists = true;
+                        break;
+                    }
+                }
+                unset($m);
+                if (!$exists) {
+                    $label = ($targetChan === 'trollstore') ? 'TrollStore' : 'ESign IPA';
+                    $manifests[] = [
+                        'package_id' => (string)($src['package_id'] ?? ''),
+                        'version' => (string)($src['version'] ?? ''),
+                        'build' => (string)($src['build'] ?? ''),
+                        'channel' => $targetChan,
+                        'app_hash' => $appH,
+                        'sec_hash' => $secH,
+                        'active' => true,
+                        'revoked' => false,
+                        'registered_at' => (string)($src['registered_at'] ?? date('Y-m-d H:i:s')),
+                        'note' => "Cloned to [{$label}]",
+                    ];
+                }
+                saveBuildManifests($manifests);
+                removeUnrecognizedBuild($appH, $secH);
+                $label = ($targetChan === 'trollstore') ? 'TrollStore' : 'ESign IPA';
+                addLog('MANIFEST_CLONE', $actor, "Thêm bản build v" . ($src['version'] ?? '') . " sang [{$label}]");
+                $msg = "Đã thêm bản build v" . ($src['version'] ?? '') . " sang [{$label}]!";
+            }
+        }
+    }
+
+    elseif ($act === 'approve_unrecognized_build') {
+        $pkgId = trim((string)($_POST['package_id'] ?? 'com.apple.mobile.MobileHouseArrest'));
+        $ver = trim((string)($_POST['version'] ?? '2.0'));
+        $bld = trim((string)($_POST['build'] ?? ''));
+        $appHash = strtolower(trim((string)($_POST['app_hash'] ?? '')));
+        $secHash = strtolower(trim((string)($_POST['sec_hash'] ?? '')));
+        $channel = strtolower(trim((string)($_POST['channel'] ?? 'esign')));
+        if (!in_array($channel, ['esign', 'trollstore'], true)) {
+            $channel = 'esign';
+        }
+        $channelLabel = ($channel === 'trollstore') ? 'TrollStore' : 'ESign IPA';
+        if (!preg_match('/^[0-9a-f]{64}$/', $appHash) || !preg_match('/^[0-9a-f]{64}$/', $secHash)) {
+            $error = 'Hash bản build không hợp lệ.';
+        } else {
+            $manifests = getBuildManifests();
+            $updated = false;
+            foreach ($manifests as &$m) {
+                $mChan = strtolower(trim((string)($m['channel'] ?? '')));
+                if ($mChan === '') {
+                    $mChan = (stripos((string)($m['note'] ?? ''), 'trollstore') !== false) ? 'trollstore' : 'esign';
+                }
+                if (strtolower($m['app_hash'] ?? '') === $appHash
+                    && strtolower($m['sec_hash'] ?? '') === $secHash
+                    && $mChan === $channel) {
+                    $m['deleted'] = false;
+                    $m['revoked'] = false;
+                    $m['active'] = true;
+                    $m['channel'] = $channel;
+                    unset($m['deleted_at']);
+                    $updated = true;
+                    break;
+                }
+            }
+            unset($m);
+            if (!$updated) {
+                $manifests[] = [
+                    'package_id' => $pkgId,
+                    'version' => $ver,
+                    'build' => $bld,
+                    'channel' => $channel,
+                    'app_hash' => $appHash,
+                    'sec_hash' => $secHash,
+                    'active' => true,
+                    'revoked' => false,
+                    'registered_at' => date('Y-m-d H:i:s'),
+                    'note' => "Approved from UNRECOGNIZED_BUILD [{$channelLabel}]",
+                ];
+            }
+            saveBuildManifests($manifests);
+            removeUnrecognizedBuild($appHash, $secHash);
+            addLog('MANIFEST_APPROVE_UNREC', $actor, "Cấp phép [{$channelLabel}] {$pkgId} v{$ver} ({$bld})");
+            $msg = "Đã cấp phép bản build [{$channelLabel}] v{$ver} ({$bld}). Thiết bị mở lại app sẽ vào được ngay!";
+        }
+    }
+
+    elseif ($act === 'dismiss_unrecognized_build') {
+        $appHash = strtolower(trim((string)($_POST['app_hash'] ?? '')));
+        $secHash = strtolower(trim((string)($_POST['sec_hash'] ?? '')));
+        if ($appHash !== '' && $secHash !== '') {
+            removeUnrecognizedBuild($appHash, $secHash);
+            $msg = 'Đã xóa bản dựng chờ khỏi danh sách.';
+        }
+    }
+
+    elseif ($act === 'unban_hash_deny_devices') {
+        $bannedSnapshot = getBannedDevices();
+        $unbannedCount = 0;
+        $restoredKeysCount = 0;
+        foreach ($bannedSnapshot as $bdItem) {
+            $reasonStr = (string)($bdItem['reason'] ?? '');
+            if (stripos($reasonStr, 'Unrecognized __TEXT hash') !== false
+                || stripos($reasonStr, 'Sec dylib hash mismatch') !== false) {
+                $h = trim((string)($bdItem['hwid'] ?? ''));
+                if ($h !== '' && unbanDeviceHwid($h)) {
+                    $unbannedCount++;
+                    $restoredKeysCount += count(unbanKeysLinkedToDevice($h));
+                }
+            }
+        }
+        if ($unbannedCount > 0) {
+            addLog('UNBAN_HASH_FALSE_POSITIVE', $actor, "Mở Ban {$unbannedCount} thiết bị bị Auto-Ban do HASH_DENY / bản cũ (khôi phục {$restoredKeysCount} key)");
+            $msg = "Đã Mở Ban {$unbannedCount} thiết bị bị khóa nhầm do HASH_DENY / bản cũ và khôi phục {$restoredKeysCount} Key liên kết!";
+        } else {
+            $msg = 'Không có thiết bị nào bị khóa bởi HASH_DENY / bản cũ.';
         }
     }
 
@@ -2203,9 +2375,44 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
 
     elseif ($act === 'unban_device') {
         $hwidToUnban = trim((string)($_POST['hwid'] ?? ''));
-        if ($hwidToUnban !== '' && unbanDeviceHwid($hwidToUnban)) {
-            addLog('UNBAN_HWID', $actor, "Đã gỡ Ban thiết bị HWID {$hwidToUnban}", null, $hwidToUnban);
-            $msg = "Đã gỡ Ban cho thiết bị HWID: {$hwidToUnban}!";
+        $restoreLinkedKeys = !empty($_POST['restore_linked_keys']);
+        if ($hwidToUnban === '') {
+            $error = 'Vui lòng nhập mã HWID thiết bị cần Mở Ban!';
+        } else {
+            $unbanRes = unbanDeviceHwidByQuery($hwidToUnban);
+            if (!empty($unbanRes['ok'])) {
+                $resolvedHwid = (string)($unbanRes['hwid'] ?? $hwidToUnban);
+                $restoredKeys = $restoreLinkedKeys ? unbanKeysLinkedToDevice($resolvedHwid) : [];
+                $extra = !empty($restoredKeys) ? ' · Mở khóa ' . count($restoredKeys) . ' key liên kết: ' . implode(', ', $restoredKeys) : '';
+                addLog('UNBAN_HWID', $actor, "Đã gỡ Ban thiết bị HWID {$resolvedHwid}{$extra}", null, $resolvedHwid);
+                $msg = "Đã Mở Ban cho thiết bị HWID: {$resolvedHwid}" . ($extra !== '' ? " ({$extra})" : '') . '!';
+            } elseif (($unbanRes['reason'] ?? '') === 'ambiguous') {
+                $error = 'Tiền tố HWID khớp ' . intval($unbanRes['count'] ?? 0) . ' thiết bị; vui lòng nhập thêm ký tự hoặc bấm Gỡ Ban trực tiếp trên bảng.';
+            } else {
+                $error = "Không tìm thấy HWID '{$hwidToUnban}' trong danh sách đang bị Ban.";
+            }
+        }
+    }
+
+    elseif ($act === 'unban_all_devices') {
+        $bannedSnapshot = getBannedDevices();
+        $restoreLinkedKeys = !empty($_POST['restore_linked_keys']);
+        $removedCount = unbanAllDeviceHwids();
+        $restoredTotal = 0;
+        if ($restoreLinkedKeys && $removedCount > 0) {
+            foreach ($bannedSnapshot as $bdItem) {
+                $h = trim((string)($bdItem['hwid'] ?? ''));
+                if ($h !== '') {
+                    $restoredTotal += count(unbanKeysLinkedToDevice($h));
+                }
+            }
+        }
+        if ($removedCount > 0) {
+            $extra = $restoredTotal > 0 ? " và mở khóa {$restoredTotal} key liên kết" : '';
+            addLog('UNBAN_ALL_HWID', $actor, "Đã Mở Ban toàn bộ {$removedCount} thiết bị{$extra}");
+            $msg = "Đã Mở Ban toàn bộ {$removedCount} thiết bị{$extra}!";
+        } else {
+            $msg = 'Danh sách thiết bị bị Ban đang trống.';
         }
     }
 
@@ -2246,7 +2453,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $tabParam = 'usersTab';
     } elseif (in_array($act, ['update_settings', 'reset_master_hwid'])) {
         $tabParam = 'settingsTab';
-    } elseif (in_array($act, ['update_security_policy', 'toggle_block_file_downloads', 'upsert_package_policy', 'delete_package_policy', 'save_preset_policies', 'upload_custom_preset', 'clone_custom_preset', 'restore_ffth_presets', 'delete_preset', 'delete_presets_bulk', 'restore_bundled_preset', 'restore_all_bundled_presets', 'add_build_manifest', 'toggle_manifest_revoke', 'delete_manifest', 'ban_device', 'unban_device', 'approve_security_device', 'revoke_security_device'])) {
+    } elseif (in_array($act, ['update_security_policy', 'toggle_block_file_downloads', 'upsert_package_policy', 'delete_package_policy', 'save_preset_policies', 'upload_custom_preset', 'clone_custom_preset', 'restore_ffth_presets', 'delete_preset', 'delete_presets_bulk', 'restore_bundled_preset', 'restore_all_bundled_presets', 'add_build_manifest', 'toggle_manifest_revoke', 'delete_manifest', 'restore_retired_manifest', 'clone_manifest_channel', 'approve_unrecognized_build', 'dismiss_unrecognized_build', 'ban_device', 'unban_device', 'unban_all_devices', 'unban_hash_deny_devices', 'approve_security_device', 'revoke_security_device'])) {
         $tabParam = 'securityTab';
     }
 
@@ -4101,15 +4308,24 @@ if ($isLoggedIn) {
                 <?php
                     $esignManifests = [];
                     $trollstoreManifests = [];
+                    $retiredManifests = [];
+                    $esignPairs = [];
+                    $trollPairs = [];
                     foreach ($allManifests as $mIdx => $m) {
                         $mChan = strtolower(trim((string)($m['channel'] ?? '')));
                         if ($mChan === '') {
                             $mChan = (stripos((string)($m['note'] ?? ''), 'trollstore') !== false) ? 'trollstore' : 'esign';
                         }
-                        if ($mChan === 'trollstore') {
+                        $pairKey = strtolower(trim((string)($m['app_hash'] ?? ''))) . '|' . strtolower(trim((string)($m['sec_hash'] ?? '')));
+                        if (!empty($m['deleted'])) {
+                            $m['_effective_channel'] = $mChan;
+                            $retiredManifests[$mIdx] = $m;
+                        } elseif ($mChan === 'trollstore') {
                             $trollstoreManifests[$mIdx] = $m;
+                            $trollPairs[$pairKey] = true;
                         } else {
                             $esignManifests[$mIdx] = $m;
+                            $esignPairs[$pairKey] = true;
                         }
                     }
                     $manifestGroups = [
@@ -4120,6 +4336,9 @@ if ($isLoggedIn) {
                             'border' => 'rgba(96,165,250,0.32)',
                             'empty' => 'Chưa có bản ESign / IPA thường nào.',
                             'rows' => $esignManifests,
+                            'other_channel' => 'trollstore',
+                            'other_label' => '+ TrollStore',
+                            'other_pairs' => $trollPairs,
                         ],
                         [
                             'title' => 'TrollStore IPA',
@@ -4128,6 +4347,9 @@ if ($isLoggedIn) {
                             'border' => 'rgba(251,191,36,0.32)',
                             'empty' => 'Chưa có bản TrollStore IPA nào.',
                             'rows' => $trollstoreManifests,
+                            'other_channel' => 'esign',
+                            'other_label' => '+ ESign',
+                            'other_pairs' => $esignPairs,
                         ],
                     ];
                 ?>
@@ -4180,6 +4402,18 @@ if ($isLoggedIn) {
                                                         <input type="hidden" name="manifest_idx" value="<?= $mIdx ?>">
                                                         <button type="submit" class="btn btn-danger btn-sm"><i class="fa-solid fa-trash"></i></button>
                                                     </form>
+                                                    <?php
+                                                        $rowPairKey = strtolower(trim((string)($m['app_hash'] ?? ''))) . '|' . strtolower(trim((string)($m['sec_hash'] ?? '')));
+                                                        if (empty($grp['other_pairs'][$rowPairKey])):
+                                                    ?>
+                                                        <form method="POST" style="display:inline;">
+                                                            <?= csrfField() ?>
+                                                            <input type="hidden" name="action" value="clone_manifest_channel">
+                                                            <input type="hidden" name="manifest_idx" value="<?= $mIdx ?>">
+                                                            <input type="hidden" name="target_channel" value="<?= htmlspecialchars($grp['other_channel']) ?>">
+                                                            <button type="submit" class="btn btn-success btn-sm" title="Nhân bản hash này sang cột còn lại"><?= htmlspecialchars($grp['other_label']) ?></button>
+                                                        </form>
+                                                    <?php endif; ?>
                                                 </td>
                                             </tr>
                                         <?php endforeach; endif; ?>
@@ -4189,6 +4423,120 @@ if ($isLoggedIn) {
                         </div>
                     <?php endforeach; ?>
                 </div>
+                <?php
+                    $unrecognizedBuilds = getUnrecognizedBuilds();
+                    if (!empty($unrecognizedBuilds)):
+                ?>
+                    <div style="margin-top:16px;border:1px solid rgba(251,191,36,0.35);border-radius:10px;padding:14px;background:rgba(120,53,15,0.12);">
+                        <div style="font-weight:700;font-size:13px;color:#fbbf24;margin-bottom:8px;">
+                            <i class="fa-solid fa-triangle-exclamation"></i> Bản IPA chưa có trong danh sách vừa kết nối (<?= count($unrecognizedBuilds) ?>)
+                        </div>
+                        <p style="font-size:12px;color:var(--text-muted);margin:0 0 10px 0;">
+                            Nếu đây là bản IPA cũ bạn lỡ xóa nhầm hoặc bản bạn đang test trên máy, bấm <strong>+ Cấp phép</strong> bên dưới để cho vào app ngay mà không cần build lại.
+                        </p>
+                        <div class="table-responsive">
+                            <table>
+                                <thead><tr><th>PHIÊN BẢN / KÊNH</th><th>HASH (APP / SEC)</th><th>LẦN CUỐI / LƯỢT</th><th>CẤP PHÉP NHANH</th></tr></thead>
+                                <tbody>
+                                    <?php foreach ($unrecognizedBuilds as $ub): ?>
+                                        <tr>
+                                            <td>
+                                                <strong><?= htmlspecialchars($ub['version'] ?? '') ?></strong> (<?= htmlspecialchars($ub['build'] ?? '') ?>)
+                                                <div style="font-size:11px;color:var(--text-muted);">
+                                                    <?= htmlspecialchars($ub['package_id'] ?? '') ?> · Kênh gửi lên: <strong><?= htmlspecialchars(($ub['channel'] ?? '') ?: 'bản cũ (trống)') ?></strong>
+                                                </div>
+                                            </td>
+                                            <td>
+                                                <div style="display:flex;flex-direction:column;gap:4px;">
+                                                    <span class="code-box"><?= htmlspecialchars(substr($ub['app_hash'] ?? '', 0, 14)) ?>...</span>
+                                                    <span class="code-box"><?= htmlspecialchars(substr($ub['sec_hash'] ?? '', 0, 14)) ?>...</span>
+                                                </div>
+                                            </td>
+                                            <td style="font-size:11px;color:var(--text-muted);">
+                                                <?= htmlspecialchars($ub['last_seen'] ?? '') ?> (<?= intval($ub['hits'] ?? 1) ?> lần)
+                                            </td>
+                                            <td>
+                                                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                                                    <form method="POST" style="display:inline;">
+                                                        <?= csrfField() ?>
+                                                        <input type="hidden" name="action" value="approve_unrecognized_build">
+                                                        <input type="hidden" name="channel" value="esign">
+                                                        <input type="hidden" name="package_id" value="<?= htmlspecialchars($ub['package_id'] ?? '') ?>">
+                                                        <input type="hidden" name="version" value="<?= htmlspecialchars($ub['version'] ?? '') ?>">
+                                                        <input type="hidden" name="build" value="<?= htmlspecialchars($ub['build'] ?? '') ?>">
+                                                        <input type="hidden" name="app_hash" value="<?= htmlspecialchars($ub['app_hash'] ?? '') ?>">
+                                                        <input type="hidden" name="sec_hash" value="<?= htmlspecialchars($ub['sec_hash'] ?? '') ?>">
+                                                        <button type="submit" class="btn btn-primary btn-sm">+ Cấp phép ESign</button>
+                                                    </form>
+                                                    <form method="POST" style="display:inline;">
+                                                        <?= csrfField() ?>
+                                                        <input type="hidden" name="action" value="approve_unrecognized_build">
+                                                        <input type="hidden" name="channel" value="trollstore">
+                                                        <input type="hidden" name="package_id" value="<?= htmlspecialchars($ub['package_id'] ?? '') ?>">
+                                                        <input type="hidden" name="version" value="<?= htmlspecialchars($ub['version'] ?? '') ?>">
+                                                        <input type="hidden" name="build" value="<?= htmlspecialchars($ub['build'] ?? '') ?>">
+                                                        <input type="hidden" name="app_hash" value="<?= htmlspecialchars($ub['app_hash'] ?? '') ?>">
+                                                        <input type="hidden" name="sec_hash" value="<?= htmlspecialchars($ub['sec_hash'] ?? '') ?>">
+                                                        <button type="submit" class="btn btn-success btn-sm">+ Cấp phép TrollStore</button>
+                                                    </form>
+                                                    <form method="POST" style="display:inline;">
+                                                        <?= csrfField() ?>
+                                                        <input type="hidden" name="action" value="dismiss_unrecognized_build">
+                                                        <input type="hidden" name="app_hash" value="<?= htmlspecialchars($ub['app_hash'] ?? '') ?>">
+                                                        <input type="hidden" name="sec_hash" value="<?= htmlspecialchars($ub['sec_hash'] ?? '') ?>">
+                                                        <button type="submit" class="btn btn-danger btn-sm"><i class="fa-solid fa-trash"></i></button>
+                                                    </form>
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    <?php endforeach; ?>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                <?php endif; ?>
+                <?php if (!empty($retiredManifests)): ?>
+                    <details style="margin-top:14px;border:1px solid rgba(148,163,184,0.22);border-radius:10px;padding:10px 14px;background:rgba(15,23,42,0.3);">
+                        <summary style="cursor:pointer;font-size:12.5px;color:var(--text-muted);font-weight:600;">
+                            <i class="fa-solid fa-box-archive"></i> Bản build cũ đã xóa (<?= count($retiredManifests) ?>) — Tự động nhắc người dùng tải bản mới, không Auto-Ban nhầm là Crack
+                        </summary>
+                        <div class="table-responsive" style="margin-top:10px;">
+                            <table>
+                                <thead><tr><th>KÊNH / VER</th><th>HASH (APP / SEC)</th><th>ĐÃ XÓA LÚC</th><th>THAO TÁC</th></tr></thead>
+                                <tbody>
+                                    <?php foreach ($retiredManifests as $mIdx => $m): ?>
+                                        <tr>
+                                            <td>
+                                                <span class="badge"><?= ($m['_effective_channel'] ?? 'esign') === 'trollstore' ? 'TrollStore' : 'ESign IPA' ?></span>
+                                                <strong><?= htmlspecialchars($m['version'] ?? '') ?></strong> (<?= htmlspecialchars($m['build'] ?? '') ?>)
+                                            </td>
+                                            <td>
+                                                <span class="code-box"><?= htmlspecialchars(substr($m['app_hash'] ?? '', 0, 12)) ?>...</span>
+                                                <span class="code-box"><?= htmlspecialchars(substr($m['sec_hash'] ?? '', 0, 12)) ?>...</span>
+                                            </td>
+                                            <td style="font-size:11px;color:var(--text-muted);"><?= htmlspecialchars($m['deleted_at'] ?? '') ?></td>
+                                            <td>
+                                                <form method="POST" style="display:inline;">
+                                                    <?= csrfField() ?>
+                                                    <input type="hidden" name="action" value="restore_retired_manifest">
+                                                    <input type="hidden" name="manifest_idx" value="<?= $mIdx ?>">
+                                                    <button type="submit" class="btn btn-primary btn-sm">Khôi phục</button>
+                                                </form>
+                                                <form method="POST" style="display:inline;" onsubmit="return confirm('Xóa vĩnh viễn bản ghi này?');">
+                                                    <?= csrfField() ?>
+                                                    <input type="hidden" name="action" value="delete_manifest">
+                                                    <input type="hidden" name="manifest_idx" value="<?= $mIdx ?>">
+                                                    <input type="hidden" name="permanent" value="1">
+                                                    <button type="submit" class="btn btn-danger btn-sm"><i class="fa-solid fa-trash"></i></button>
+                                                </form>
+                                            </td>
+                                        </tr>
+                                    <?php endforeach; ?>
+                                </tbody>
+                            </table>
+                        </div>
+                    </details>
+                <?php endif; ?>
             </div>
 
             <div class="content-card" style="border: 1px solid rgba(16,185,129,0.4); margin-bottom: 20px;">
@@ -4290,28 +4638,73 @@ if ($isLoggedIn) {
             </div>
 
             <div class="content-card" style="border: 1px solid rgba(239,68,68,0.35);">
-                <div class="card-header">
-                    <span class="card-title"><i class="fa-solid fa-ban"></i> Danh Sách Thiết Bị Bị Ban Theo HWID (<?= count($bannedHwidMap) ?>)</span>
+                <div class="card-header" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                    <span class="card-title"><i class="fa-solid fa-ban"></i> Danh Sách Thiết Bị Bị Ban / Mở Ban Theo HWID (<?= count($bannedHwidMap) ?>)</span>
+                    <?php if (!empty($bannedHwidMap)): ?>
+                        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                            <form method="POST" style="display:inline;" onsubmit="return confirm('Mở Ban các máy bị khóa bởi Unrecognized __TEXT hash / Sec dylib hash mismatch và mở khóa Key liên kết?');">
+                                <?= csrfField() ?>
+                                <input type="hidden" name="action" value="unban_hash_deny_devices">
+                                <input type="hidden" name="return_tab" value="securityTab">
+                                <button type="submit" class="btn btn-primary btn-sm"><i class="fa-solid fa-wand-magic-sparkles"></i> Mở Ban Lỗi Bản Cũ (HASH_DENY)</button>
+                            </form>
+                            <form method="POST" style="display:inline;" onsubmit="return confirm('Xác nhận MỞ BAN toàn bộ <?= count($bannedHwidMap) ?> thiết bị và mở khóa các Key liên kết?');">
+                                <?= csrfField() ?>
+                                <input type="hidden" name="action" value="unban_all_devices">
+                                <input type="hidden" name="return_tab" value="securityTab">
+                                <input type="hidden" name="restore_linked_keys" value="1">
+                                <button type="submit" class="btn btn-success btn-sm"><i class="fa-solid fa-lock-open"></i> Mở Ban Tất Cả (<?= count($bannedHwidMap) ?>)</button>
+                            </form>
+                        </div>
+                    <?php endif; ?>
                 </div>
-                <form method="POST" style="margin-bottom: 18px;">
-                    <?= csrfField() ?>
-                    <input type="hidden" name="action" value="ban_device">
-                    <input type="hidden" name="return_tab" value="securityTab">
-                    <div class="form-row">
-                        <div>
-                            <label class="form-label">Mã HWID / Device Fingerprint cần Ban</label>
-                            <input type="text" name="hwid" class="form-input" required placeholder="Nhập UUID hoặc SHA-256 HWID của máy...">
+
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:14px;margin-bottom:18px;">
+                    <form method="POST" style="border:1px solid rgba(239,68,68,0.3);border-radius:10px;padding:14px;background:rgba(127,29,29,0.12);">
+                        <?= csrfField() ?>
+                        <input type="hidden" name="action" value="ban_device">
+                        <input type="hidden" name="return_tab" value="securityTab">
+                        <div style="font-weight:700;font-size:13px;color:#f87171;margin-bottom:10px;"><i class="fa-solid fa-ban"></i> Ban Thiết Bị Theo HWID</div>
+                        <div class="form-row">
+                            <div>
+                                <label class="form-label">Mã HWID / Device Fingerprint cần Ban</label>
+                                <input type="text" name="hwid" class="form-input" required placeholder="Nhập UUID hoặc SHA-256 HWID của máy...">
+                            </div>
+                            <div>
+                                <label class="form-label">Lý do khóa (Hiển thị trên App)</label>
+                                <input type="text" name="reason" class="form-input" placeholder="Ví dụ: Crack / Can thiệp hệ thống / Share Key">
+                            </div>
                         </div>
-                        <div>
-                            <label class="form-label">Lý do khóa (Hiển thị trên App)</label>
-                            <input type="text" name="reason" class="form-input" placeholder="Ví dụ: Crack / Can thiệp hệ thống / Share Key">
+                        <button type="submit" class="btn btn-danger btn-sm"><i class="fa-solid fa-ban"></i> Ban Thiết Bị Này</button>
+                    </form>
+
+                    <form method="POST" style="border:1px solid rgba(16,185,129,0.35);border-radius:10px;padding:14px;background:rgba(6,78,59,0.14);">
+                        <?= csrfField() ?>
+                        <input type="hidden" name="action" value="unban_device">
+                        <input type="hidden" name="return_tab" value="securityTab">
+                        <div style="font-weight:700;font-size:13px;color:#34d399;margin-bottom:10px;"><i class="fa-solid fa-unlock"></i> Mở Ban Thiết Bị Theo HWID</div>
+                        <div class="form-row">
+                            <div>
+                                <label class="form-label">Mã HWID cần Mở Ban (hỗ trợ nhập tiền tố từ 6 ký tự)</label>
+                                <input type="text" name="hwid" class="form-input" required placeholder="Dán HWID đầy đủ hoặc đoạn đầu (vd: DEV-C3CD)...">
+                            </div>
                         </div>
+                        <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-muted);margin:6px 0 10px 0;cursor:pointer;">
+                            <input type="checkbox" name="restore_linked_keys" value="1" checked>
+                            Mở khóa lại luôn Key bị Auto-Ban gắn với HWID này
+                        </label>
+                        <button type="submit" class="btn btn-success btn-sm"><i class="fa-solid fa-unlock"></i> Mở Ban Thiết Bị Này</button>
+                    </form>
+                </div>
+
+                <?php if (!empty($bannedHwidMap)): ?>
+                    <div style="margin-bottom:12px;">
+                        <input type="text" id="bannedHwidFilter" class="form-input" placeholder="Tìm nhanh theo HWID, lý do khóa hoặc key liên quan..." oninput="var q=this.value.toLowerCase().trim();document.querySelectorAll('#bannedHwidTable tbody tr').forEach(function(tr){tr.style.display=!q||tr.textContent.toLowerCase().indexOf(q)!==-1?'':'none';});">
                     </div>
-                    <button type="submit" class="btn btn-danger btn-sm"><i class="fa-solid fa-ban"></i> Ban Thiết Bị Này</button>
-                </form>
+                <?php endif; ?>
 
                 <div class="table-responsive">
-                    <table>
+                    <table id="bannedHwidTable">
                         <thead><tr><th>HWID THIẾT BỊ</th><th>LÝ DO KHÓA</th><th>KEY LIÊN QUAN</th><th>NGƯỜI BAN / THỜI GIAN</th><th>THAO TÁC</th></tr></thead>
                         <tbody>
                             <?php if (empty($bannedHwidMap)): ?>
@@ -4323,12 +4716,13 @@ if ($isLoggedIn) {
                                     <td><?= !empty($bd['source_key']) ? '<span class="code-box">' . htmlspecialchars((string)$bd['source_key']) . '</span>' : '-' ?></td>
                                     <td style="font-size:11.5px;color:var(--text-muted);"><?= htmlspecialchars((string)($bd['banned_by'] ?? 'admin')) ?> · <?= htmlspecialchars((string)($bd['banned_at'] ?? '')) ?></td>
                                     <td>
-                                        <form method="POST" style="display:inline;" onsubmit="return confirm('Gỡ Ban cho thiết bị này?');">
+                                        <form method="POST" style="display:inline;" onsubmit="return confirm('Mở Ban thiết bị này và mở khóa Key liên kết (nếu có)?');">
                                             <?= csrfField() ?>
                                             <input type="hidden" name="action" value="unban_device">
                                             <input type="hidden" name="return_tab" value="securityTab">
+                                            <input type="hidden" name="restore_linked_keys" value="1">
                                             <input type="hidden" name="hwid" value="<?= htmlspecialchars((string)$bd['hwid']) ?>">
-                                            <button type="submit" class="btn btn-primary btn-sm"><i class="fa-solid fa-unlock"></i> Gỡ Ban</button>
+                                            <button type="submit" class="btn btn-success btn-sm"><i class="fa-solid fa-unlock"></i> Mở Ban</button>
                                         </form>
                                     </td>
                                 </tr>

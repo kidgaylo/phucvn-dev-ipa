@@ -143,11 +143,8 @@ struct ProvisioningBundleInfo: Equatable {
     let isWildcard: Bool
 
     var copyableBundleID: String {
-        if !bundleAppID.isEmpty && !isWildcard {
-            return bundleAppID
-        }
-        if !currentBundleID.isEmpty {
-            return currentBundleID
+        guard foundProvision, !bundleAppID.isEmpty, !isWildcard else {
+            return ""
         }
         return bundleAppID
     }
