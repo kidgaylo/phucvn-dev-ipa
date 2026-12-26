@@ -195,6 +195,15 @@ struct FileBrowserView: View {
                         .foregroundStyle(AppTheme.subduedText)
                         .textCase(nil)
                 }
+
+                if horizontalSizeClass == .compact && !filteredEntries.isEmpty {
+                    Section {
+                        Color.clear
+                            .frame(height: 64)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                }
             }
             .listStyle(.insetGrouped)
             .appHiddenScrollBackground()

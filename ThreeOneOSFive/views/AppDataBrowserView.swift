@@ -456,7 +456,7 @@ struct AppDataBrowserView: View {
             }
             .padding(.horizontal, AppTheme.pageInset)
             .padding(.top, 9)
-            .padding(.bottom, 30)
+            .padding(.bottom, 96)
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity)
         }

@@ -69,7 +69,7 @@ struct ContentView: View {
     }
 
     private var compactLayout: some View {
-        VStack(spacing: 0) {
+        ZStack(alignment: .bottom) {
             ZStack {
                 ForEach(featureVisibility.visibleSections) { section in
                     sectionContent(section)

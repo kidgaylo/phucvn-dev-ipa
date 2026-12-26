@@ -301,7 +301,7 @@ struct PatchProjectsView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, AppTheme.pageInset)
                     .padding(.top, 8)
-                    .padding(.bottom, 28)
+                    .padding(.bottom, 96)
                 }
                 .refreshable {
                     await keyAuthManager.refreshCatalogNow()
@@ -1111,7 +1111,7 @@ struct PatchProjectsView: View {
         )
         if item.isLocked {
             Button { store.requestUnlock(for: item) } label: {
-                PatchProjectGridCard(
+                PatchProjectRowInfo(
                     item: item,
                     isApplied: false,
                     isMaintenance: isMaintenance,
@@ -1119,6 +1119,18 @@ struct PatchProjectsView: View {
                     logMode: logMode,
                     language: language
                 )
+                .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background {
+                    PatchProjectCardBackground(
+                        isApplied: false,
+                        isMaintenance: isMaintenance,
+                        isRisk: isRisk,
+                        isRemoteServerPack: PatchProjectLibrary.isRemoteServerPreset(for: item),
+                        customImage: themeStore.customImage
+                    )
+                }
             }
             .buttonStyle(AppPressableStyle())
             .contextMenu {
@@ -1129,28 +1141,31 @@ struct PatchProjectsView: View {
                 }
             }
         } else {
-            ZStack(alignment: .trailing) {
+            let isApplied = store.isApplied(item.id)
+            HStack(spacing: 10) {
                 NavigationLink {
                     PatchProjectDetailView(store: store, projectID: item.id)
                 } label: {
-                    PatchProjectGridCard(
+                    PatchProjectRowInfo(
                         item: item,
-                        isApplied: store.isApplied(item.id),
+                        isApplied: isApplied,
                         isMaintenance: isMaintenance,
                         isRisk: isRisk,
                         logMode: logMode,
                         language: language
                     )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(AppPressableStyle())
 
                 PatchPowerSwitch(
-                    isOn: store.isApplied(item.id),
+                    isOn: isApplied,
                     isLoading: store.isToggling(item.id),
                     isMaintenance: isMaintenance,
                     isRisk: isRisk,
                     accessibilityLabel: language.text(
-                        store.isApplied(item.id)
+                        isApplied
                             ? "projects.toggle_disable_hint"
                             : "projects.toggle_enable_hint"
                     )
@@ -1165,7 +1180,18 @@ struct PatchProjectsView: View {
                         store.setEnabled(enabled, for: item)
                     }
                 }
-                .padding(.trailing, 8)
+            }
+            .frame(maxWidth: .infinity, minHeight: 74, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background {
+                PatchProjectCardBackground(
+                    isApplied: isApplied,
+                    isMaintenance: isMaintenance,
+                    isRisk: isRisk,
+                    isRemoteServerPack: PatchProjectLibrary.isRemoteServerPreset(for: item),
+                    customImage: themeStore.customImage
+                )
             }
             .contextMenu {
                 if !item.isRemoteOnDemand && !PatchProjectLibrary.isRemoteServerPreset(for: item) {
@@ -1313,14 +1339,13 @@ private struct PresetLogModeBadge: View {
     }
 }
 
-private struct PatchProjectGridCard: View {
+private struct PatchProjectRowInfo: View {
     let item: PatchLibraryItem
     let isApplied: Bool
     let isMaintenance: Bool
     var isRisk: Bool = false
     var logMode: String = ""
     let language: AppLanguage
-    @ObservedObject private var themeStore = CustomThemeImageStore.shared
 
     private var iconTint: Color {
         if isMaintenance { return AppTheme.warning }
@@ -1457,70 +1482,73 @@ private struct PatchProjectGridCard: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-
-            if !item.isLocked {
-                Spacer(minLength: 62)
-            }
         }
-        .frame(maxWidth: .infinity, minHeight: 74, alignment: .leading)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background {
-            ZStack {
-                LinearGradient(
-                    colors: isApplied && !isMaintenance
-                        ? [Color(red: 0.055, green: 0.135, blue: 0.105), Color(red: 0.03, green: 0.04, blue: 0.04)]
-                        : [Color(red: 0.055, green: 0.055, blue: 0.068), Color(red: 0.03, green: 0.03, blue: 0.038)],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
+    }
+}
 
-                GeometryReader { proxy in
-                    Group {
-                        if let customImage = themeStore.customImage {
-                            Image(uiImage: customImage)
-                                .resizable()
-                                .scaledToFill()
-                        } else {
-                            Image("ModButtonBuffaloBanner")
-                                .resizable()
-                                .scaledToFill()
-                        }
+private struct PatchProjectCardBackground: View {
+    let isApplied: Bool
+    let isMaintenance: Bool
+    let isRisk: Bool
+    let isRemoteServerPack: Bool
+    let customImage: UIImage?
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: isApplied && !isMaintenance
+                    ? [Color(red: 0.055, green: 0.135, blue: 0.105), Color(red: 0.03, green: 0.04, blue: 0.04)]
+                    : [Color(red: 0.055, green: 0.055, blue: 0.068), Color(red: 0.03, green: 0.03, blue: 0.038)],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+
+            GeometryReader { proxy in
+                Group {
+                    if let customImage {
+                        Image(uiImage: customImage)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Image("ModButtonBuffaloBanner")
+                            .resizable()
+                            .scaledToFill()
                     }
-                    .frame(width: proxy.size.width, height: proxy.size.height)
-                    .clipped()
-                    .opacity(isApplied && !isMaintenance ? 0.62 : 0.82)
                 }
+                .frame(width: proxy.size.width, height: proxy.size.height)
+                .clipped()
+                .opacity(isApplied && !isMaintenance ? 0.62 : 0.82)
+            }
 
-                LinearGradient(
-                    stops: [
-                        .init(color: (isApplied && !isMaintenance ? Color(red: 0.045, green: 0.13, blue: 0.095) : Color(red: 0.05, green: 0.05, blue: 0.06)).opacity(0.95), location: 0.0),
-                        .init(color: (isApplied && !isMaintenance ? Color(red: 0.045, green: 0.12, blue: 0.09) : Color(red: 0.05, green: 0.05, blue: 0.06)).opacity(0.75), location: 0.38),
-                        .init(color: .clear, location: 0.78),
-                        .init(color: Color.black.opacity(0.32), location: 1.0)
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay { StudioGlassHighlight(cornerRadius: 18, intensity: 0.72) }
-            .overlay {
-                if isMaintenance {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(AppTheme.warning.opacity(0.45), lineWidth: 1.15)
-                } else if isApplied {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder((isRisk ? AppTheme.warning : AppTheme.success).opacity(0.55), lineWidth: 1.25)
-                } else if isRisk {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(AppTheme.warning.opacity(0.42), lineWidth: 1.0)
-                } else {
-                    AppCardBorder(cornerRadius: 18, highlightGold: isRemoteServerPack)
-                }
-            }
-            .shadow(color: isApplied && !isMaintenance ? (isRisk ? AppTheme.warning : AppTheme.success).opacity(0.14) : .black.opacity(0.24), radius: 10, y: 4)
+            LinearGradient(
+                stops: [
+                    .init(color: (isApplied && !isMaintenance ? Color(red: 0.045, green: 0.13, blue: 0.095) : Color(red: 0.05, green: 0.05, blue: 0.06)).opacity(0.95), location: 0.0),
+                    .init(color: (isApplied && !isMaintenance ? Color(red: 0.045, green: 0.12, blue: 0.09) : Color(red: 0.05, green: 0.05, blue: 0.06)).opacity(0.75), location: 0.38),
+                    .init(color: .clear, location: 0.78),
+                    .init(color: Color.black.opacity(0.32), location: 1.0)
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
         }
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay { StudioGlassHighlight(cornerRadius: 18, intensity: 0.72) }
+        .overlay {
+            if isMaintenance {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(AppTheme.warning.opacity(0.45), lineWidth: 1.15)
+            } else if isApplied {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder((isRisk ? AppTheme.warning : AppTheme.success).opacity(0.55), lineWidth: 1.25)
+            } else if isRisk {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(AppTheme.warning.opacity(0.42), lineWidth: 1.0)
+            } else {
+                AppCardBorder(cornerRadius: 18, highlightGold: isRemoteServerPack)
+            }
+        }
+        .shadow(color: isApplied && !isMaintenance ? (isRisk ? AppTheme.warning : AppTheme.success).opacity(0.14) : .black.opacity(0.24), radius: 10, y: 4)
+        .allowsHitTesting(false)
     }
 }
 
