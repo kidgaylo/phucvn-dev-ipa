@@ -168,7 +168,7 @@ enum DarwinNotifier {
 }
 
 enum ExtDiagLog {
-    private static let ioLock = NSLock()
+    private static let ioLock = NSRecursiveLock()
     private static var cachedGroup: String?
     private static var didResolveGroup = false
 
