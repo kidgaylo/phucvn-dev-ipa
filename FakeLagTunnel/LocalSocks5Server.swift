@@ -39,6 +39,7 @@ final class LocalSocks5Server {
     private var burstDropInboundUntilMs: Int64 = 0
 
     private var activeRelays: [ObjectIdentifier: UdpRelaySession] = [:]
+    private var activeTcpSessions: [ObjectIdentifier: TcpRelaySession] = [:]
     private let relaysLock = NSLock()
 
     @PublishedLike var cachedLicensed: Bool = false
@@ -49,6 +50,7 @@ final class LocalSocks5Server {
     private var ghostPulseTimer: DispatchSourceTimer?
 
     private let queue = DispatchQueue(label: "com.phucvn.fakelag.socks", attributes: .concurrent)
+    private let ioQueue = DispatchQueue(label: "com.phucvn.fakelag.io")
     private let nwQueue = DispatchQueue(label: "com.phucvn.fakelag.nw")
 
     private let diagLock = NSLock()
@@ -199,9 +201,11 @@ final class LocalSocks5Server {
 
         startDiagHttpServer()
 
-        queue.async { [weak self] in
+        let acceptThread = Thread { [weak self] in
             self?.acceptLoop()
         }
+        acceptThread.name = "com.phucvn.fakelag.accept"
+        acceptThread.start()
 
         return port
     }
@@ -229,9 +233,11 @@ final class LocalSocks5Server {
             return
         }
         diagListenFd = dfd
-        queue.async { [weak self] in
+        let diagThread = Thread { [weak self] in
             self?.diagAcceptLoop()
         }
+        diagThread.name = "com.phucvn.fakelag.diagAccept"
+        diagThread.start()
     }
 
     private func diagAcceptLoop() {
@@ -282,11 +288,16 @@ final class LocalSocks5Server {
 
         relaysLock.lock()
         let sessions = Array(activeRelays.values)
+        let tcpSessions = Array(activeTcpSessions.values)
         activeRelays.removeAll()
+        activeTcpSessions.removeAll()
         relaysLock.unlock()
 
         for session in sessions {
             session.close()
+        }
+        for tcp in tcpSessions {
+            tcp.close()
         }
     }
 
@@ -503,6 +514,8 @@ final class LocalSocks5Server {
             var yes: Int32 = 1
             Darwin.setsockopt(clientFd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
             Darwin.setsockopt(clientFd, IPPROTO_TCP, TCP_NODELAY, &yes, socklen_t(MemoryLayout<Int32>.size))
+            var tv = timeval(tv_sec: 2, tv_usec: 0)
+            Darwin.setsockopt(clientFd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 
             queue.async { [weak self] in
                 self?.handleClient(clientFd: clientFd)
@@ -535,15 +548,31 @@ final class LocalSocks5Server {
         return true
     }
 
+    private func setNonBlocking(_ fd: Int32) {
+        let flags = Darwin.fcntl(fd, F_GETFL, 0)
+        if flags >= 0 {
+            _ = Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        }
+    }
+
     private func writeData(fd: Int32, data: Data) -> Bool {
         var offset = 0
         let count = data.count
+        var retries = 0
         while offset < count {
             let n = data.withUnsafeBytes { ptr in
                 Darwin.send(fd, ptr.baseAddress!.advanced(by: offset), count - offset, 0)
             }
-            if n <= 0 { return false }
-            offset += n
+            if n > 0 {
+                offset += n
+                retries = 0
+            } else if n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
+                retries += 1
+                if retries > 2000 || !running { return false }
+                usleep(1000)
+            } else {
+                return false
+            }
         }
         return true
     }
@@ -660,124 +689,249 @@ final class LocalSocks5Server {
         recordTcpAttempt()
 
         let conn = NWConnection(host: nwHost, port: nwPort, using: params)
-        let readySem = DispatchSemaphore(value: 0)
-        let stateLock = NSLock()
-        var settled = false
-        var connected = false
-
-        conn.stateUpdateHandler = { [weak self] state in
-            switch state {
-            case .ready:
-                self?.recordTcpReady()
-                stateLock.lock()
-                if !settled {
-                    settled = true
-                    connected = true
-                    readySem.signal()
-                }
-                stateLock.unlock()
-            case .waiting(let err):
-                self?.recordTcpWait(err)
-            case .failed(let err):
-                self?.recordTcpFail(err)
-                stateLock.lock()
-                if !settled {
-                    settled = true
-                    connected = false
-                    readySem.signal()
-                }
-                stateLock.unlock()
-            case .cancelled:
-                stateLock.lock()
-                if !settled {
-                    settled = true
-                    connected = false
-                    readySem.signal()
-                }
-                stateLock.unlock()
-            default:
-                break
-            }
-        }
-        conn.start(queue: nwQueue)
-
-        _ = readySem.wait(timeout: .now() + 5.0)
-        stateLock.lock()
-        let isConnected = connected
-        settled = true
-        stateLock.unlock()
-
-        guard isConnected else {
-            conn.cancel()
-            _ = writeAll(fd: clientFd, bytes: [0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
-            Darwin.close(clientFd)
-            return
-        }
-
-        guard writeAll(fd: clientFd, bytes: [0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]) else {
-            conn.cancel()
-            Darwin.close(clientFd)
-            return
-        }
-
-        let doneGroup = DispatchGroup()
-        doneGroup.enter()
-        pumpTcpRemoteToClient(conn: conn, clientFd: clientFd, doneGroup: doneGroup)
-
-        pumpTcpClientToRemote(clientFd: clientFd, conn: conn)
-        _ = doneGroup.wait(timeout: .now() + 10.0)
-
-        conn.cancel()
-        Darwin.close(clientFd)
+        let session = TcpRelaySession(owner: self, clientFd: clientFd, conn: conn)
+        session.start()
     }
 
-    private func pumpTcpClientToRemote(clientFd: Int32, conn: NWConnection) {
-        var buf = [UInt8](repeating: 0, count: 16384)
-        while running {
-            let n = buf.withUnsafeMutableBytes { ptr in
-                Darwin.recv(clientFd, ptr.baseAddress!, ptr.count, 0)
-            }
-            if n <= 0 {
-                let finishSem = DispatchSemaphore(value: 0)
-                conn.send(content: nil, isComplete: true, completion: .contentProcessed { _ in
-                    finishSem.signal()
-                })
-                _ = finishSem.wait(timeout: .now() + 1.0)
-                break
-            }
-            let chunk = Data(buf[0..<n])
-            let sendSem = DispatchSemaphore(value: 0)
-            var sendOk = true
-            conn.send(content: chunk, completion: .contentProcessed { err in
-                if err != nil { sendOk = false }
-                sendSem.signal()
-            })
-            if sendSem.wait(timeout: .now() + 30.0) == .timedOut || !sendOk {
-                break
-            }
-        }
-    }
+    private final class TcpRelaySession {
+        weak var owner: LocalSocks5Server?
+        let clientFd: Int32
+        let conn: NWConnection
 
-    private func pumpTcpRemoteToClient(conn: NWConnection, clientFd: Int32, doneGroup: DispatchGroup) {
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self] data, _, isComplete, error in
-            guard let self = self, self.running else {
-                Darwin.shutdown(clientFd, SHUT_WR)
-                doneGroup.leave()
+        private let lock = NSLock()
+        private var closed = false
+        private var didReplyReady = false
+        private var clientEof = false
+        private var remoteDone = false
+        private var readSuspended = false
+        private var readSource: DispatchSourceRead?
+        private var connectTimer: DispatchSourceTimer?
+        private var halfCloseTimer: DispatchSourceTimer?
+
+        init(owner: LocalSocks5Server, clientFd: Int32, conn: NWConnection) {
+            self.owner = owner
+            self.clientFd = clientFd
+            self.conn = conn
+        }
+
+        func start() {
+            guard let owner = owner else {
+                Darwin.close(clientFd)
+                conn.cancel()
                 return
             }
-            if let data = data, !data.isEmpty {
-                if !self.writeData(fd: clientFd, data: data) {
-                    Darwin.shutdown(clientFd, SHUT_WR)
-                    doneGroup.leave()
+
+            owner.relaysLock.lock()
+            owner.activeTcpSessions[ObjectIdentifier(self)] = self
+            owner.relaysLock.unlock()
+
+            let timer = DispatchSource.makeTimerSource(queue: owner.nwQueue)
+            timer.schedule(deadline: .now() + 5.0)
+            timer.setEventHandler { [weak self] in
+                guard let self = self else { return }
+                self.lock.lock()
+                let shouldFail = !self.closed && !self.didReplyReady
+                self.lock.unlock()
+                if shouldFail {
+                    _ = self.owner?.writeAll(fd: self.clientFd, bytes: [0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                    self.close()
+                }
+            }
+            lock.lock()
+            connectTimer = timer
+            lock.unlock()
+            timer.resume()
+
+            conn.stateUpdateHandler = { [weak self] state in
+                guard let self = self, let owner = self.owner else { return }
+                switch state {
+                case .ready:
+                    owner.recordTcpReady()
+                    self.handleReady(owner: owner)
+                case .waiting(let err):
+                    owner.recordTcpWait(err)
+                case .failed(let err):
+                    owner.recordTcpFail(err)
+                    self.lock.lock()
+                    let needReply = !self.closed && !self.didReplyReady
+                    self.lock.unlock()
+                    if needReply {
+                        _ = owner.writeAll(fd: self.clientFd, bytes: [0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                    }
+                    self.close()
+                case .cancelled:
+                    self.close()
+                default:
+                    break
+                }
+            }
+            conn.start(queue: owner.nwQueue)
+        }
+
+        private func handleReady(owner: LocalSocks5Server) {
+            lock.lock()
+            if closed || didReplyReady {
+                lock.unlock()
+                return
+            }
+            didReplyReady = true
+            connectTimer?.cancel()
+            connectTimer = nil
+            lock.unlock()
+
+            guard owner.writeAll(fd: clientFd, bytes: [0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]) else {
+                close()
+                return
+            }
+
+            owner.setNonBlocking(clientFd)
+            let fd = clientFd
+            let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: owner.ioQueue)
+            src.setEventHandler { [weak self] in
+                self?.drainClientToRemote()
+            }
+            src.setCancelHandler {
+                Darwin.close(fd)
+            }
+
+            lock.lock()
+            if closed {
+                lock.unlock()
+                src.cancel()
+                return
+            }
+            readSource = src
+            lock.unlock()
+            src.resume()
+
+            pumpRemoteToClient()
+        }
+
+        private func drainClientToRemote() {
+            guard let owner = owner, owner.running else {
+                close()
+                return
+            }
+            var buf = [UInt8](repeating: 0, count: 16384)
+            while true {
+                lock.lock()
+                let isDown = closed || clientEof
+                lock.unlock()
+                if isDown { return }
+
+                let n = buf.withUnsafeMutableBytes { ptr in
+                    Darwin.recv(clientFd, ptr.baseAddress!, ptr.count, MSG_DONTWAIT)
+                }
+                if n > 0 {
+                    conn.send(content: Data(buf[0..<n]), completion: .idempotent)
+                } else if n == 0 {
+                    onClientEof(owner: owner)
+                    return
+                } else {
+                    if errno == EAGAIN || errno == EWOULDBLOCK {
+                        return
+                    }
+                    if errno == EINTR {
+                        continue
+                    }
+                    close()
                     return
                 }
             }
-            if isComplete || error != nil {
-                Darwin.shutdown(clientFd, SHUT_WR)
-                doneGroup.leave()
+        }
+
+        private func onClientEof(owner: LocalSocks5Server) {
+            lock.lock()
+            if closed || clientEof {
+                lock.unlock()
                 return
             }
-            self.pumpTcpRemoteToClient(conn: conn, clientFd: clientFd, doneGroup: doneGroup)
+            clientEof = true
+            if let src = readSource, !readSuspended {
+                readSuspended = true
+                src.suspend()
+            }
+            let rDone = remoteDone
+            if !rDone {
+                let timer = DispatchSource.makeTimerSource(queue: owner.ioQueue)
+                timer.schedule(deadline: .now() + 10.0)
+                timer.setEventHandler { [weak self] in
+                    self?.close()
+                }
+                halfCloseTimer = timer
+                timer.resume()
+            }
+            lock.unlock()
+
+            conn.send(content: nil, isComplete: true, completion: .idempotent)
+            if rDone {
+                close()
+            }
+        }
+
+        private func pumpRemoteToClient() {
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self] data, _, isComplete, error in
+                guard let self = self, let owner = self.owner else { return }
+                self.lock.lock()
+                let isDown = self.closed
+                self.lock.unlock()
+                if isDown || !owner.running {
+                    self.close()
+                    return
+                }
+                if let data = data, !data.isEmpty {
+                    if !owner.writeData(fd: self.clientFd, data: data) {
+                        self.close()
+                        return
+                    }
+                }
+                if isComplete || error != nil {
+                    Darwin.shutdown(self.clientFd, SHUT_WR)
+                    self.lock.lock()
+                    self.remoteDone = true
+                    let cDone = self.clientEof
+                    self.lock.unlock()
+                    if cDone {
+                        self.close()
+                    }
+                    return
+                }
+                self.pumpRemoteToClient()
+            }
+        }
+
+        func close() {
+            lock.lock()
+            if closed {
+                lock.unlock()
+                return
+            }
+            closed = true
+            connectTimer?.cancel()
+            connectTimer = nil
+            halfCloseTimer?.cancel()
+            halfCloseTimer = nil
+            let src = readSource
+            let wasSuspended = readSuspended
+            readSource = nil
+            readSuspended = false
+            lock.unlock()
+
+            conn.cancel()
+            if let src = src {
+                if wasSuspended {
+                    src.resume()
+                }
+                src.cancel()
+            } else {
+                Darwin.close(clientFd)
+            }
+
+            if let owner = owner {
+                owner.relaysLock.lock()
+                owner.activeTcpSessions.removeValue(forKey: ObjectIdentifier(self))
+                owner.relaysLock.unlock()
+            }
         }
     }
 
@@ -830,22 +984,12 @@ final class LocalSocks5Server {
             return
         }
 
-        let session = UdpRelaySession(owner: self, relayFd: relayFd)
+        let session = UdpRelaySession(owner: self, clientFd: clientFd, relayFd: relayFd)
         relaysLock.lock()
         activeRelays[ObjectIdentifier(session)] = session
         relaysLock.unlock()
 
         session.start()
-
-        var tmp = [UInt8](repeating: 0, count: 64)
-        while running && !session.isClosed {
-            let n = tmp.withUnsafeMutableBytes { ptr in
-                Darwin.recv(clientFd, ptr.baseAddress!, ptr.count, 0)
-            }
-            if n <= 0 { break }
-        }
-        session.close()
-        Darwin.close(clientFd)
     }
 
     private func wrapSocks5Udp(atyp: UInt8, addrBytes: [UInt8], port: UInt16, payload: Data) -> Data {
@@ -971,6 +1115,7 @@ final class LocalSocks5Server {
 
     private final class UdpRelaySession {
         weak var owner: LocalSocks5Server?
+        let clientFd: Int32
         let relayFd: Int32
 
         private let lock = NSLock()
@@ -978,16 +1123,111 @@ final class LocalSocks5Server {
         private var clientAddr: sockaddr_storage?
         private var clientAddrLen: socklen_t = 0
         private var peers: [UdpPeerKey: UdpPeer] = [:]
+        private var ctrlSource: DispatchSourceRead?
+        private var relaySource: DispatchSourceRead?
 
-        init(owner: LocalSocks5Server, relayFd: Int32) {
+        init(owner: LocalSocks5Server, clientFd: Int32, relayFd: Int32) {
             self.owner = owner
+            self.clientFd = clientFd
             self.relayFd = relayFd
         }
 
         func start() {
-            guard let owner = owner else { return }
-            owner.queue.async { [weak self] in
-                self?.readFromRelayClientLoop()
+            guard let owner = owner else {
+                Darwin.close(clientFd)
+                Darwin.close(relayFd)
+                return
+            }
+            owner.setNonBlocking(clientFd)
+            owner.setNonBlocking(relayFd)
+
+            let cfd = clientFd
+            let cSrc = DispatchSource.makeReadSource(fileDescriptor: cfd, queue: owner.ioQueue)
+            cSrc.setEventHandler { [weak self] in
+                self?.drainCtrlSocket()
+            }
+            cSrc.setCancelHandler {
+                Darwin.close(cfd)
+            }
+
+            let rfd = relayFd
+            let rSrc = DispatchSource.makeReadSource(fileDescriptor: rfd, queue: owner.ioQueue)
+            rSrc.setEventHandler { [weak self] in
+                self?.drainRelaySocket()
+            }
+            rSrc.setCancelHandler {
+                Darwin.close(rfd)
+            }
+
+            lock.lock()
+            if isClosed {
+                lock.unlock()
+                cSrc.cancel()
+                rSrc.cancel()
+                return
+            }
+            ctrlSource = cSrc
+            relaySource = rSrc
+            lock.unlock()
+
+            cSrc.resume()
+            rSrc.resume()
+        }
+
+        private func drainCtrlSocket() {
+            var tmp = [UInt8](repeating: 0, count: 64)
+            while !isClosed {
+                let n = tmp.withUnsafeMutableBytes { ptr in
+                    Darwin.recv(clientFd, ptr.baseAddress!, ptr.count, MSG_DONTWAIT)
+                }
+                if n > 0 { continue }
+                if n == 0 {
+                    close()
+                    return
+                }
+                if errno == EAGAIN || errno == EWOULDBLOCK {
+                    return
+                }
+                if errno == EINTR {
+                    continue
+                }
+                close()
+                return
+            }
+        }
+
+        private func drainRelaySocket() {
+            var buf = [UInt8](repeating: 0, count: 65535)
+            while let owner = owner, owner.running && !isClosed {
+                var src = sockaddr_storage()
+                var srcLen = socklen_t(MemoryLayout<sockaddr_storage>.size)
+                let n = buf.withUnsafeMutableBytes { ptr in
+                    withUnsafeMutablePointer(to: &src) { saPtr in
+                        saPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                            Darwin.recvfrom(relayFd, ptr.baseAddress!, ptr.count, MSG_DONTWAIT, $0, &srcLen)
+                        }
+                    }
+                }
+                if n > 0 {
+                    lock.lock()
+                    if clientAddr == nil {
+                        clientAddr = src
+                        clientAddrLen = srcLen
+                    }
+                    lock.unlock()
+                    parseAndForwardOutbound(data: buf, length: n)
+                } else if n == 0 {
+                    return
+                } else {
+                    if errno == EAGAIN || errno == EWOULDBLOCK {
+                        return
+                    }
+                    if errno == EINTR {
+                        continue
+                    }
+                    close()
+                    return
+                }
             }
         }
 
@@ -1047,32 +1287,6 @@ final class LocalSocks5Server {
 
             peer.start(queue: owner.nwQueue)
             return peer
-        }
-
-        private func readFromRelayClientLoop() {
-            var buf = [UInt8](repeating: 0, count: 65535)
-            while let owner = owner, owner.running && !isClosed {
-                var src = sockaddr_storage()
-                var srcLen = socklen_t(MemoryLayout<sockaddr_storage>.size)
-                let n = buf.withUnsafeMutableBytes { ptr in
-                    withUnsafeMutablePointer(to: &src) { saPtr in
-                        saPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                            Darwin.recvfrom(relayFd, ptr.baseAddress!, ptr.count, 0, $0, &srcLen)
-                        }
-                    }
-                }
-                if n <= 0 { break }
-
-                lock.lock()
-                if clientAddr == nil {
-                    clientAddr = src
-                    clientAddrLen = srcLen
-                }
-                lock.unlock()
-
-                parseAndForwardOutbound(data: buf, length: n)
-            }
-            close()
         }
 
         private func parseAndForwardOutbound(data: [UInt8], length: Int) {
@@ -1166,9 +1380,23 @@ final class LocalSocks5Server {
             isClosed = true
             let allPeers = Array(peers.values)
             peers.removeAll()
+            let cSrc = ctrlSource
+            let rSrc = relaySource
+            ctrlSource = nil
+            relaySource = nil
             lock.unlock()
 
-            Darwin.close(relayFd)
+            if let cSrc = cSrc {
+                cSrc.cancel()
+            } else {
+                Darwin.close(clientFd)
+            }
+            if let rSrc = rSrc {
+                rSrc.cancel()
+            } else {
+                Darwin.close(relayFd)
+            }
+
             for peer in allPeers {
                 peer.close()
             }
