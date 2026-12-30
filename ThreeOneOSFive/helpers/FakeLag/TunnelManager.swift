@@ -19,6 +19,7 @@ final class FakeLagController: ObservableObject {
 
     @Published var isTunnelConnected: Bool = false
     @Published var tunnelStatusText: String = "VPN Đệm Gói: CHƯA BẬT"
+    @Published var diagSummary: String = ""
     @Published var isFreezeOn: Bool = false
     @Published var isTelekillOn: Bool = false
     @Published var isGhostOn: Bool = false
@@ -312,17 +313,24 @@ final class FakeLagController: ObservableObject {
                 try await newManager.loadFromPreferences()
                 manager = newManager
             }
+            let activeProto = manager?.protocolConfiguration as? NETunnelProviderProtocol
+            log("fakelag: loaded VPN expectedExt=\(expectedBundleId) activeExt=\(activeProto?.providerBundleIdentifier ?? "nil") status=\(statusName(manager?.connection.status ?? .invalid))")
             refreshTunnelStatus()
         } catch {
             tunnelStatusText = "Lỗi VPN: \(error.localizedDescription)"
+            log("fakelag: loadTunnelManager error=\(error)")
         }
     }
 
     func toggleTunnel() {
         Task {
             await loadTunnelManager()
-            guard let mgr = manager else { return }
+            guard let mgr = manager else {
+                log("fakelag: toggleTunnel aborted (manager nil)")
+                return
+            }
             if mgr.connection.status == .connected || mgr.connection.status == .connecting {
+                log("fakelag: stopping VPN tunnel...")
                 AppGroupConfig.disableAllModes()
                 syncStatesFromAppGroup()
                 mgr.connection.stopVPNTunnel()
@@ -333,12 +341,15 @@ final class FakeLagController: ObservableObject {
                         try await mgr.saveToPreferences()
                         try await mgr.loadFromPreferences()
                     }
+                    log("fakelag: starting VPN tunnel...")
                     try (mgr.connection as? NETunnelProviderSession)?.startVPNTunnel(options: [
                         "state": AppGroupConfig.encodedStatePayload() as NSObject
                     ])
                     pushStateViaSession()
+                    scheduleDiagnosticChecks()
                 } catch {
                     tunnelStatusText = "Không bật được VPN: \(error.localizedDescription)"
+                    log("fakelag: startVPNTunnel error=\(error)")
                 }
             }
             refreshTunnelStatus()
@@ -346,8 +357,104 @@ final class FakeLagController: ObservableObject {
     }
 
     func stopTunnel() {
+        log("fakelag: stopTunnel requested")
         manager?.connection.stopVPNTunnel()
         refreshTunnelStatus()
+    }
+
+    func runTunnelDiagnosticCheck() {
+        Task {
+            await fetchTunnelDiagnostics(tag: "manual")
+        }
+    }
+
+    private func scheduleDiagnosticChecks() {
+        Task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await fetchTunnelDiagnostics(tag: "t+1.5s")
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            await fetchTunnelDiagnostics(tag: "t+5s")
+        }
+    }
+
+    private func fetchTunnelDiagnostics(tag: String) async {
+        await loadTunnelManager()
+        guard let session = manager?.connection as? NETunnelProviderSession else {
+            let msg = "fakelag[\(tag)]: no NETunnelProviderSession"
+            diagSummary = msg
+            log(msg)
+            return
+        }
+        let stateStr = statusName(session.status)
+        guard session.status == .connected || session.status == .connecting else {
+            let msg = "fakelag[\(tag)]: status=\(stateStr) (not connected)"
+            diagSummary = msg
+            log(msg)
+            return
+        }
+        guard let req = try? JSONSerialization.data(withJSONObject: ["op": "diag"], options: []) else { return }
+        do {
+            let reply: Data? = try await withCheckedThrowingContinuation { cont in
+                do {
+                    try session.sendProviderMessage(req) { data in
+                        cont.resume(returning: data)
+                    }
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+            if let reply = reply,
+               let json = (try? JSONSerialization.jsonObject(with: reply)) as? [String: Any] {
+                let utunInit = json["utunFdInit"] as? Int ?? -1
+                let utunNow = json["utunFdNow"] as? Int ?? -1
+                let socksPort = json["socksPort"] as? Int ?? 0
+                let hevRuns = json["hevRuns"] as? Int ?? 0
+                let hevExit = json["hevExitCode"].map { String(describing: $0) } ?? "running"
+                let upPkts = (json["upPkts"] as? Int) ?? 0
+                let downPkts = (json["downPkts"] as? Int) ?? 0
+                let tcpTotal = (json["tcpTotal"] as? Int) ?? 0
+                let tcpReady = (json["tcpReady"] as? Int) ?? 0
+                let tcpWait = (json["tcpWait"] as? Int) ?? 0
+                let tcpFail = (json["tcpFail"] as? Int) ?? 0
+                let dnsOut = (json["udpDnsOut"] as? Int) ?? 0
+                let dnsIn = (json["udpDnsIn"] as? Int) ?? 0
+                let udpOut = (json["udpOtherOut"] as? Int) ?? 0
+                let udpIn = (json["udpOtherIn"] as? Int) ?? 0
+                let udpWait = (json["udpWait"] as? Int) ?? 0
+                let udpFail = (json["udpFail"] as? Int) ?? 0
+                let lastTcp = (json["lastTcpErr"] as? String) ?? ""
+                let lastUdp = (json["lastUdpErr"] as? String) ?? ""
+                let netErr = (json["netErr"] as? String) ?? ""
+                let ipv6 = (json["ipv6"] as? Bool) ?? false
+
+                var summary = "fakelag[\(tag)]: st=\(stateStr) utun=\(utunInit)/\(utunNow) port=\(socksPort) hev=\(hevRuns):\(hevExit) ipv6=\(ipv6) tun=\(upPkts)/\(downPkts) tcp=\(tcpTotal)(ok=\(tcpReady),w=\(tcpWait),f=\(tcpFail)) dns=\(dnsOut)/\(dnsIn) udp=\(udpOut)/\(udpIn)(w=\(udpWait),f=\(udpFail))"
+                if !netErr.isEmpty { summary += " netErr=\(netErr)" }
+                if !lastTcp.isEmpty { summary += " tcpErr=\(lastTcp)" }
+                if !lastUdp.isEmpty { summary += " udpErr=\(lastUdp)" }
+                diagSummary = summary
+                log(summary)
+            } else {
+                let msg = "fakelag[\(tag)]: empty diag reply status=\(stateStr)"
+                diagSummary = msg
+                log(msg)
+            }
+        } catch {
+            let msg = "fakelag[\(tag)]: sendProviderMessage error=\(error)"
+            diagSummary = msg
+            log(msg)
+        }
+    }
+
+    private func statusName(_ s: NEVPNStatus) -> String {
+        switch s {
+        case .invalid: return "invalid"
+        case .disconnected: return "disconnected"
+        case .connecting: return "connecting"
+        case .connected: return "connected"
+        case .reasserting: return "reasserting"
+        case .disconnecting: return "disconnecting"
+        @unknown default: return "unknown(\(s.rawValue))"
+        }
     }
 
     private func refreshTunnelStatus() {
@@ -356,11 +463,13 @@ final class FakeLagController: ObservableObject {
             tunnelStatusText = isTunnelConnected ? "VPN Đệm Gói: ĐANG CHẠY" : "VPN Đệm Gói: CHƯA BẬT"
             return
         }
+        log("fakelag: statusChanged=\(statusName(status))")
         switch status {
         case .connected:
             isTunnelConnected = true
             tunnelStatusText = "VPN Đệm Gói: ĐANG CHẠY"
             pushStateViaSession()
+            Task { await fetchTunnelDiagnostics(tag: "connected") }
         case .connecting, .reasserting:
             isTunnelConnected = false
             tunnelStatusText = "VPN Đệm Gói: ĐANG KẾT NỐI..."

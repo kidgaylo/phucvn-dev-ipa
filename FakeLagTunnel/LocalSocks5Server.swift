@@ -47,7 +47,111 @@ final class LocalSocks5Server {
     private var ghostPulseTimer: DispatchSourceTimer?
 
     private let queue = DispatchQueue(label: "com.phucvn.fakelag.socks", attributes: .concurrent)
-    private let nwQueue = DispatchQueue(label: "com.phucvn.fakelag.nw", attributes: .concurrent)
+    private let nwQueue = DispatchQueue(label: "com.phucvn.fakelag.nw")
+
+    private let diagLock = NSLock()
+    private var tcpTotalCount: Int64 = 0
+    private var tcpReadyCount: Int64 = 0
+    private var tcpWaitCount: Int64 = 0
+    private var tcpFailCount: Int64 = 0
+    private var lastTcpError: String = ""
+    private var udpPeersCreatedCount: Int64 = 0
+    private var udpDnsOutCount: Int64 = 0
+    private var udpDnsInCount: Int64 = 0
+    private var udpOtherOutCount: Int64 = 0
+    private var udpOtherInCount: Int64 = 0
+    private var udpWaitCount: Int64 = 0
+    private var udpFailCount: Int64 = 0
+    private var lastUdpError: String = ""
+
+    func diagDictionary() -> [String: Any] {
+        diagLock.lock()
+        let out: [String: Any] = [
+            "socksPort": Int(port),
+            "socksRunning": running,
+            "tcpTotal": tcpTotalCount,
+            "tcpReady": tcpReadyCount,
+            "tcpWait": tcpWaitCount,
+            "tcpFail": tcpFailCount,
+            "lastTcpErr": lastTcpError,
+            "udpPeers": udpPeersCreatedCount,
+            "udpDnsOut": udpDnsOutCount,
+            "udpDnsIn": udpDnsInCount,
+            "udpOtherOut": udpOtherOutCount,
+            "udpOtherIn": udpOtherInCount,
+            "udpWait": udpWaitCount,
+            "udpFail": udpFailCount,
+            "lastUdpErr": lastUdpError
+        ]
+        diagLock.unlock()
+        return out
+    }
+
+    private func recordTcpAttempt() {
+        diagLock.lock()
+        tcpTotalCount += 1
+        diagLock.unlock()
+    }
+
+    private func recordTcpReady() {
+        diagLock.lock()
+        tcpReadyCount += 1
+        diagLock.unlock()
+    }
+
+    private func recordTcpWait(_ error: NWError) {
+        diagLock.lock()
+        tcpWaitCount += 1
+        lastTcpError = "wait:\(error)"
+        diagLock.unlock()
+    }
+
+    private func recordTcpFail(_ error: NWError) {
+        diagLock.lock()
+        tcpFailCount += 1
+        lastTcpError = "fail:\(error)"
+        diagLock.unlock()
+    }
+
+    private func recordUdpPeerCreated() {
+        diagLock.lock()
+        udpPeersCreatedCount += 1
+        diagLock.unlock()
+    }
+
+    private func recordUdpOutbound(port: UInt16) {
+        diagLock.lock()
+        if port == 53 || port == 853 {
+            udpDnsOutCount += 1
+        } else {
+            udpOtherOutCount += 1
+        }
+        diagLock.unlock()
+    }
+
+    private func recordUdpInbound(port: UInt16) {
+        diagLock.lock()
+        if port == 53 || port == 853 {
+            udpDnsInCount += 1
+        } else {
+            udpOtherInCount += 1
+        }
+        diagLock.unlock()
+    }
+
+    private func recordUdpWait(_ error: NWError) {
+        diagLock.lock()
+        udpWaitCount += 1
+        lastUdpError = "wait:\(error)"
+        diagLock.unlock()
+    }
+
+    private func recordUdpFail(_ error: NWError) {
+        diagLock.lock()
+        udpFailCount += 1
+        lastUdpError = "fail:\(error)"
+        diagLock.unlock()
+    }
 
     func start() -> UInt16 {
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
@@ -485,6 +589,7 @@ final class LocalSocks5Server {
         tcpOpts.noDelay = true
         tcpOpts.connectionTimeout = 10
         let params = makeOutboundParameters(tcpOptions: tcpOpts)
+        recordTcpAttempt()
 
         let conn = NWConnection(host: nwHost, port: nwPort, using: params)
         let readySem = DispatchSemaphore(value: 0)
@@ -492,9 +597,10 @@ final class LocalSocks5Server {
         var settled = false
         var connected = false
 
-        conn.stateUpdateHandler = { state in
+        conn.stateUpdateHandler = { [weak self] state in
             switch state {
             case .ready:
+                self?.recordTcpReady()
                 stateLock.lock()
                 if !settled {
                     settled = true
@@ -502,7 +608,18 @@ final class LocalSocks5Server {
                     readySem.signal()
                 }
                 stateLock.unlock()
-            case .failed, .cancelled:
+            case .waiting(let err):
+                self?.recordTcpWait(err)
+            case .failed(let err):
+                self?.recordTcpFail(err)
+                stateLock.lock()
+                if !settled {
+                    settled = true
+                    connected = false
+                    readySem.signal()
+                }
+                stateLock.unlock()
+            case .cancelled:
                 stateLock.lock()
                 if !settled {
                     settled = true
@@ -688,8 +805,14 @@ final class LocalSocks5Server {
 
         func start(queue: DispatchQueue) {
             conn.stateUpdateHandler = { [weak self] state in
-                if case .failed = state {
+                switch state {
+                case .waiting(let err):
+                    self?.session?.owner?.recordUdpWait(err)
+                case .failed(let err):
+                    self?.session?.owner?.recordUdpFail(err)
                     self?.close()
+                default:
+                    break
                 }
             }
             conn.start(queue: queue)
@@ -703,6 +826,7 @@ final class LocalSocks5Server {
             lock.unlock()
             guard !isDown else { return }
 
+            session?.owner?.recordUdpOutbound(port: key.port)
             conn.send(content: payload, completion: .idempotent)
         }
 
@@ -718,6 +842,7 @@ final class LocalSocks5Server {
 
                 if let data = content, !data.isEmpty {
                     let srcPort = self.key.port
+                    owner.recordUdpInbound(port: srcPort)
                     let n = data.count
                     if !owner.shouldDropInboundCorrection(srcPort: srcPort, payloadLen: n) {
                         var atyp = self.key.atyp
@@ -836,6 +961,7 @@ final class LocalSocks5Server {
             let params = owner.makeOutboundParameters()
             let conn = NWConnection(host: nwHost, port: nwPort, using: params)
             let peer = UdpPeer(session: self, key: key, conn: conn)
+            owner.recordUdpPeerCreated()
 
             lock.lock()
             if isClosed {

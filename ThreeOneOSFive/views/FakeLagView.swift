@@ -145,6 +145,12 @@ struct FakeLagView: View {
                 Text(activeModesSummary)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(hasAnyMode ? accentGreen : Color(white: 0.78))
+                if !controller.diagSummary.isEmpty {
+                    Text(controller.diagSummary)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(Color(white: 0.72))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
@@ -161,6 +167,18 @@ struct FakeLagView: View {
                     .padding(.vertical, 12)
                     .background(controller.isTunnelConnected ? Color.red.opacity(0.85) : accentGreen)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+
+            Button {
+                controller.runTunnelDiagnosticCheck()
+            } label: {
+                Text("KIỂM TRA KẾT NỐI VPN & GHI LOG")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundColor(accentGreen)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .background(Color.white.opacity(0.08))
+                    .clipShape(RoundedRectangle(cornerRadius: 9))
             }
 
             HStack(spacing: 8) {
