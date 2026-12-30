@@ -15,11 +15,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var detectedUtunFd: Int32 = -1
     private var ipv6Enabled = false
     private var netSettingsError: String = ""
+    private var diagTimer: DispatchSourceTimer?
 
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
+        ExtDiagLog.append("startTunnel bid=\(Bundle.main.bundleIdentifier ?? "nil") grp=\(ExtDiagLog.resolvedAppGroup() ?? "nil")")
         let server = LocalSocks5Server()
         let port = server.start()
+        ExtDiagLog.append("socksServer port=\(port)")
         guard port > 0 else {
+            ExtDiagLog.append("socksServer failed port=0")
             completionHandler(NSError(domain: AppGroupConfig.tunnelBundleId, code: -1, userInfo: [
                 NSLocalizedDescriptionKey: "Không thể mở LocalSocks5Server."
             ]))
@@ -44,7 +48,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         ]
         settings.ipv4Settings = ipv4
 
-        let useIPv6 = hasGlobalPhysicalIPv6Address()
+        let useIPv6 = !hasPhysicalIPv4Address() && hasGlobalPhysicalIPv6Address()
         ipv6Enabled = useIPv6
         if useIPv6 {
             let ipv6 = NEIPv6Settings(addresses: ["fd88::2"], networkPrefixLengths: [64])
@@ -65,6 +69,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             guard let self = self else { return }
             if let error = error {
                 self.netSettingsError = error.localizedDescription
+                ExtDiagLog.append("setTunnelNetworkSettings error=\(error.localizedDescription)")
                 server.stop()
                 self.socksServer = nil
                 completionHandler(error)
@@ -73,30 +78,21 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
             self.registerDarwinObserver()
             self.detectedUtunFd = self.findUtunFd(maxFd: 4096) ?? -1
-
-            var tunnelYaml = """
-            tunnel:
-              mtu: 1500
-              ipv4: '198.18.0.2'
-            """
-            if useIPv6 {
-                tunnelYaml += "\n  ipv6: 'fd88::2'"
-            }
+            ExtDiagLog.append("netSettings ok ipv6=\(useIPv6) utunFd=\(self.detectedUtunFd)")
 
             let configYaml = """
-            \(tunnelYaml)
+            tunnel:
+              mtu: 1500
             socks5:
               port: \(port)
               address: 127.0.0.1
               udp: 'udp'
             misc:
-              task-stack-size: 32768
-              tcp-buffer-size: 8192
-              max-session-count: 192
+              task-stack-size: 24576
+              tcp-buffer-size: 4096
+              max-session-count: 128
               connect-timeout: 10000
               read-write-timeout: 60000
-              tcp-read-write-timeout: 300000
-              udp-read-write-timeout: 60000
               log-file: stderr
               log-level: error
               limit-nofile: 2048
@@ -117,11 +113,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     if stopping { break }
 
                     self.detectedUtunFd = self.findUtunFd(maxFd: 4096) ?? -1
+                    ExtDiagLog.append("hev starting attempt=\(attempt) utunFd=\(self.detectedUtunFd)")
                     let code = Socks5Tunnel.run(withConfig: .string(content: configYaml))
                     self.stateLock.lock()
                     self.hevExitCode = code
                     let stillStopping = self.isStopping
                     self.stateLock.unlock()
+                    ExtDiagLog.append("hev exited attempt=\(attempt) code=\(code) utunFd=\(self.detectedUtunFd)")
                     NSLog("[FakeLagTunnel] Socks5Tunnel exited attempt=%d code=%d utunFd=%d", attempt, code, self.detectedUtunFd)
                     if stillStopping || code == 0 {
                         break
@@ -130,12 +128,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 }
             }
 
+            self.startDiagTimer()
             AppGroupConfig.isTunnelRunning = true
             completionHandler(nil)
         }
     }
 
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
+        ExtDiagLog.append("stopTunnel reason=\(reason.rawValue)")
+        diagTimer?.cancel()
+        diagTimer = nil
         stateLock.lock()
         isStopping = true
         stateLock.unlock()
@@ -152,11 +154,45 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
         if let obj = (try? JSONSerialization.jsonObject(with: messageData)) as? [String: Any],
            (obj["op"] as? String) == "diag" {
-            completionHandler?(buildDiagnosticsData())
+            let data = buildDiagnosticsData()
+            ExtDiagLog.append("handleAppMessage diag bytes=\(data.count)")
+            completionHandler?(data)
             return
         }
         applyMessageState(messageData)
         completionHandler?(Data([0x4F, 0x4B]))
+    }
+
+    private func startDiagTimer() {
+        diagTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + 2.0, repeating: 3.0)
+        timer.setEventHandler { [weak self] in
+            self?.writePeriodicDiagSnapshot()
+        }
+        diagTimer = timer
+        timer.resume()
+    }
+
+    private func writePeriodicDiagSnapshot() {
+        let stats = Socks5Tunnel.stats
+        let sd = socksServer?.diagDictionary() ?? [:]
+        let tcpT = (sd["tcpTotal"] as? Int64) ?? 0
+        let tcpOk = (sd["tcpReady"] as? Int64) ?? 0
+        let tcpW = (sd["tcpWait"] as? Int64) ?? 0
+        let tcpF = (sd["tcpFail"] as? Int64) ?? 0
+        let dnsO = (sd["udpDnsOut"] as? Int64) ?? 0
+        let dnsI = (sd["udpDnsIn"] as? Int64) ?? 0
+        let uO = (sd["udpOtherOut"] as? Int64) ?? 0
+        let uI = (sd["udpOtherIn"] as? Int64) ?? 0
+        let uW = (sd["udpWait"] as? Int64) ?? 0
+        let uF = (sd["udpFail"] as? Int64) ?? 0
+        let tErr = (sd["lastTcpErr"] as? String) ?? ""
+        let uErr = (sd["lastUdpErr"] as? String) ?? ""
+        var line = "tick tun=\(stats.up.packets)/\(stats.down.packets) tcp=\(tcpT)(ok=\(tcpOk),w=\(tcpW),f=\(tcpF)) dns=\(dnsO)/\(dnsI) udp=\(uO)/\(uI)(w=\(uW),f=\(uF))"
+        if !tErr.isEmpty { line += " tcpErr=\(tErr)" }
+        if !uErr.isEmpty { line += " udpErr=\(uErr)" }
+        ExtDiagLog.append(line)
     }
 
     private func buildDiagnosticsData() -> Data {
@@ -233,6 +269,29 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         darwinRegistered = false
         let ptr = Unmanaged.passUnretained(self).toOpaque()
         DarwinNotifier.removeObserver(ptr)
+    }
+
+    private func hasPhysicalIPv4Address() -> Bool {
+        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
+        guard Darwin.getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else { return false }
+        defer { Darwin.freeifaddrs(first) }
+
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let cur = ptr {
+            let flags = Int32(cur.pointee.ifa_flags)
+            let isUp = (flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING)
+            let isLoopback = (flags & IFF_LOOPBACK) != 0
+            let name = String(cString: cur.pointee.ifa_name)
+            let isPhysical = (name.hasPrefix("en") || name.hasPrefix("pdp_ip")) && !name.hasPrefix("utun")
+
+            if isUp && !isLoopback && isPhysical,
+               let sa = cur.pointee.ifa_addr,
+               sa.pointee.sa_family == UInt8(AF_INET) {
+                return true
+            }
+            ptr = cur.pointee.ifa_next
+        }
+        return false
     }
 
     private func hasGlobalPhysicalIPv6Address() -> Bool {

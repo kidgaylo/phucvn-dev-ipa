@@ -343,7 +343,8 @@ final class FakeLagController: ObservableObject {
                         try await mgr.saveToPreferences()
                         try await mgr.loadFromPreferences()
                     }
-                    log("fakelag: starting VPN tunnel...")
+                    ExtDiagLog.clear()
+                    log("fakelag: starting VPN tunnel (grp=\(ExtDiagLog.resolvedAppGroup() ?? "none"))...")
                     try (mgr.connection as? NETunnelProviderSession)?.startVPNTunnel(options: [
                         "state": AppGroupConfig.encodedStatePayload() as NSObject
                     ])
@@ -458,9 +459,20 @@ final class FakeLagController: ObservableObject {
                 diagSummary = summary
                 log(summary)
             } else {
-                let msg = "fakelag[\(tag)]: empty diag reply status=\(stateStr)"
+                let rawInfo = reply.map { "len=\($0.count)" } ?? "nil"
+                let extLines = ExtDiagLog.readLines()
+                for line in extLines.suffix(10) {
+                    log("fakelag-ext: \(line)")
+                }
+                let tailHint = extLines.last.map { " | \($0)" } ?? " (no ext log, grp=\(ExtDiagLog.resolvedAppGroup() ?? "none"))"
+                let msg = "fakelag[\(tag)]: ipc=\(rawInfo) st=\(stateStr)\(tailHint)"
                 diagSummary = msg
                 log(msg)
+            }
+            if reply != nil {
+                for line in ExtDiagLog.readLines().suffix(6) {
+                    log("fakelag-ext: \(line)")
+                }
             }
         } catch {
             let msg = "fakelag[\(tag)]: sendProviderMessage error=\(error.localizedDescription)"
