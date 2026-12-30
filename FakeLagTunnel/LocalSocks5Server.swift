@@ -462,6 +462,18 @@ final class LocalSocks5Server {
 
     // MARK: - TCP Connect via NWConnection (bypasses utun via prohibitedInterfaceTypes = [.other, .loopback])
 
+    private func makeOutboundParameters(tcpOptions: NWProtocolTCP.Options? = nil) -> NWParameters {
+        let params: NWParameters
+        if let tcpOptions = tcpOptions {
+            params = NWParameters(tls: nil, tcp: tcpOptions)
+        } else {
+            params = .udp
+        }
+        params.prohibitedInterfaceTypes = [.other, .loopback]
+        params.preferNoProxies = true
+        return params
+    }
+
     private func handleTcpConnect(clientFd: Int32, atyp: UInt8, rawAddr: [UInt8], host: String, port: UInt16) {
         guard let (nwHost, nwPort) = makeEndpoint(atyp: atyp, rawAddr: rawAddr, host: host, port: port) else {
             _ = writeAll(fd: clientFd, bytes: [0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
@@ -472,8 +484,7 @@ final class LocalSocks5Server {
         let tcpOpts = NWProtocolTCP.Options()
         tcpOpts.noDelay = true
         tcpOpts.connectionTimeout = 10
-        let params = NWParameters(tls: nil, tcp: tcpOpts)
-        params.prohibitedInterfaceTypes = [.other, .loopback]
+        let params = makeOutboundParameters(tcpOptions: tcpOpts)
 
         let conn = NWConnection(host: nwHost, port: nwPort, using: params)
         let readySem = DispatchSemaphore(value: 0)
@@ -529,7 +540,7 @@ final class LocalSocks5Server {
         pumpTcpRemoteToClient(conn: conn, clientFd: clientFd, doneGroup: doneGroup)
 
         pumpTcpClientToRemote(clientFd: clientFd, conn: conn)
-        _ = doneGroup.wait(timeout: .now() + 1.5)
+        _ = doneGroup.wait(timeout: .now() + 30.0)
 
         conn.cancel()
         Darwin.close(clientFd)
@@ -822,8 +833,7 @@ final class LocalSocks5Server {
                 return nil
             }
 
-            let params = NWParameters.udp
-            params.prohibitedInterfaceTypes = [.other, .loopback]
+            let params = owner.makeOutboundParameters()
             let conn = NWConnection(host: nwHost, port: nwPort, using: params)
             let peer = UdpPeer(session: self, key: key, conn: conn)
 

@@ -64,18 +64,19 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
               address: 127.0.0.1
               udp: 'udp'
             misc:
-              task-stack-size: 20480
-              tcp-buffer-size: 4096
-              max-session-count: 512
+              task-stack-size: 24576
+              tcp-buffer-size: 8192
+              max-session-count: 256
               connect-timeout: 10000
               read-write-timeout: 60000
               log-file: stderr
               log-level: error
-              limit-nofile: 4096
+              limit-nofile: 2048
             """
 
             DispatchQueue.global(qos: .userInitiated).async {
-                Socks5Tunnel.run(withConfig: .string(content: configYaml)) { _ in
+                Socks5Tunnel.run(withConfig: .string(content: configYaml)) { code in
+                    NSLog("[FakeLagTunnel] Socks5Tunnel exited code=%d", code)
                 }
             }
 
