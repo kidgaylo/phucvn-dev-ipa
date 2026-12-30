@@ -6,7 +6,6 @@ struct ContentView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @EnvironmentObject private var patchDraftCoordinator: PatchDraftCoordinator
     @EnvironmentObject private var patchStore: PatchProjectStore
-    @ObservedObject private var themeStore = CustomThemeImageStore.shared
     @State private var tabNavigation: AppTabNavigationState
     @State private var activeUtilitySheet: RootUtilitySheet?
 
@@ -98,7 +97,7 @@ struct ContentView: View {
         if #available(iOS 16.0, *) {
             NavigationSplitView {
                 regularSidebarList
-                    .navigationTitle(themeStore.displayAppName)
+                    .navigationTitle(AppBrand.name)
                     .navigationSplitViewColumnWidth(min: 210, ideal: 240, max: 300)
             } detail: {
                 sectionContent(selectedVisibleSection)
@@ -109,7 +108,7 @@ struct ContentView: View {
         } else {
             NavigationView {
                 regularSidebarList
-                    .navigationTitle(themeStore.displayAppName)
+                    .navigationTitle(AppBrand.name)
                 sectionContent(selectedVisibleSection)
                     .id(selectedVisibleSection.rawValue)
             }

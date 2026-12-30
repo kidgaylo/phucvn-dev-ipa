@@ -122,7 +122,7 @@ struct PatchProjectsView: View {
                     AppLogo(size: 46)
                     VStack(alignment: .leading, spacing: 3) {
                         StudioEyebrow(text: language.text("projects.eyebrow"))
-                        Text(themeStore.customAppName ?? language.text("projects.title"))
+                        Text(language.text("projects.title"))
                             .font(.system(size: 24, weight: .bold, design: .rounded))
                             .appTracking(-0.45)
                             .foregroundStyle(.white)

@@ -14,7 +14,6 @@ private enum OnboardingNavigationDirection {
 
 struct OnboardingView: View {
     @EnvironmentObject private var languageStore: LanguageSettingsStore
-    @ObservedObject private var themeStore = CustomThemeImageStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var step: OnboardingStep = .language
     @State private var navigationDirection: OnboardingNavigationDirection = .forward
@@ -190,7 +189,7 @@ struct OnboardingView: View {
     private var welcomePage: some View {
         VStack(spacing: 18) {
             AppLogo(size: 104)
-            Text(themeStore.displayAppName)
+            Text(AppBrand.name)
                 .font(.system(size: 25, weight: .heavy, design: .rounded))
                 .appTracking(-0.6)
                 .foregroundStyle(.primary)

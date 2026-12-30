@@ -6,7 +6,6 @@ struct HomeDashboardView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var keyAuthManager: KeyAuthManager
     @EnvironmentObject private var patchStore: PatchProjectStore
-    @ObservedObject private var themeStore = CustomThemeImageStore.shared
     @State private var hasAppeared = true
     @State private var heroLightProgress: CGFloat = -1.15
     @State private var heroOrbitRotation: Double = -5
@@ -98,7 +97,7 @@ struct HomeDashboardView: View {
             AppLogo(size: 48)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(themeStore.displayAppName)
+                Text(AppBrand.name)
                     .font(.system(size: 17, weight: .heavy, design: .rounded))
                     .appTracking(-0.45)
                     .foregroundStyle(.white)
@@ -577,7 +576,7 @@ struct HomeDashboardView: View {
             Capsule()
                 .fill(AppTheme.accentSoft.opacity(0.45))
                 .frame(width: 20, height: 2)
-            Text("\(themeStore.displayAppName) · \(AppBrand.author)")
+            Text("\(AppBrand.name) · \(AppBrand.author)")
                 .font(.system(size: 9, weight: .bold, design: .rounded))
                 .appTracking(1.6)
                 .foregroundStyle(AppTheme.subduedText.opacity(0.7))

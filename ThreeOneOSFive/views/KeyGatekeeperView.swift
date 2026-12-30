@@ -638,7 +638,6 @@ final class KeyAuthManager: ObservableObject {
 
 struct KeyGatekeeperView: View {
     @ObservedObject var manager: KeyAuthManager
-    @ObservedObject private var themeStore = CustomThemeImageStore.shared
     @Environment(\.appLanguage) private var language
     @Environment(\.openURL) private var openURL
     @State private var keyInput: String = ""
@@ -683,7 +682,7 @@ struct KeyGatekeeperView: View {
         VStack(spacing: 12) {
             AppLogo(size: 76)
             VStack(spacing: 6) {
-                Text(themeStore.displayAppName)
+                Text(AppBrand.name)
                     .font(.system(size: 23, weight: .heavy, design: .rounded))
                     .appTracking(-0.4)
                     .foregroundStyle(
