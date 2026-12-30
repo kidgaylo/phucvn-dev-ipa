@@ -610,7 +610,7 @@ final class LocalSocks5Server {
         var buf = [UInt8](repeating: 0, count: 16384)
         while running {
             let n = buf.withUnsafeMutableBytes { ptr in
-                Darwin.recv(src, ptr.baseAddress!, buf.count, 0)
+                Darwin.recv(src, ptr.baseAddress!, ptr.count, 0)
             }
             if n <= 0 { break }
             var offset = 0
@@ -700,7 +700,7 @@ final class LocalSocks5Server {
         var tmp = [UInt8](repeating: 0, count: 64)
         while running && !session.isClosed {
             let n = tmp.withUnsafeMutableBytes { ptr in
-                Darwin.recv(clientFd, ptr.baseAddress!, tmp.count, 0)
+                Darwin.recv(clientFd, ptr.baseAddress!, ptr.count, 0)
             }
             if n <= 0 { break }
         }
@@ -776,7 +776,7 @@ final class LocalSocks5Server {
                 let n = buf.withUnsafeMutableBytes { ptr in
                     withUnsafeMutablePointer(to: &src) { saPtr in
                         saPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                            Darwin.recvfrom(relayFd, ptr.baseAddress!, buf.count, 0, $0, &srcLen)
+                            Darwin.recvfrom(relayFd, ptr.baseAddress!, ptr.count, 0, $0, &srcLen)
                         }
                     }
                 }
@@ -803,7 +803,7 @@ final class LocalSocks5Server {
                 let n = buf.withUnsafeMutableBytes { ptr in
                     withUnsafeMutablePointer(to: &src) { saPtr in
                         saPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                            Darwin.recvfrom(fd, ptr.baseAddress!, buf.count, 0, $0, &srcLen)
+                            Darwin.recvfrom(fd, ptr.baseAddress!, ptr.count, 0, $0, &srcLen)
                         }
                     }
                 }
