@@ -239,7 +239,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          xcodebuild -resolvePackageDependencies -project "$PROJECT"
+          DERIVED_DATA="$RUNNER_TEMP/3105-dd"
+          xcodebuild -resolvePackageDependencies -project "$PROJECT" -scheme "3105" -derivedDataPath "$DERIVED_DATA"
           xcodebuild -list -project "$PROJECT"
 
       - name: Build 3105
@@ -253,9 +254,11 @@ jobs:
           set -uo pipefail
 
           BUILD_OUTPUT="$RUNNER_TEMP/3105-products"
+          DERIVED_DATA="$RUNNER_TEMP/3105-dd"
           LOG_FILE="$RUNNER_TEMP/3105-build.log"
 
           rm -rf "$BUILD_OUTPUT"
+          mkdir -p "$BUILD_OUTPUT"
 
           echo "Starting Xcode build..."
 
@@ -263,11 +266,11 @@ jobs:
 
           xcodebuild \
             -project "$PROJECT" \
-            -target "3105" \
+            -scheme "3105" \
             -configuration Release \
             -sdk iphoneos \
+            -derivedDataPath "$DERIVED_DATA" \
             build \
-            CONFIGURATION_BUILD_DIR="$BUILD_OUTPUT" \
             VALIDATE_PRODUCT=NO \
             GENERATE_INFOPLIST_FILE=NO \
             CODE_SIGNING_ALLOWED=NO \
@@ -280,6 +283,7 @@ jobs:
 
           set -e
 
+          BUILT_APP="$DERIVED_DATA/Build/Products/Release-iphoneos/3105.app"
           APP="$BUILD_OUTPUT/3105.app"
 
           if [ "$BUILD_STATUS" -ne 0 ]; then
@@ -289,6 +293,14 @@ jobs:
             grep -B1 -A3 -E "error:|fatal error:" "$LOG_FILE" | tail -n 80 || true
             exit 1
           fi
+
+          if [ ! -d "$BUILT_APP" ]; then
+            echo "::error::3105.app was not generated at $BUILT_APP"
+            find "$DERIVED_DATA/Build/Products" -maxdepth 4 -print || true
+            exit 1
+          fi
+
+          /usr/bin/ditto "$BUILT_APP" "$APP"
 
           if [ ! -d "$APP" ]; then
             echo "::error::3105.app was not generated"
