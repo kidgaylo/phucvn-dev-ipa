@@ -35,6 +35,8 @@ final class FakeLagController: ObservableObject {
     private var heartbeatTimer: Timer?
     private var manager: NETunnelProviderManager?
     private var darwinObserverRegistered = false
+    private var lastLoggedStatus: NEVPNStatus?
+    private var isDiagInFlight = false
 
     init() {
         hwid = Pkv1Auth.getHwid()
@@ -315,7 +317,7 @@ final class FakeLagController: ObservableObject {
             }
             let activeProto = manager?.protocolConfiguration as? NETunnelProviderProtocol
             log("fakelag: loaded VPN expectedExt=\(expectedBundleId) activeExt=\(activeProto?.providerBundleIdentifier ?? "nil") status=\(statusName(manager?.connection.status ?? .invalid))")
-            refreshTunnelStatus()
+            refreshTunnelStatus(allowDiag: false)
         } catch {
             tunnelStatusText = "Lỗi VPN: \(error.localizedDescription)"
             log("fakelag: loadTunnelManager error=\(error)")
@@ -352,14 +354,14 @@ final class FakeLagController: ObservableObject {
                     log("fakelag: startVPNTunnel error=\(error)")
                 }
             }
-            refreshTunnelStatus()
+            refreshTunnelStatus(allowDiag: false)
         }
     }
 
     func stopTunnel() {
         log("fakelag: stopTunnel requested")
         manager?.connection.stopVPNTunnel()
-        refreshTunnelStatus()
+        refreshTunnelStatus(allowDiag: false)
     }
 
     func runTunnelDiagnosticCheck() {
@@ -370,15 +372,19 @@ final class FakeLagController: ObservableObject {
 
     private func scheduleDiagnosticChecks() {
         Task {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            await fetchTunnelDiagnostics(tag: "t+1.5s")
-            try? await Task.sleep(nanoseconds: 3_500_000_000)
-            await fetchTunnelDiagnostics(tag: "t+5s")
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            await fetchTunnelDiagnostics(tag: "t+2.5s")
         }
     }
 
     private func fetchTunnelDiagnostics(tag: String) async {
-        await loadTunnelManager()
+        guard !isDiagInFlight else { return }
+        isDiagInFlight = true
+        defer { isDiagInFlight = false }
+
+        if manager == nil {
+            await loadTunnelManager()
+        }
         guard let session = manager?.connection as? NETunnelProviderSession else {
             let msg = "fakelag[\(tag)]: no NETunnelProviderSession"
             diagSummary = msg
@@ -387,7 +393,7 @@ final class FakeLagController: ObservableObject {
         }
         let stateStr = statusName(session.status)
         guard session.status == .connected || session.status == .connecting else {
-            let msg = "fakelag[\(tag)]: status=\(stateStr) (not connected)"
+            let msg = "fakelag[\(tag)]: status=\(stateStr) (chưa bật VPN)"
             diagSummary = msg
             log(msg)
             return
@@ -395,12 +401,30 @@ final class FakeLagController: ObservableObject {
         guard let req = try? JSONSerialization.data(withJSONObject: ["op": "diag"], options: []) else { return }
         do {
             let reply: Data? = try await withCheckedThrowingContinuation { cont in
+                let onceLock = NSLock()
+                var finished = false
+                let finish: (Result<Data?, Error>) -> Void = { result in
+                    onceLock.lock()
+                    let shouldResume = !finished
+                    finished = true
+                    onceLock.unlock()
+                    guard shouldResume else { return }
+                    switch result {
+                    case .success(let d): cont.resume(returning: d)
+                    case .failure(let e): cont.resume(throwing: e)
+                    }
+                }
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3.0) {
+                    finish(.failure(NSError(domain: "FakeLagDiag", code: -1001, userInfo: [
+                        NSLocalizedDescriptionKey: "Extension diag timeout (3s)"
+                    ])))
+                }
                 do {
                     try session.sendProviderMessage(req) { data in
-                        cont.resume(returning: data)
+                        finish(.success(data))
                     }
                 } catch {
-                    cont.resume(throwing: error)
+                    finish(.failure(error))
                 }
             }
             if let reply = reply,
@@ -439,7 +463,7 @@ final class FakeLagController: ObservableObject {
                 log(msg)
             }
         } catch {
-            let msg = "fakelag[\(tag)]: sendProviderMessage error=\(error)"
+            let msg = "fakelag[\(tag)]: sendProviderMessage error=\(error.localizedDescription)"
             diagSummary = msg
             log(msg)
         }
@@ -457,19 +481,27 @@ final class FakeLagController: ObservableObject {
         }
     }
 
-    private func refreshTunnelStatus() {
+    private func refreshTunnelStatus(allowDiag: Bool = true) {
         guard let status = manager?.connection.status else {
             isTunnelConnected = AppGroupConfig.isTunnelRunning
             tunnelStatusText = isTunnelConnected ? "VPN Đệm Gói: ĐANG CHẠY" : "VPN Đệm Gói: CHƯA BẬT"
             return
         }
-        log("fakelag: statusChanged=\(statusName(status))")
+        let didChange = (lastLoggedStatus != status)
+        if didChange {
+            lastLoggedStatus = status
+            log("fakelag: statusChanged=\(statusName(status))")
+        }
         switch status {
         case .connected:
             isTunnelConnected = true
             tunnelStatusText = "VPN Đệm Gói: ĐANG CHẠY"
-            pushStateViaSession()
-            Task { await fetchTunnelDiagnostics(tag: "connected") }
+            if didChange {
+                pushStateViaSession()
+                if allowDiag {
+                    Task { await fetchTunnelDiagnostics(tag: "connected") }
+                }
+            }
         case .connecting, .reasserting:
             isTunnelConnected = false
             tunnelStatusText = "VPN Đệm Gói: ĐANG KẾT NỐI..."

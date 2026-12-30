@@ -587,7 +587,7 @@ final class LocalSocks5Server {
 
         let tcpOpts = NWProtocolTCP.Options()
         tcpOpts.noDelay = true
-        tcpOpts.connectionTimeout = 10
+        tcpOpts.connectionTimeout = 5
         let params = makeOutboundParameters(tcpOptions: tcpOpts)
         recordTcpAttempt()
 
@@ -633,7 +633,7 @@ final class LocalSocks5Server {
         }
         conn.start(queue: nwQueue)
 
-        _ = readySem.wait(timeout: .now() + 10.0)
+        _ = readySem.wait(timeout: .now() + 5.0)
         stateLock.lock()
         let isConnected = connected
         settled = true
@@ -657,7 +657,7 @@ final class LocalSocks5Server {
         pumpTcpRemoteToClient(conn: conn, clientFd: clientFd, doneGroup: doneGroup)
 
         pumpTcpClientToRemote(clientFd: clientFd, conn: conn)
-        _ = doneGroup.wait(timeout: .now() + 30.0)
+        _ = doneGroup.wait(timeout: .now() + 10.0)
 
         conn.cancel()
         Darwin.close(clientFd)
