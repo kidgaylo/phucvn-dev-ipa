@@ -112,6 +112,8 @@ struct HomeDashboardView: View {
 
             Spacer(minLength: 0)
 
+            BackgroundMusicTogglePill(compactSize: 44)
+
             Menu {
                 Button(action: onOpenSettings) {
                     Label(language.text("settings.title"), systemImage: "gearshape")

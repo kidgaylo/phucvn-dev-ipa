@@ -95,8 +95,10 @@ struct ThreeOneOSFiveApp: App {
                 syncServerPresetCatalog(force: false)
             }
             .onChange(of: scenePhase) { phase in
-                BackgroundMusicPlayer.shared.handleScenePhase(phase == .active)
-                if phase == .active {
+                let isActive = (phase == .active)
+                BackgroundMusicPlayer.shared.handleScenePhase(isActive)
+                CustomThemeImageStore.shared.handleScenePhase(isActive)
+                if isActive {
                     keyAuthManager.handleForegroundReturn()
                     if !showOnboarding {
                         appState.detectSupport()

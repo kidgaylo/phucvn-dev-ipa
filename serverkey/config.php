@@ -99,6 +99,8 @@ define('BANNED_DEVICES_FILE', DATA_DIR . '/banned_devices.json');
 define('APPROVED_DEVICES_FILE', DATA_DIR . '/approved_devices.json');
 define('MASTER_SESSION_FILE', DATA_DIR . '/master_session.json');
 define('CUSTOM_PRESETS_DIR', DATA_DIR . '/custom_presets');
+define('PRODUCTS_CATALOG_FILE', DATA_DIR . '/products_catalog.json');
+define('PRODUCTS_VAULTS_DIR', DATA_DIR . '/products');
 
 if (!file_exists(DATA_DIR)) {
     @mkdir(DATA_DIR, 0750, true);
@@ -112,6 +114,10 @@ if (!file_exists(DATA_DIR . '/.htaccess')) {
 if (!file_exists(CUSTOM_PRESETS_DIR)) {
     @mkdir(CUSTOM_PRESETS_DIR, 0750, true);
     @file_put_contents(CUSTOM_PRESETS_DIR . '/.htaccess', "Deny from all\n");
+}
+if (!file_exists(PRODUCTS_VAULTS_DIR)) {
+    @mkdir(PRODUCTS_VAULTS_DIR, 0750, true);
+    @file_put_contents(PRODUCTS_VAULTS_DIR . '/.htaccess', "Deny from all\n");
 }
 
 /**
@@ -281,6 +287,18 @@ function isKeysVaultEncryptedOnDisk(): bool {
 }
 
 /**
+ * Identifies whether a JSON path holds an encrypted license key vault.
+ */
+function isEncryptedVaultPath(string $path): bool {
+    if ($path === KEYS_FILE) {
+        return true;
+    }
+    $normPath = str_replace('\\', '/', $path);
+    $normBase = rtrim(str_replace('\\', '/', PRODUCTS_VAULTS_DIR), '/') . '/';
+    return str_starts_with($normPath, $normBase) && str_ends_with($normPath, '/keys.json');
+}
+
+/**
  * Executes an atomic read-modify-write callback guarded by an exclusive flock.
  */
 function withLockedJson(string $path, $default, callable $mutator) {
@@ -288,7 +306,7 @@ function withLockedJson(string $path, $default, callable $mutator) {
     if (!file_exists($dir)) {
         @mkdir($dir, 0750, true);
     }
-    $isKeysVault = ($path === KEYS_FILE);
+    $isKeysVault = isEncryptedVaultPath($path);
     $lockPath = $dir . '/.' . basename($path) . '.lock';
     $lockFp = @fopen($lockPath, 'c+');
     if ($lockFp) {
@@ -2106,3 +2124,6 @@ function getOptionalPdo(): ?PDO {
     }
     return $pdo;
 }
+
+require_once __DIR__ . '/lib/ProductAuthVault.php';
+

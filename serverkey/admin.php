@@ -2324,6 +2324,239 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         }
     }
 
+    // 14. Quản lý Sản Phẩm Xác Thực ServerKey (Mỗi sản phẩm = 1 API + Khóa mã hóa + Kho Key riêng)
+    elseif ($act === 'create_product_auth') {
+        try {
+            $newProduct = ProductAuthVault::createProduct([
+                'name' => (string)($_POST['product_name'] ?? ''),
+                'key_prefix' => (string)($_POST['key_prefix'] ?? ''),
+                'platform' => (string)($_POST['platform'] ?? 'all'),
+                'bind_hwid' => !empty($_POST['bind_hwid']),
+                'default_max_devices' => intval($_POST['default_max_devices'] ?? 1),
+                'require_approval' => !empty($_POST['require_approval']),
+                'latest_version' => (string)($_POST['latest_version'] ?? '1.0.0'),
+                'min_version' => (string)($_POST['min_version'] ?? '1.0.0'),
+                'download_url' => (string)($_POST['download_url'] ?? ''),
+                'server_open' => true,
+            ]);
+            $_POST['product_id'] = $newProduct['product_id'];
+            addLog('PRODUCT_AUTH_CREATE', $actor, "Tạo sản phẩm xác thực API: {$newProduct['name']} ({$newProduct['product_id']}) [{$newProduct['platform']}]");
+            $msg = "Đã tạo sản phẩm \"{$newProduct['name']}\" ({$newProduct['product_id']}) hỗ trợ " . ProductAuthVault::formatPlatformLabel((string)$newProduct['platform']) . " kèm kho Key riêng!";
+        } catch (Throwable $e) {
+            $error = $e->getMessage();
+        }
+    }
+
+    elseif ($act === 'update_product_auth') {
+        $pid = ProductAuthVault::normalizeProductId((string)($_POST['product_id'] ?? ''));
+        $updated = $pid !== '' ? ProductAuthVault::updateProduct($pid, [
+            'name' => (string)($_POST['product_name'] ?? ''),
+            'key_prefix' => (string)($_POST['key_prefix'] ?? ''),
+            'platform' => (string)($_POST['platform'] ?? 'all'),
+            'server_open' => !empty($_POST['server_open']),
+            'bind_hwid' => !empty($_POST['bind_hwid']),
+            'default_max_devices' => intval($_POST['default_max_devices'] ?? 1),
+            'require_approval' => !empty($_POST['require_approval']),
+            'force_update' => !empty($_POST['force_update']),
+            'min_version' => (string)($_POST['min_version'] ?? '1.0.0'),
+            'latest_version' => (string)($_POST['latest_version'] ?? '1.0.0'),
+            'download_url' => (string)($_POST['download_url'] ?? ''),
+            'paused_message' => (string)($_POST['paused_message'] ?? ''),
+        ]) : null;
+        if ($updated !== null) {
+            addLog('PRODUCT_AUTH_UPDATE', $actor, "Cập nhật cấu hình sản phẩm {$updated['name']} ({$pid})");
+            $msg = "Đã lưu thay đổi cho sản phẩm \"{$updated['name']}\"!";
+        } else {
+            $error = 'Không tìm thấy sản phẩm cần cập nhật.';
+        }
+    }
+
+    elseif ($act === 'rotate_product_keys') {
+        $pid = ProductAuthVault::normalizeProductId((string)($_POST['product_id'] ?? ''));
+        $rotated = $pid !== '' ? ProductAuthVault::rotateProductCredentials($pid) : null;
+        if ($rotated !== null) {
+            addLog('PRODUCT_AUTH_ROTATE', $actor, "Xoay khóa mã hóa API sản phẩm {$rotated['name']} ({$pid})");
+            $msg = "Đã tạo mới Mã xác thực + Khóa AES-256-GCM + Khóa HMAC cho \"{$rotated['name']}\". Hãy copy Prompt mới cập nhật sang sản phẩm!";
+        } else {
+            $error = 'Không tìm thấy sản phẩm.';
+        }
+    }
+
+    elseif ($act === 'delete_product_auth') {
+        $pid = ProductAuthVault::normalizeProductId((string)($_POST['product_id'] ?? ''));
+        $existingProd = $pid !== '' ? ProductAuthVault::findProduct($pid) : null;
+        if ($pid !== '' && ProductAuthVault::deleteProduct($pid)) {
+            addLog('PRODUCT_AUTH_DELETE', $actor, "Xóa sản phẩm xác thực {$pid} (" . ($existingProd['name'] ?? '') . ")");
+            $msg = "Đã xóa sản phẩm xác thực \"{$existingProd['name']}\" và kho Key riêng của nó.";
+            unset($_POST['product_id']);
+        } else {
+            $error = 'Không thể xóa sản phẩm.';
+        }
+    }
+
+    elseif ($act === 'create_product_keys') {
+        $pid = ProductAuthVault::normalizeProductId((string)($_POST['product_id'] ?? ''));
+        $prod = $pid !== '' ? ProductAuthVault::findProduct($pid) : null;
+        if ($prod === null) {
+            $error = 'Vui lòng chọn sản phẩm hợp lệ trước khi tạo Key.';
+        } else {
+            $createdList = ProductAuthVault::createKeys($prod, [
+                'duration' => (string)($_POST['key_duration'] ?? '30d'),
+                'role' => (string)($_POST['key_role'] ?? 'vip'),
+                'quantity' => intval($_POST['quantity'] ?? 1),
+                'max_devices' => intval($_POST['max_devices'] ?? ($prod['default_max_devices'] ?? 1)),
+                'note' => (string)($_POST['key_note'] ?? ''),
+            ]);
+            $_SESSION['newly_created_product_id'] = $pid;
+            $_SESSION['newly_created_product_keys'] = $createdList;
+            addLog('PRODUCT_KEY_CREATE', $actor, "Tạo " . count($createdList) . " key cho {$prod['name']} ({$pid})");
+            $msg = "Đã tạo " . count($createdList) . " Key mới trong kho riêng của \"{$prod['name']}\"!";
+        }
+    }
+
+    elseif ($act === 'toggle_product_key_status') {
+        $pid = ProductAuthVault::normalizeProductId((string)($_POST['product_id'] ?? ''));
+        $keyCode = trim((string)($_POST['key'] ?? ''));
+        $nextStatus = $pid !== '' ? ProductAuthVault::mutateKey($pid, $keyCode, function (&$keys, $idx, &$k, &$dirty) {
+            $cur = strtolower(trim((string)($k['status'] ?? 'active')));
+            $wasLocked = in_array($cur, ['revoked', 'banned', 'disabled'], true) || !empty($k['is_banned']);
+            $next = $wasLocked ? 'active' : 'revoked';
+            $k['status'] = $next;
+            $k['is_banned'] = false;
+            $dirty = true;
+            return $next;
+        }) : null;
+        if ($nextStatus !== null) {
+            addLog('PRODUCT_KEY_TOGGLE', $actor, "{$pid}: {$keyCode} -> {$nextStatus}");
+            $msg = "Đã chuyển Key {$keyCode} sang: " . ($nextStatus === 'active' ? 'HOẠT ĐỘNG' : 'ĐÃ KHÓA');
+        }
+    }
+
+    elseif ($act === 'toggle_product_key_approval') {
+        $pid = ProductAuthVault::normalizeProductId((string)($_POST['product_id'] ?? ''));
+        $keyCode = trim((string)($_POST['key'] ?? ''));
+        $nextAppr = $pid !== '' ? ProductAuthVault::mutateKey($pid, $keyCode, function (&$keys, $idx, &$k, &$dirty) use ($actor) {
+            $cur = isKeyDownloadApproved($k);
+            $next = !$cur;
+            $k['download_approved'] = $next;
+            $k['download_approved_at'] = $next ? date('Y-m-d H:i:s') : null;
+            $k['download_approved_by'] = $next ? $actor : null;
+            $dirty = true;
+            return $next;
+        }) : null;
+        if ($nextAppr !== null) {
+            $msg = $nextAppr ? "Đã duyệt kích hoạt Key {$keyCode}!" : "Đã đưa Key {$keyCode} về chờ duyệt.";
+        }
+    }
+
+    elseif ($act === 'reset_product_key') {
+        $pid = ProductAuthVault::normalizeProductId((string)($_POST['product_id'] ?? ''));
+        $keyCode = trim((string)($_POST['key'] ?? ''));
+        $resetMode = strtolower(trim((string)($_POST['mode'] ?? 'hwid')));
+        $res = $pid !== '' ? ProductAuthVault::mutateKey($pid, $keyCode, function (&$keys, $idx, &$k, &$dirty) use ($resetMode) {
+            $k['devices'] = [];
+            $k['hwid'] = null;
+            if ($resetMode === 'full') {
+                $k['is_used'] = false;
+                $k['used_by'] = null;
+                $k['used_at'] = null;
+                $k['expiry_date'] = null;
+                $k['expiry_ts'] = 0;
+                $k['bonus_seconds'] = 0;
+            }
+            $dirty = true;
+            return true;
+        }) : null;
+        if ($res) {
+            addLog('PRODUCT_KEY_RESET', $actor, "{$pid}: Reset {$resetMode} {$keyCode}");
+            $msg = $resetMode === 'full'
+                ? "Đã Reset toàn bộ (máy + thời hạn) cho Key {$keyCode}!"
+                : "Đã gỡ thiết bị HWID (đổi máy, giữ hạn) cho Key {$keyCode}!";
+        }
+    }
+
+    elseif ($act === 'remove_product_key_device') {
+        $pid = ProductAuthVault::normalizeProductId((string)($_POST['product_id'] ?? ''));
+        $keyCode = trim((string)($_POST['key'] ?? ''));
+        $hwidToRm = trim((string)($_POST['hwid'] ?? ''));
+        $res = ($pid !== '' && $hwidToRm !== '') ? ProductAuthVault::mutateKey($pid, $keyCode, function (&$keys, $idx, &$k, &$dirty) use ($hwidToRm) {
+            $nextDevs = [];
+            $removed = false;
+            foreach (($k['devices'] ?? []) as $dv) {
+                if (strcasecmp(trim((string)($dv['hwid'] ?? '')), $hwidToRm) === 0) {
+                    $removed = true;
+                    continue;
+                }
+                $nextDevs[] = $dv;
+            }
+            if ($removed) {
+                $k['devices'] = $nextDevs;
+                $k['hwid'] = $nextDevs[0]['hwid'] ?? null;
+                $dirty = true;
+            }
+            return $removed;
+        }) : null;
+        if ($res) {
+            $msg = "Đã gỡ thiết bị {$hwidToRm} khỏi Key {$keyCode}.";
+        }
+    }
+
+    elseif ($act === 'extend_product_key_hours') {
+        $pid = ProductAuthVault::normalizeProductId((string)($_POST['product_id'] ?? ''));
+        $keyCode = trim((string)($_POST['key'] ?? ''));
+        $hours = floatval($_POST['hours'] ?? 24);
+        $op = strtolower(trim((string)($_POST['time_op'] ?? 'add')));
+        $deltaSecs = intval(round(abs($hours) * 3600)) * ($op === 'sub' ? -1 : 1);
+        $res = ($pid !== '' && $deltaSecs !== 0) ? ProductAuthVault::mutateKey($pid, $keyCode, function (&$keys, $idx, &$k, &$dirty) use ($deltaSecs) {
+            if (isKeyPermanentRecord($k)) {
+                return 'permanent';
+            }
+            $now = time();
+            if (!empty($k['is_used']) || !empty($k['devices'])) {
+                $baseTs = max($now, resolveKeyExpiryTs($k));
+                $newTs = max($now, $baseTs + $deltaSecs);
+                $k['expiry_ts'] = $newTs;
+                $k['expiry_date'] = date('Y-m-d H:i:s', $newTs);
+            } else {
+                $k['bonus_seconds'] = intval($k['bonus_seconds'] ?? 0) + $deltaSecs;
+            }
+            $dirty = true;
+            return 'ok';
+        }) : null;
+        if ($res === 'ok') {
+            $msg = "Đã " . ($op === 'sub' ? 'trừ' : 'cộng') . " " . abs($hours) . " giờ cho Key {$keyCode}.";
+        } elseif ($res === 'permanent') {
+            $error = "Key {$keyCode} là gói Vĩnh Viễn nên không điều chỉnh giờ.";
+        }
+    }
+
+    elseif ($act === 'delete_product_key') {
+        $pid = ProductAuthVault::normalizeProductId((string)($_POST['product_id'] ?? ''));
+        $keyCode = strtoupper(trim((string)($_POST['key'] ?? '')));
+        if ($pid !== '' && $keyCode !== '') {
+            $vaultPath = ProductAuthVault::vaultFileForProduct($pid);
+            $deleted = withLockedJson($vaultPath, [], function (&$keys, &$dirty) use ($keyCode) {
+                $next = [];
+                $removed = false;
+                foreach ($keys as $item) {
+                    if (strtoupper(trim((string)($item['key'] ?? ''))) === $keyCode) {
+                        $removed = true;
+                        continue;
+                    }
+                    $next[] = $item;
+                }
+                if ($removed) {
+                    $keys = $next;
+                    $dirty = true;
+                }
+                return $removed;
+            });
+            if ($deleted) {
+                $msg = "Đã xóa Key {$keyCode} khỏi kho sản phẩm.";
+            }
+        }
+    }
+
     // PRG Pattern (Post/Redirect/Get): Chuyển hướng trình duyệt sang GET để F5 không bao giờ bị tạo key lặp lại
     if (!empty($msg)) {
         $_SESSION['flash_msg'] = $msg;
@@ -2334,17 +2567,26 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
 
     $tabParam = 'keysTab';
     $returnTab = trim((string)($_POST['return_tab'] ?? ''));
-    if (in_array($returnTab, ['keysTab', 'securityTab', 'usersTab', 'settingsTab', 'logsTab'], true)) {
+    if (in_array($returnTab, ['keysTab', 'productsTab', 'securityTab', 'usersTab', 'settingsTab', 'logsTab'], true)) {
         $tabParam = $returnTab;
+    } elseif (in_array($act, ['create_product_auth', 'update_product_auth', 'rotate_product_keys', 'delete_product_auth', 'create_product_keys', 'toggle_product_key_status', 'toggle_product_key_approval', 'reset_product_key', 'remove_product_key_device', 'extend_product_key_hours', 'delete_product_key'], true)) {
+        $tabParam = 'productsTab';
     } elseif (in_array($act, ['add_user', 'delete_user', 'toggle_status', 'reset_hwid', 'kick_user_session', 'extend_user', 'generate_user_api_key', 'revoke_user_api_key', 'generate_master_approve_api_key', 'revoke_master_approve_api_key'], true)) {
         $tabParam = 'usersTab';
-    } elseif (in_array($act, ['update_settings', 'reset_master_hwid'])) {
+    } elseif (in_array($act, ['update_settings', 'reset_master_hwid'], true)) {
         $tabParam = 'settingsTab';
-    } elseif (in_array($act, ['update_security_policy', 'toggle_block_file_downloads', 'upsert_package_policy', 'delete_package_policy', 'save_preset_policies', 'upload_custom_preset', 'clone_custom_preset', 'restore_ffth_presets', 'delete_preset', 'delete_presets_bulk', 'restore_bundled_preset', 'restore_all_bundled_presets', 'add_build_manifest', 'toggle_manifest_revoke', 'delete_manifest', 'ban_device', 'unban_device', 'unban_all_devices', 'unban_hash_deny_devices', 'approve_security_device', 'revoke_security_device'])) {
+    } elseif (in_array($act, ['update_security_policy', 'toggle_block_file_downloads', 'upsert_package_policy', 'delete_package_policy', 'save_preset_policies', 'upload_custom_preset', 'clone_custom_preset', 'restore_ffth_presets', 'delete_preset', 'delete_presets_bulk', 'restore_bundled_preset', 'restore_all_bundled_presets', 'add_build_manifest', 'toggle_manifest_revoke', 'delete_manifest', 'ban_device', 'unban_device', 'unban_all_devices', 'unban_hash_deny_devices', 'approve_security_device', 'revoke_security_device'], true)) {
         $tabParam = 'securityTab';
     }
 
-    header('Location: admin.php?tab=' . $tabParam);
+    $redirectUrl = 'admin.php?tab=' . $tabParam;
+    if ($tabParam === 'productsTab') {
+        $redirPid = ProductAuthVault::normalizeProductId((string)($_POST['product_id'] ?? ''));
+        if ($redirPid !== '') {
+            $redirectUrl .= '&product_id=' . urlencode($redirPid);
+        }
+    }
+    header('Location: ' . $redirectUrl);
     exit;
 }
 
@@ -2377,8 +2619,37 @@ $totalConnectedDevices = 0;
 $sellerKeyStats = [];
 $approverStats = [];
 $approverKeysMap = [];
+$allAuthProducts = [];
+$selectedAuthProduct = null;
+$selectedProductKeys = [];
+$selectedProductStats = ['total_keys' => 0, 'unused_keys' => 0, 'active_keys' => 0, 'connected_devices' => 0, 'pending_approval' => 0];
+$newlyCreatedProductId = (string)($_SESSION['newly_created_product_id'] ?? '');
+$newlyCreatedProductKeys = $_SESSION['newly_created_product_keys'] ?? [];
+unset($_SESSION['newly_created_product_id'], $_SESSION['newly_created_product_keys']);
 
 if ($isLoggedIn) {
+    $allAuthProducts = ProductAuthVault::getProducts();
+    $requestedProdId = ProductAuthVault::normalizeProductId((string)($_GET['product_id'] ?? ''));
+    if ($requestedProdId !== '') {
+        foreach ($allAuthProducts as $ap) {
+            if (($ap['product_id'] ?? '') === $requestedProdId) {
+                $selectedAuthProduct = $ap;
+                break;
+            }
+        }
+    }
+    if ($selectedAuthProduct === null && !empty($allAuthProducts)) {
+        $selectedAuthProduct = $allAuthProducts[0];
+    }
+    if ($selectedAuthProduct !== null) {
+        $selPid = (string)$selectedAuthProduct['product_id'];
+        try {
+            $selectedProductKeys = ProductAuthVault::getProductKeys($selPid);
+            $selectedProductStats = ProductAuthVault::getProductStats($selPid);
+        } catch (\Throwable $prodVaultErr) {
+            $error = ($error !== '' ? $error . ' | ' : '') . "Lỗi đọc kho Key sản phẩm {$selPid}: " . $prodVaultErr->getMessage();
+        }
+    }
     $allUsers = getUsers();
     try {
         $allKeys = getKeys();
@@ -2738,6 +3009,12 @@ if ($isLoggedIn) {
                 <?php endif; ?>
                 <?php if ($pendingApprovalKeysCount > 0): ?>
                     <span class="badge" style="background:rgba(245,158,11,0.22);color:#fbbf24;border:1px solid rgba(245,158,11,0.45);margin-left:4px;"><?= $pendingApprovalKeysCount ?> chờ duyệt</span>
+                <?php endif; ?>
+            </button>
+            <button class="tab-btn" onclick="switchTab('productsTab', this)">
+                <i class="fa-solid fa-cubes"></i> Xác Thực Sản Phẩm (API)
+                <?php if (!empty($allAuthProducts)): ?>
+                    <span class="badge" style="background:rgba(34,211,238,0.2);color:#67e8f9;border:1px solid rgba(34,211,238,0.4);margin-left:4px;"><?= count($allAuthProducts) ?></span>
                 <?php endif; ?>
             </button>
             <button class="tab-btn" onclick="switchTab('securityTab', this)">
@@ -3591,6 +3868,543 @@ if ($isLoggedIn) {
                     </table>
                 </div>
             </div>
+        </div>
+
+        <!-- TAB PRODUCTS: MULTI-PRODUCT ENCRYPTED AUTH & ISOLATED KEY VAULTS -->
+        <div id="productsTab" class="tab-pane" style="display: none;">
+            <?php
+                $prodScheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+                $prodHost = trim((string)($_SERVER['HTTP_HOST'] ?? '20-10.store'));
+                $prodBasePath = rtrim(str_replace('\\', '/', dirname((string)($_SERVER['SCRIPT_NAME'] ?? '/admin.php'))), '/');
+                $productApiEndpoint = $prodScheme . '://' . $prodHost . ($prodBasePath === '' ? '' : $prodBasePath) . '/api_product.php';
+            ?>
+            <div class="content-card" style="border: 1px solid rgba(34, 211, 238, 0.35);">
+                <div class="card-header">
+                    <span class="card-title" style="color: #67e8f9;">
+                        <i class="fa-solid fa-cube"></i> Tạo Sản Phẩm Xác Thực ServerKey Mới (Mỗi sản phẩm = 1 API + Khóa mã hóa + Kho Key riêng)
+                    </span>
+                </div>
+                <form method="POST">
+                    <?= csrfField() ?>
+                    <input type="hidden" name="action" value="create_product_auth">
+                    <input type="hidden" name="return_tab" value="productsTab">
+                    <div class="form-row">
+                        <div>
+                            <label class="form-label">Tên sản phẩm cần gắn xác thực</label>
+                            <input type="text" name="product_name" class="form-input" required placeholder="VD: Tool Auto Reg FF / App Mod PC...">
+                        </div>
+                        <div>
+                            <label class="form-label">Tiền tố Key riêng (để trống tự tạo)</label>
+                            <input type="text" name="key_prefix" class="form-input" maxlength="10" placeholder="VD: TOOLFF">
+                        </div>
+                        <div>
+                            <label class="form-label">Nền tảng hỗ trợ (ADR · iOS · PC)</label>
+                            <select name="platform" class="form-select">
+                                <option value="all" selected>Android + iOS + PC (Tất cả)</option>
+                                <option value="pc">PC (Windows / macOS / Linux)</option>
+                                <option value="ios">iOS (iPhone / iPad)</option>
+                                <option value="android">Android (APK)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="form-label">Ghim cứng thiết bị HWID / Key</label>
+                            <select name="default_max_devices" class="form-select">
+                                <option value="1" selected>1 Thiết bị (Ghim cứng 1 máy)</option>
+                                <option value="2">2 Thiết bị / Key</option>
+                                <option value="3">3 Thiết bị / Key</option>
+                                <option value="5">5 Thiết bị / Key</option>
+                                <option value="0">Không giới hạn thiết bị</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div>
+                            <label class="form-label">Phiên bản đầu tiên</label>
+                            <input type="text" name="latest_version" class="form-input" value="1.0.0" placeholder="1.0.0">
+                        </div>
+                        <div style="grid-column: span 2;">
+                            <label class="form-label">Link tải xuống sản phẩm (Download URL — gắn ngay khi tạo hoặc sửa sau)</label>
+                            <input type="url" name="download_url" class="form-input" placeholder="https://... (VD: link tải file PC / APK / IPA cho app & AI sử dụng)">
+                        </div>
+                    </div>
+                    <div style="display:flex;gap:18px;flex-wrap:wrap;align-items:center;margin-bottom:14px;">
+                        <label style="display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:#cbd5e1;cursor:pointer;">
+                            <input type="checkbox" name="bind_hwid" value="1" checked style="accent-color:#22d3ee;">
+                            Bật khóa cứng HWID (mỗi máy PC / Android / iOS bị ghim cố định vào Key, máy khác sẽ bị chặn)
+                        </label>
+                        <label style="display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:#cbd5e1;cursor:pointer;">
+                            <input type="checkbox" name="require_approval" value="1" style="accent-color:#a855f7;">
+                            Bắt buộc Admin bấm duyệt Key trước khi dùng
+                        </label>
+                    </div>
+                    <button type="submit" class="btn btn-primary" style="background: linear-gradient(135deg, #06b6d4, #6366f1); font-weight: 700;">
+                        <i class="fa-solid fa-plus"></i> Tạo Sản Phẩm &amp; Cấp Mã Xác Thực API
+                    </button>
+                </form>
+            </div>
+
+            <div class="content-card">
+                <div class="card-header">
+                    <span class="card-title"><i class="fa-solid fa-layer-group"></i> Chọn Sản Phẩm Để Quản Lý &amp; Lấy Mã Cho AI (<?= count($allAuthProducts) ?>)</span>
+                </div>
+                <?php if (empty($allAuthProducts)): ?>
+                    <div style="text-align:center;color:var(--text-muted);padding:28px;">
+                        Chưa có sản phẩm xác thực nào. Hãy nhập tên sản phẩm ở khung phía trên để tạo API, mã khóa mã hóa AES-256-GCM + HMAC-SHA256 và kho Key riêng!
+                    </div>
+                <?php else: ?>
+                    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px;">
+                        <?php foreach ($allAuthProducts as $apItem):
+                            $apId = (string)$apItem['product_id'];
+                            $isSelectedProd = ($selectedAuthProduct !== null && ($selectedAuthProduct['product_id'] ?? '') === $apId);
+                            $apStats = ($isSelectedProd) ? $selectedProductStats : ProductAuthVault::getProductStats($apId);
+                            $isProdOpen = !empty($apItem['server_open']);
+                            $apPlat = ProductAuthVault::normalizeProductPlatform((string)($apItem['platform'] ?? 'all'));
+                            $apPlatBadge = match ($apPlat) {
+                                'pc' => 'PC',
+                                'ios' => 'iOS',
+                                'android' => 'ADR',
+                                default => 'ADR · iOS · PC',
+                            };
+                            $apBind = !empty($apItem['bind_hwid']);
+                            $apMaxDev = max(0, intval($apItem['default_max_devices'] ?? 1));
+                            $apHasDl = trim((string)($apItem['download_url'] ?? '')) !== '';
+                        ?>
+                            <a href="admin.php?tab=productsTab&amp;product_id=<?= urlencode($apId) ?>"
+                               style="text-decoration:none;display:block;padding:13px 14px;border-radius:12px;border:1px solid <?= $isSelectedProd ? 'rgba(34,211,238,0.75)' : 'rgba(255,255,255,0.1)' ?>;background:<?= $isSelectedProd ? 'rgba(6,182,212,0.14)' : 'rgba(15,23,42,0.55)' ?>;">
+                                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+                                    <strong style="color:#fff;font-size:14px;"><?= htmlspecialchars((string)$apItem['name']) ?></strong>
+                                    <span class="badge <?= $isProdOpen ? 'badge-active' : 'badge-blocked' ?>" style="font-size:10px;">
+                                        <?= $isProdOpen ? 'MỞ' : 'TẠM DỪNG' ?>
+                                    </span>
+                                </div>
+                                <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:6px;">
+                                    <span class="badge" style="font-size:9.5px;background:rgba(56,189,248,0.15);color:#7dd3fc;"><?= $apPlatBadge ?></span>
+                                    <span class="badge" style="font-size:9.5px;background:<?= $apBind ? 'rgba(16,185,129,0.16);color:#34d399;' : 'rgba(245,158,11,0.16);color:#fbbf24;' ?>">
+                                        <?= $apBind ? ('Ghim ' . ($apMaxDev > 0 ? "{$apMaxDev} máy" : 'HWID')) : 'Không ghim HWID' ?>
+                                    </span>
+                                    <?php if ($apHasDl): ?>
+                                        <span class="badge" style="font-size:9.5px;background:rgba(168,85,247,0.18);color:#e9d5ff;">Có link tải</span>
+                                    <?php endif; ?>
+                                </div>
+                                <div style="font-size:11px;color:#38bdf8;font-family:monospace;margin-bottom:8px;">
+                                    <?= htmlspecialchars($apId) ?> · Prefix: <?= htmlspecialchars((string)($apItem['key_prefix'] ?? 'PRD')) ?>-
+                                </div>
+                                <div style="display:flex;gap:10px;font-size:11.5px;color:var(--text-muted);flex-wrap:wrap;">
+                                    <span>Khả dụng: <strong style="color:#34d399;"><?= intval($apStats['unused_keys']) ?></strong>/<?= intval($apStats['total_keys']) ?></span>
+                                    <span>Đang chạy: <strong style="color:#fbbf24;"><?= intval($apStats['active_keys']) ?></strong></span>
+                                    <span>Máy: <strong style="color:#c084fc;"><?= intval($apStats['connected_devices']) ?></strong></span>
+                                </div>
+                            </a>
+                        <?php endforeach; ?>
+                    </div>
+                <?php endif; ?>
+            </div>
+
+            <?php if ($selectedAuthProduct !== null):
+                $spId = (string)$selectedAuthProduct['product_id'];
+                $spName = (string)$selectedAuthProduct['name'];
+                $spPlatform = ProductAuthVault::normalizeProductPlatform((string)($selectedAuthProduct['platform'] ?? 'all'));
+                $spDefaultMaxDev = max(0, intval($selectedAuthProduct['default_max_devices'] ?? 1));
+                $spDownloadUrl = trim((string)($selectedAuthProduct['download_url'] ?? ''));
+                $spPromptText = ProductAuthVault::buildAiIntegrationPrompt($selectedAuthProduct, $productApiEndpoint);
+                $spDirectApiUrl = $productApiEndpoint . '?p=' . urlencode($spId);
+            ?>
+                <div class="content-card" style="border: 1px solid rgba(168, 85, 247, 0.42);">
+                    <div class="card-header" style="flex-wrap:wrap;gap:10px;">
+                        <span class="card-title" style="color: #e9d5ff;">
+                            <i class="fa-solid fa-shield-halved" style="color: #c084fc;"></i>
+                            Thông Tin Xác Thực Mã Hóa &amp; Prompt Liên Kết AI — <strong style="color:#22d3ee;"><?= htmlspecialchars($spName) ?></strong>
+                        </span>
+                        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                            <form method="POST" style="margin:0;" onsubmit="return confirm('Tạo lại Mã xác thực + Khóa AES + Khóa HMAC mới cho <?= htmlspecialchars($spName, ENT_QUOTES) ?>? Bản build cũ đang dùng khóa cũ sẽ mất kết nối.');">
+                                <?= csrfField() ?>
+                                <input type="hidden" name="action" value="rotate_product_keys">
+                                <input type="hidden" name="return_tab" value="productsTab">
+                                <input type="hidden" name="product_id" value="<?= htmlspecialchars($spId) ?>">
+                                <button type="submit" class="btn btn-warning btn-sm"><i class="fa-solid fa-rotate"></i> Đổi Khóa Mã Hóa</button>
+                            </form>
+                            <form method="POST" style="margin:0;" onsubmit="return confirm('Xóa vĩnh viễn sản phẩm <?= htmlspecialchars($spName, ENT_QUOTES) ?> và toàn bộ kho Key của nó?');">
+                                <?= csrfField() ?>
+                                <input type="hidden" name="action" value="delete_product_auth">
+                                <input type="hidden" name="return_tab" value="productsTab">
+                                <input type="hidden" name="product_id" value="<?= htmlspecialchars($spId) ?>">
+                                <button type="submit" class="btn btn-danger btn-sm"><i class="fa-solid fa-trash"></i> Xóa Sản Phẩm</button>
+                            </form>
+                        </div>
+                    </div>
+
+                    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px;margin-bottom:16px;">
+                        <div style="background:rgba(0,0,0,0.28);border:1px solid rgba(56,189,248,0.28);border-radius:10px;padding:10px 12px;">
+                            <div style="font-size:11px;color:var(--text-muted);margin-bottom:4px;">Mã liên kết API xác thực (Endpoint URL)</div>
+                            <div style="display:flex;gap:6px;align-items:center;">
+                                <code style="font-size:11.5px;color:#38bdf8;word-break:break-all;flex:1;"><?= htmlspecialchars($spDirectApiUrl) ?></code>
+                                <button type="button" class="btn btn-sm" style="background:rgba(56,189,248,0.16);color:#38bdf8;" onclick="copyProdText('<?= htmlspecialchars($spDirectApiUrl, ENT_QUOTES) ?>', this)">Copy</button>
+                            </div>
+                        </div>
+                        <div style="background:rgba(0,0,0,0.28);border:1px solid rgba(168,85,247,0.28);border-radius:10px;padding:10px 12px;">
+                            <div style="font-size:11px;color:var(--text-muted);margin-bottom:4px;">Product ID &amp; Mã xác thực (auth_token)</div>
+                            <div style="display:flex;gap:6px;align-items:center;margin-bottom:4px;">
+                                <code style="font-size:11.5px;color:#e9d5ff;flex:1;"><?= htmlspecialchars($spId) ?></code>
+                                <button type="button" class="btn btn-sm" style="background:rgba(168,85,247,0.16);color:#e9d5ff;" onclick="copyProdText('<?= htmlspecialchars($spId, ENT_QUOTES) ?>', this)">Copy</button>
+                            </div>
+                            <div style="display:flex;gap:6px;align-items:center;">
+                                <code style="font-size:11px;color:#fde68a;word-break:break-all;flex:1;"><?= htmlspecialchars((string)$selectedAuthProduct['auth_token']) ?></code>
+                                <button type="button" class="btn btn-sm" style="background:rgba(251,191,36,0.16);color:#fde68a;" onclick="copyProdText('<?= htmlspecialchars((string)$selectedAuthProduct['auth_token'], ENT_QUOTES) ?>', this)">Copy</button>
+                            </div>
+                        </div>
+                        <div style="background:rgba(0,0,0,0.28);border:1px solid rgba(16,185,129,0.28);border-radius:10px;padding:10px 12px;">
+                            <div style="font-size:11px;color:var(--text-muted);margin-bottom:4px;">Khóa mã hóa AES-256-GCM (enc_key_hex)</div>
+                            <div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;">
+                                <code style="font-size:10.5px;color:#34d399;word-break:break-all;flex:1;"><?= htmlspecialchars((string)$selectedAuthProduct['enc_key_hex']) ?></code>
+                                <button type="button" class="btn btn-sm" style="background:rgba(16,185,129,0.16);color:#34d399;" onclick="copyProdText('<?= htmlspecialchars((string)$selectedAuthProduct['enc_key_hex'], ENT_QUOTES) ?>', this)">Copy</button>
+                            </div>
+                            <div style="font-size:11px;color:var(--text-muted);margin-bottom:4px;">Khóa ký xác thực HMAC-SHA256 (hmac_key_hex)</div>
+                            <div style="display:flex;gap:6px;align-items:center;">
+                                <code style="font-size:10.5px;color:#34d399;word-break:break-all;flex:1;"><?= htmlspecialchars((string)$selectedAuthProduct['hmac_key_hex']) ?></code>
+                                <button type="button" class="btn btn-sm" style="background:rgba(16,185,129,0.16);color:#34d399;" onclick="copyProdText('<?= htmlspecialchars((string)$selectedAuthProduct['hmac_key_hex'], ENT_QUOTES) ?>', this)">Copy</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div style="background:rgba(15,23,42,0.72);border:1px solid rgba(34,211,238,0.35);border-radius:12px;padding:14px;margin-bottom:16px;">
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+                            <div>
+                                <strong style="color:#22d3ee;font-size:13.5px;"><i class="fa-solid fa-robot"></i> Prompt Liên Kết Cho AI (Copy toàn bộ đưa cho AI gắn vào sản phẩm khác)</strong>
+                                <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">Chứa đầy đủ Link API, Product ID, Mã xác thực, Khóa AES-256-GCM, Khóa HMAC-SHA256 và quy chuẩn mã hóa gói tin.</div>
+                            </div>
+                            <button type="button" id="copyProductPromptBtn" class="btn btn-success btn-sm" style="font-weight:700;padding:8px 14px;" onclick="copyProdPromptText()">
+                                <i class="fa-regular fa-copy"></i> Copy Prompt Đưa Cho AI
+                            </button>
+                        </div>
+                        <textarea id="productAiPromptTextarea" readonly class="form-input" style="width:100%;min-height:220px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11.5px;line-height:1.45;color:#e2e8f0;" onclick="this.select();"><?= htmlspecialchars($spPromptText) ?></textarea>
+                    </div>
+
+                    <div style="background:rgba(15,23,42,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:12px;padding:14px;margin-bottom:14px;">
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+                            <strong style="font-size:13px;color:#e2e8f0;"><i class="fa-solid fa-sliders" style="color:#38bdf8;"></i> Cấu Hình Sản Phẩm · Link Tải Xuống · Ghim Thiết Bị HWID (ADR / iOS / PC)</strong>
+                            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                                <span class="badge" style="font-size:10.5px;background:rgba(56,189,248,0.16);color:#7dd3fc;">
+                                    <?= htmlspecialchars(ProductAuthVault::formatPlatformLabel($spPlatform)) ?>
+                                </span>
+                                <span class="badge" style="font-size:10.5px;background:<?= !empty($selectedAuthProduct['bind_hwid']) ? 'rgba(16,185,129,0.18);color:#34d399;' : 'rgba(245,158,11,0.18);color:#fbbf24;' ?>">
+                                    <?= !empty($selectedAuthProduct['bind_hwid']) ? ('Đang ghim ' . ($spDefaultMaxDev > 0 ? "{$spDefaultMaxDev} máy/Key" : 'HWID')) : 'Chưa bật khóa HWID' ?>
+                                </span>
+                                <?php if ($spDownloadUrl !== ''): ?>
+                                    <a href="<?= htmlspecialchars($spDownloadUrl) ?>" target="_blank" rel="noopener" class="badge" style="font-size:10.5px;background:rgba(168,85,247,0.22);color:#e9d5ff;text-decoration:none;">
+                                        <i class="fa-solid fa-download"></i> Mở Link Tải
+                                    </a>
+                                <?php endif; ?>
+                            </div>
+                        </div>
+                        <form method="POST">
+                            <?= csrfField() ?>
+                            <input type="hidden" name="action" value="update_product_auth">
+                            <input type="hidden" name="return_tab" value="productsTab">
+                            <input type="hidden" name="product_id" value="<?= htmlspecialchars($spId) ?>">
+                            <div class="form-row">
+                                <div>
+                                    <label class="form-label">Tên sản phẩm</label>
+                                    <input type="text" name="product_name" class="form-input" value="<?= htmlspecialchars($spName) ?>" required>
+                                </div>
+                                <div>
+                                    <label class="form-label">Tiền tố Key</label>
+                                    <input type="text" name="key_prefix" class="form-input" maxlength="10" value="<?= htmlspecialchars((string)($selectedAuthProduct['key_prefix'] ?? 'PRD')) ?>">
+                                </div>
+                                <div>
+                                    <label class="form-label">Nền tảng hỗ trợ (ADR · iOS · PC)</label>
+                                    <select name="platform" class="form-select">
+                                        <option value="all" <?= $spPlatform === 'all' ? 'selected' : '' ?>>Android + iOS + PC (Tất cả)</option>
+                                        <option value="pc" <?= $spPlatform === 'pc' ? 'selected' : '' ?>>PC (Windows / macOS / Linux)</option>
+                                        <option value="ios" <?= $spPlatform === 'ios' ? 'selected' : '' ?>>iOS (iPhone / iPad)</option>
+                                        <option value="android" <?= $spPlatform === 'android' ? 'selected' : '' ?>>Android (APK)</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="form-label">Ghim cứng HWID mặc định / Key</label>
+                                    <select name="default_max_devices" class="form-select">
+                                        <option value="1" <?= $spDefaultMaxDev === 1 ? 'selected' : '' ?>>1 Thiết bị (Ghim cứng 1 máy)</option>
+                                        <option value="2" <?= $spDefaultMaxDev === 2 ? 'selected' : '' ?>>2 Thiết bị / Key</option>
+                                        <option value="3" <?= $spDefaultMaxDev === 3 ? 'selected' : '' ?>>3 Thiết bị / Key</option>
+                                        <option value="5" <?= $spDefaultMaxDev === 5 ? 'selected' : '' ?>>5 Thiết bị / Key</option>
+                                        <option value="0" <?= $spDefaultMaxDev === 0 ? 'selected' : '' ?>>Không giới hạn</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="form-row">
+                                <div style="grid-column: span 2;">
+                                    <label class="form-label">Link tải xuống sản phẩm (Download URL — trả về trong API &amp; Prompt AI)</label>
+                                    <div style="display:flex;gap:6px;align-items:center;">
+                                        <input type="url" name="download_url" class="form-input" value="<?= htmlspecialchars($spDownloadUrl) ?>" placeholder="https://... (gắn link tải file cho sản phẩm này)" style="flex:1;">
+                                        <?php if ($spDownloadUrl !== ''): ?>
+                                            <button type="button" class="btn btn-sm" style="background:rgba(56,189,248,0.16);color:#38bdf8;" onclick="copyProdText('<?= htmlspecialchars($spDownloadUrl, ENT_QUOTES) ?>', this)">Copy</button>
+                                        <?php endif; ?>
+                                    </div>
+                                </div>
+                                <div>
+                                    <label class="form-label">Min Version</label>
+                                    <input type="text" name="min_version" class="form-input" value="<?= htmlspecialchars((string)($selectedAuthProduct['min_version'] ?? '1.0.0')) ?>">
+                                </div>
+                                <div>
+                                    <label class="form-label">Latest Version</label>
+                                    <input type="text" name="latest_version" class="form-input" value="<?= htmlspecialchars((string)($selectedAuthProduct['latest_version'] ?? '1.0.0')) ?>">
+                                </div>
+                            </div>
+                            <div class="form-row">
+                                <div style="grid-column: span 2;">
+                                    <label class="form-label">Thông báo khi tạm dừng sản phẩm</label>
+                                    <input type="text" name="paused_message" class="form-input" value="<?= htmlspecialchars((string)($selectedAuthProduct['paused_message'] ?? '')) ?>">
+                                </div>
+                            </div>
+                            <div style="display:flex;gap:18px;flex-wrap:wrap;margin-bottom:12px;">
+                                <label style="display:inline-flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;">
+                                    <input type="checkbox" name="server_open" value="1" <?= !empty($selectedAuthProduct['server_open']) ? 'checked' : '' ?>> Mở API xác thực
+                                </label>
+                                <label style="display:inline-flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;">
+                                    <input type="checkbox" name="bind_hwid" value="1" <?= !empty($selectedAuthProduct['bind_hwid']) ? 'checked' : '' ?>> Khóa cứng HWID thiết bị (1 máy không dùng chung sang máy khác)
+                                </label>
+                                <label style="display:inline-flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;">
+                                    <input type="checkbox" name="require_approval" value="1" <?= !empty($selectedAuthProduct['require_approval']) ? 'checked' : '' ?>> Yêu cầu Admin duyệt Key
+                                </label>
+                                <label style="display:inline-flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;">
+                                    <input type="checkbox" name="force_update" value="1" <?= !empty($selectedAuthProduct['force_update']) ? 'checked' : '' ?>> Ép cập nhật bản mới
+                                </label>
+                            </div>
+                            <button type="submit" class="btn btn-primary btn-sm"><i class="fa-solid fa-save"></i> Lưu Cấu Hình Sản Phẩm</button>
+                        </form>
+                    </div>
+                </div>
+
+                <!-- KHO CHỨA KEY RIÊNG CỦA SẢN PHẨM ĐANG CHỌN -->
+                <div class="content-card" style="border: 1px solid rgba(16, 185, 129, 0.35);">
+                    <div class="card-header" style="flex-wrap:wrap;gap:10px;">
+                        <span class="card-title" style="color: #34d399;">
+                            <i class="fa-solid fa-vault"></i> Kho Chứa Key Riêng — <?= htmlspecialchars($spName) ?> (<?= count($selectedProductKeys) ?> key)
+                        </span>
+                        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                            <span class="badge badge-active">Khả dụng: <?= intval($selectedProductStats['unused_keys']) ?></span>
+                            <span class="badge" style="background:rgba(251,191,36,0.16);color:#fbbf24;">Đang chạy: <?= intval($selectedProductStats['active_keys']) ?></span>
+                            <span class="badge" style="background:rgba(168,85,247,0.18);color:#d8b4fe;">Thiết bị: <?= intval($selectedProductStats['connected_devices']) ?></span>
+                        </div>
+                    </div>
+
+                    <form method="POST" style="margin-bottom:16px;padding:12px 14px;border-radius:10px;background:rgba(0,0,0,0.22);border:1px solid rgba(255,255,255,0.06);">
+                        <?= csrfField() ?>
+                        <input type="hidden" name="action" value="create_product_keys">
+                        <input type="hidden" name="return_tab" value="productsTab">
+                        <input type="hidden" name="product_id" value="<?= htmlspecialchars($spId) ?>">
+                        <div class="form-row">
+                            <div>
+                                <label class="form-label">Thời hạn Key</label>
+                                <select name="key_duration" class="form-select">
+                                    <option value="1h">1 Giờ</option>
+                                    <option value="1d">1 Ngày</option>
+                                    <option value="7d">7 Ngày</option>
+                                    <option value="30d" selected>30 Ngày</option>
+                                    <option value="90d">90 Ngày</option>
+                                    <option value="365d">365 Ngày</option>
+                                    <option value="permanent">Vĩnh Viễn</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="form-label">Giới hạn thiết bị HWID</label>
+                                <select name="max_devices" class="form-select">
+                                    <option value="1" <?= $spDefaultMaxDev === 1 ? 'selected' : '' ?>>1 Thiết bị (Ghim cứng 1 máy)</option>
+                                    <option value="2" <?= $spDefaultMaxDev === 2 ? 'selected' : '' ?>>2 Thiết bị</option>
+                                    <option value="3" <?= $spDefaultMaxDev === 3 ? 'selected' : '' ?>>3 Thiết bị</option>
+                                    <option value="5" <?= $spDefaultMaxDev === 5 ? 'selected' : '' ?>>5 Thiết bị</option>
+                                    <option value="0" <?= $spDefaultMaxDev === 0 ? 'selected' : '' ?>>Không giới hạn</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="form-label">Số lượng Key (1–100)</label>
+                                <input type="number" name="quantity" class="form-input" value="1" min="1" max="100">
+                            </div>
+                            <div>
+                                <label class="form-label">Ghi chú</label>
+                                <input type="text" name="key_note" class="form-input" placeholder="Tùy chọn...">
+                            </div>
+                        </div>
+                        <button type="submit" class="btn btn-success btn-sm" style="font-weight:700;">
+                            <i class="fa-solid fa-plus"></i> Tạo Key Vào Kho <?= htmlspecialchars($spName) ?>
+                        </button>
+                    </form>
+
+                    <?php if ($newlyCreatedProductId === $spId && !empty($newlyCreatedProductKeys)):
+                        $prodKeysTxt = implode("\n", $newlyCreatedProductKeys);
+                    ?>
+                        <div style="margin-bottom:16px;padding:12px 14px;border-radius:10px;border:1px solid rgba(52,211,153,0.5);background:rgba(6,78,59,0.2);">
+                            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+                                <strong style="color:#34d399;font-size:13px;"><i class="fa-solid fa-check-circle"></i> <?= count($newlyCreatedProductKeys) ?> Key vừa tạo cho <?= htmlspecialchars($spName) ?>:</strong>
+                                <button type="button" class="btn btn-primary btn-sm" onclick="copyProdText(document.getElementById('newProdKeysTa').value, this)"><i class="fa-regular fa-copy"></i> Copy Tất Cả</button>
+                            </div>
+                            <textarea id="newProdKeysTa" readonly class="form-input" style="width:100%;height:<?= min(160, max(64, count($newlyCreatedProductKeys) * 24 + 16)) ?>px;font-family:monospace;font-size:12.5px;color:#22d3ee;" onclick="this.select();"><?= htmlspecialchars($prodKeysTxt) ?></textarea>
+                        </div>
+                    <?php endif; ?>
+
+                    <div style="margin-bottom:12px;display:flex;gap:8px;flex-wrap:wrap;">
+                        <input type="text" id="prodKeySearchInput" class="form-input" style="flex:1;min-width:220px;" placeholder="Tìm mã Key hoặc HWID trong kho <?= htmlspecialchars($spName) ?>..." oninput="filterProductKeys()">
+                        <select id="prodKeyStatusFilter" class="form-select" style="width:180px;" onchange="filterProductKeys()">
+                            <option value="all">Tất cả trạng thái</option>
+                            <option value="unused">Chưa kích hoạt</option>
+                            <option value="active">Đang chạy</option>
+                            <option value="expired">Hết hạn</option>
+                            <option value="revoked">Đã khóa</option>
+                        </select>
+                    </div>
+
+                    <div class="table-responsive">
+                        <table id="prodKeysTable">
+                            <thead>
+                                <tr>
+                                    <th>MÃ KEY</th>
+                                    <th>TRẠNG THÁI</th>
+                                    <th>THỜI HẠN / CÒN LẠI</th>
+                                    <th>THIẾT BỊ HWID</th>
+                                    <th style="text-align:right;">THAO TÁC</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <?php if (empty($selectedProductKeys)): ?>
+                                    <tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:24px;">Kho Key của sản phẩm "<?= htmlspecialchars($spName) ?>" đang trống.</td></tr>
+                                <?php else: foreach (array_reverse($selectedProductKeys) as $pk):
+                                    $pkCode = (string)($pk['key'] ?? '');
+                                    $pkStatus = strtolower(trim((string)($pk['status'] ?? 'active')));
+                                    $pkIsLocked = in_array($pkStatus, ['revoked', 'banned', 'disabled'], true) || !empty($pk['is_banned']);
+                                    $pkDevices = is_array($pk['devices'] ?? null) ? $pk['devices'] : [];
+                                    $pkUsed = !empty($pk['is_used']) || !empty($pkDevices);
+                                    $pkExpInfo = formatKeyExpiryInfo($pk, $nowTs);
+                                    $pkBucket = $pkIsLocked ? 'revoked' : (!$pkUsed ? 'unused' : ($pkExpInfo['is_expired'] ? 'expired' : 'active'));
+                                    $pkSearchStr = strtolower($pkCode . ' ' . implode(' ', array_map(fn($d) => (string)($d['hwid'] ?? ''), $pkDevices)) . ' ' . ($pk['note'] ?? ''));
+                                ?>
+                                    <tr class="prod-key-row" data-status="<?= htmlspecialchars($pkBucket) ?>" data-search="<?= htmlspecialchars($pkSearchStr) ?>">
+                                        <td>
+                                            <div style="display:flex;align-items:center;gap:6px;">
+                                                <strong class="code-box" style="color:#67e8f9;"><?= htmlspecialchars($pkCode) ?></strong>
+                                                <button type="button" class="btn btn-sm" style="padding:3px 7px;font-size:11px;background:rgba(255,255,255,0.08);" onclick="copyProdText('<?= htmlspecialchars($pkCode, ENT_QUOTES) ?>', this)">Copy</button>
+                                            </div>
+                                            <?php if (!empty($pk['note'])): ?>
+                                                <div style="font-size:11px;color:var(--text-muted);margin-top:3px;"><?= htmlspecialchars((string)$pk['note']) ?></div>
+                                            <?php endif; ?>
+                                        </td>
+                                        <td>
+                                            <?php if ($pkIsLocked): ?>
+                                                <span class="badge badge-blocked">Đã khóa</span>
+                                            <?php elseif ($pkBucket === 'unused'): ?>
+                                                <span class="badge" style="background:rgba(56,189,248,0.16);color:#38bdf8;">Chưa dùng</span>
+                                            <?php elseif ($pkBucket === 'expired'): ?>
+                                                <span class="badge badge-blocked">Hết hạn</span>
+                                            <?php else: ?>
+                                                <span class="badge badge-active">Đang chạy</span>
+                                            <?php endif; ?>
+                                            <?php if (!empty($selectedAuthProduct['require_approval'])): ?>
+                                                <div style="margin-top:4px;">
+                                                    <?= isKeyDownloadApproved($pk) ? '<span class="badge badge-active" style="font-size:10px;">Đã duyệt</span>' : '<span class="badge" style="font-size:10px;background:rgba(245,158,11,0.18);color:#fbbf24;">Chờ duyệt</span>' ?>
+                                                </div>
+                                            <?php endif; ?>
+                                        </td>
+                                        <td>
+                                            <strong style="color:#34d399;"><?= htmlspecialchars(formatDurationLabel((string)($pk['duration'] ?? '30d'))) ?></strong>
+                                            <div style="font-size:11px;color:var(--text-muted);"><?= htmlspecialchars($pkExpInfo['label']) ?></div>
+                                        </td>
+                                        <td>
+                                            <div style="font-size:11.5px;color:#cbd5e1;margin-bottom:4px;">
+                                                Máy: <strong><?= count($pkDevices) ?></strong> / <?= intval($pk['max_devices'] ?? 1) === 0 ? '∞' : intval($pk['max_devices'] ?? 1) ?>
+                                                <?php if (intval($pk['max_devices'] ?? 1) === 1 && !empty($selectedAuthProduct['bind_hwid'])): ?>
+                                                    <span class="badge" style="font-size:9.5px;margin-left:4px;background:rgba(16,185,129,0.16);color:#34d399;">Ghim 1 máy</span>
+                                                <?php endif; ?>
+                                            </div>
+                                            <?php foreach ($pkDevices as $pdv):
+                                                $pdHwid = (string)($pdv['hwid'] ?? '');
+                                                $pdPlat = ProductAuthVault::normalizeClientPlatform((string)($pdv['platform'] ?? ''));
+                                                $pdPlatTag = match ($pdPlat) {
+                                                    'pc' => 'PC',
+                                                    'ios' => 'iOS',
+                                                    'android' => 'ADR',
+                                                    default => '',
+                                                };
+                                                $pdDevName = trim((string)($pdv['device_name'] ?? ''));
+                                            ?>
+                                                <div style="display:flex;align-items:center;gap:4px;margin-top:3px;flex-wrap:wrap;">
+                                                    <?php if ($pdPlatTag !== ''): ?>
+                                                        <span class="badge" style="font-size:9.5px;padding:2px 5px;background:rgba(56,189,248,0.18);color:#7dd3fc;"><?= $pdPlatTag ?></span>
+                                                    <?php endif; ?>
+                                                    <span class="code-box" style="font-size:10.5px;" title="<?= htmlspecialchars($pdHwid . ($pdDevName !== '' ? " ({$pdDevName})" : '')) ?>"><?= htmlspecialchars(substr($pdHwid, 0, 18)) ?><?= strlen($pdHwid) > 18 ? '...' : '' ?></span>
+                                                    <?php if ($pdDevName !== ''): ?>
+                                                        <span style="font-size:10.5px;color:var(--text-muted);"><?= htmlspecialchars($pdDevName) ?></span>
+                                                    <?php endif; ?>
+                                                    <button type="button" class="btn btn-sm" style="padding:2px 5px;font-size:10px;background:rgba(255,255,255,0.08);" onclick="copyProdText('<?= htmlspecialchars($pdHwid, ENT_QUOTES) ?>', this)" title="Copy đầy đủ HWID">Copy</button>
+                                                    <form method="POST" style="margin:0;">
+                                                        <?= csrfField() ?>
+                                                        <input type="hidden" name="action" value="remove_product_key_device">
+                                                        <input type="hidden" name="return_tab" value="productsTab">
+                                                        <input type="hidden" name="product_id" value="<?= htmlspecialchars($spId) ?>">
+                                                        <input type="hidden" name="key" value="<?= htmlspecialchars($pkCode) ?>">
+                                                        <input type="hidden" name="hwid" value="<?= htmlspecialchars($pdHwid) ?>">
+                                                        <button type="submit" class="btn btn-danger btn-sm" style="padding:2px 6px;font-size:10px;" title="Gỡ máy này"><i class="fa-solid fa-xmark"></i></button>
+                                                    </form>
+                                                </div>
+                                            <?php endforeach; ?>
+                                        </td>
+                                        <td style="text-align:right;white-space:nowrap;">
+                                            <div style="display:inline-flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">
+                                                <?php if (!empty($selectedAuthProduct['require_approval'])): ?>
+                                                    <form method="POST" style="margin:0;">
+                                                        <?= csrfField() ?>
+                                                        <input type="hidden" name="action" value="toggle_product_key_approval">
+                                                        <input type="hidden" name="return_tab" value="productsTab">
+                                                        <input type="hidden" name="product_id" value="<?= htmlspecialchars($spId) ?>">
+                                                        <input type="hidden" name="key" value="<?= htmlspecialchars($pkCode) ?>">
+                                                        <button type="submit" class="btn btn-sm <?= isKeyDownloadApproved($pk) ? 'btn-warning' : 'btn-success' ?>" style="padding:4px 8px;font-size:11px;">
+                                                            <?= isKeyDownloadApproved($pk) ? 'Hủy duyệt' : 'Duyệt' ?>
+                                                        </button>
+                                                    </form>
+                                                <?php endif; ?>
+                                                <?php if (!isKeyPermanentRecord($pk)): ?>
+                                                    <form method="POST" style="margin:0;">
+                                                        <?= csrfField() ?>
+                                                        <input type="hidden" name="action" value="extend_product_key_hours">
+                                                        <input type="hidden" name="return_tab" value="productsTab">
+                                                        <input type="hidden" name="product_id" value="<?= htmlspecialchars($spId) ?>">
+                                                        <input type="hidden" name="key" value="<?= htmlspecialchars($pkCode) ?>">
+                                                        <input type="hidden" name="hours" value="24">
+                                                        <input type="hidden" name="time_op" value="add">
+                                                        <button type="submit" class="btn btn-sm" style="padding:4px 8px;font-size:11px;background:rgba(16,185,129,0.16);color:#34d399;">+24h</button>
+                                                    </form>
+                                                <?php endif; ?>
+                                                <form method="POST" style="margin:0;" onsubmit="return confirm('Reset thiết bị HWID (giữ thời hạn) cho Key <?= htmlspecialchars($pkCode, ENT_QUOTES) ?>?');">
+                                                    <?= csrfField() ?>
+                                                    <input type="hidden" name="action" value="reset_product_key">
+                                                    <input type="hidden" name="return_tab" value="productsTab">
+                                                    <input type="hidden" name="product_id" value="<?= htmlspecialchars($spId) ?>">
+                                                    <input type="hidden" name="key" value="<?= htmlspecialchars($pkCode) ?>">
+                                                    <input type="hidden" name="mode" value="hwid">
+                                                    <button type="submit" class="btn btn-warning btn-sm" style="padding:4px 8px;font-size:11px;">Reset HWID</button>
+                                                </form>
+                                                <form method="POST" style="margin:0;">
+                                                    <?= csrfField() ?>
+                                                    <input type="hidden" name="action" value="toggle_product_key_status">
+                                                    <input type="hidden" name="return_tab" value="productsTab">
+                                                    <input type="hidden" name="product_id" value="<?= htmlspecialchars($spId) ?>">
+                                                    <input type="hidden" name="key" value="<?= htmlspecialchars($pkCode) ?>">
+                                                    <button type="submit" class="btn btn-sm <?= $pkIsLocked ? 'btn-success' : 'btn-danger' ?>" style="padding:4px 8px;font-size:11px;"><?= $pkIsLocked ? 'Mở' : 'Khóa' ?></button>
+                                                </form>
+                                                <form method="POST" style="margin:0;" onsubmit="return confirm('Xóa vĩnh viễn Key <?= htmlspecialchars($pkCode, ENT_QUOTES) ?>?');">
+                                                    <?= csrfField() ?>
+                                                    <input type="hidden" name="action" value="delete_product_key">
+                                                    <input type="hidden" name="return_tab" value="productsTab">
+                                                    <input type="hidden" name="product_id" value="<?= htmlspecialchars($spId) ?>">
+                                                    <input type="hidden" name="key" value="<?= htmlspecialchars($pkCode) ?>">
+                                                    <button type="submit" class="btn btn-danger btn-sm" style="padding:4px 8px;font-size:11px;"><i class="fa-solid fa-trash"></i></button>
+                                                </form>
+                                            </div>
+                                        </td>
+                                    </tr>
+                                <?php endforeach; endif; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            <?php endif; ?>
         </div>
 
         <!-- TAB SECURITY: KILL-SWITCH, FORCE UPDATE & BUILD MANIFESTS -->
@@ -5018,6 +5832,41 @@ Lưu API Key ở biến môi trường backend (không lộ ra frontend JS). X�
     </div>
 
     <script>
+        function copyProdText(textVal, btn) {
+            navigator.clipboard.writeText(textVal).then(function() {
+                if (btn) {
+                    var orig = btn.innerHTML;
+                    btn.innerHTML = 'Đã Copy!';
+                    setTimeout(function() { btn.innerHTML = orig; }, 1400);
+                }
+            });
+        }
+
+        function copyProdPromptText() {
+            var ta = document.getElementById('productAiPromptTextarea');
+            var btn = document.getElementById('copyProductPromptBtn');
+            if (!ta) return;
+            navigator.clipboard.writeText(ta.value).then(function() {
+                if (btn) {
+                    var orig = btn.innerHTML;
+                    btn.innerHTML = '<i class="fa-solid fa-check"></i> ĐÃ COPY PROMPT CHO AI!';
+                    setTimeout(function() { btn.innerHTML = orig; }, 1600);
+                }
+            });
+        }
+
+        function filterProductKeys() {
+            var q = (document.getElementById('prodKeySearchInput')?.value || '').trim().toLowerCase();
+            var st = (document.getElementById('prodKeyStatusFilter')?.value || 'all').toLowerCase();
+            document.querySelectorAll('#prodKeysTable tr.prod-key-row').forEach(function(row) {
+                var rSt = (row.getAttribute('data-status') || '').toLowerCase();
+                var rSearch = (row.getAttribute('data-search') || '').toLowerCase();
+                var okSt = (st === 'all' || rSt === st);
+                var okQ = (!q || rSearch.indexOf(q) !== -1);
+                row.style.display = (okSt && okQ) ? '' : 'none';
+            });
+        }
+
         function copyApproveApiPrompt() {
             var ta = document.getElementById('approveApiPromptTextarea');
             var btn = document.getElementById('copyApprovePromptBtn');

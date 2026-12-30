@@ -131,6 +131,7 @@ struct PatchProjectsView: View {
                             .foregroundStyle(AppTheme.subduedText)
                     }
                     Spacer(minLength: 4)
+                    BackgroundMusicTogglePill(compactSize: 36)
                     if activeGameProjectCount > 0 {
                         Button {
                             withAnimation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.82)) {
