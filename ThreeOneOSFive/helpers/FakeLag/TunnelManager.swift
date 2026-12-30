@@ -428,8 +428,21 @@ final class FakeLagController: ObservableObject {
                     finish(.failure(error))
                 }
             }
+
+            var resolvedJson: [String: Any]? = nil
             if let reply = reply,
-               let json = (try? JSONSerialization.jsonObject(with: reply)) as? [String: Any] {
+               let parsed = (try? JSONSerialization.jsonObject(with: reply)) as? [String: Any] {
+                resolvedJson = parsed
+            }
+
+            var httpErrText = ""
+            if resolvedJson == nil {
+                let (httpJson, httpErr) = await fetchLocalhostDiag()
+                resolvedJson = httpJson
+                httpErrText = httpErr
+            }
+
+            if let json = resolvedJson {
                 let utunInit = json["utunFdInit"] as? Int ?? -1
                 let utunNow = json["utunFdNow"] as? Int ?? -1
                 let socksPort = json["socksPort"] as? Int ?? 0
@@ -458,26 +471,63 @@ final class FakeLagController: ObservableObject {
                 if !lastUdp.isEmpty { summary += " udpErr=\(lastUdp)" }
                 diagSummary = summary
                 log(summary)
+                if let notes = json["breadcrumbs"] as? [String] {
+                    for note in notes.suffix(8) {
+                        log("fakelag-note: \(note)")
+                    }
+                }
             } else {
                 let rawInfo = reply.map { "len=\($0.count)" } ?? "nil"
                 let extLines = ExtDiagLog.readLines()
                 for line in extLines.suffix(10) {
                     log("fakelag-ext: \(line)")
                 }
-                let tailHint = extLines.last.map { " | \($0)" } ?? " (no ext log, grp=\(ExtDiagLog.resolvedAppGroup() ?? "none"))"
+                let tailHint = extLines.last.map { " | \($0)" } ?? " (http=\(httpErrText))"
                 let msg = "fakelag[\(tag)]: ipc=\(rawInfo) st=\(stateStr)\(tailHint)"
                 diagSummary = msg
                 log(msg)
             }
-            if reply != nil {
-                for line in ExtDiagLog.readLines().suffix(6) {
+            if resolvedJson != nil {
+                for line in ExtDiagLog.readLines().suffix(4) {
                     log("fakelag-ext: \(line)")
                 }
             }
         } catch {
-            let msg = "fakelag[\(tag)]: sendProviderMessage error=\(error.localizedDescription)"
-            diagSummary = msg
-            log(msg)
+            let (httpJson, httpErr) = await fetchLocalhostDiag()
+            if let json = httpJson {
+                let utunNow = json["utunFdNow"] as? Int ?? -1
+                let socksPort = json["socksPort"] as? Int ?? 0
+                let upPkts = (json["upPkts"] as? Int) ?? 0
+                let downPkts = (json["downPkts"] as? Int) ?? 0
+                let msg = "fakelag[\(tag)-http]: utun=\(utunNow) port=\(socksPort) tun=\(upPkts)/\(downPkts)"
+                diagSummary = msg
+                log(msg)
+            } else {
+                let msg = "fakelag[\(tag)]: ipcErr=\(error.localizedDescription) http=\(httpErr)"
+                diagSummary = msg
+                log(msg)
+            }
+        }
+    }
+
+    private func fetchLocalhostDiag() async -> ([String: Any]?, String) {
+        guard let url = URL(string: "http://127.0.0.1:49205/diag") else {
+            return (nil, "badUrl")
+        }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 1.5
+        cfg.timeoutIntervalForResource = 1.5
+        cfg.connectionProxyDictionary = [:]
+        let session = URLSession(configuration: cfg)
+        defer { session.invalidateAndFinishEvents() }
+        do {
+            let (data, _) = try await session.data(from: url)
+            if let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                return (json, "ok")
+            }
+            return (nil, "badJson(\(data.count))")
+        } catch {
+            return (nil, error.localizedDescription)
         }
     }
 

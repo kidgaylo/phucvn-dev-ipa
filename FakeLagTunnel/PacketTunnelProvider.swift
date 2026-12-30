@@ -16,14 +16,28 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var ipv6Enabled = false
     private var netSettingsError: String = ""
     private var diagTimer: DispatchSourceTimer?
+    private var breadcrumbs: [String] = []
+
+    private func recordExtNote(_ note: String) {
+        stateLock.lock()
+        breadcrumbs.append(note)
+        if breadcrumbs.count > 25 {
+            breadcrumbs.removeFirst(breadcrumbs.count - 25)
+        }
+        stateLock.unlock()
+        ExtDiagLog.append(note)
+    }
 
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
-        ExtDiagLog.append("startTunnel bid=\(Bundle.main.bundleIdentifier ?? "nil") grp=\(ExtDiagLog.resolvedAppGroup() ?? "nil")")
+        recordExtNote("startTunnel bid=\(Bundle.main.bundleIdentifier ?? "nil") grp=\(ExtDiagLog.resolvedAppGroup() ?? "nil")")
         let server = LocalSocks5Server()
+        server.diagProvider = { [weak self] in
+            self?.buildDiagnosticsData() ?? Data()
+        }
         let port = server.start()
-        ExtDiagLog.append("socksServer port=\(port)")
+        recordExtNote("socksServer port=\(port)")
         guard port > 0 else {
-            ExtDiagLog.append("socksServer failed port=0")
+            recordExtNote("socksServer failed port=0")
             completionHandler(NSError(domain: AppGroupConfig.tunnelBundleId, code: -1, userInfo: [
                 NSLocalizedDescriptionKey: "Không thể mở LocalSocks5Server."
             ]))
@@ -69,7 +83,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             guard let self = self else { return }
             if let error = error {
                 self.netSettingsError = error.localizedDescription
-                ExtDiagLog.append("setTunnelNetworkSettings error=\(error.localizedDescription)")
+                self.recordExtNote("setTunnelNetworkSettings error=\(error.localizedDescription)")
                 server.stop()
                 self.socksServer = nil
                 completionHandler(error)
@@ -78,7 +92,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
             self.registerDarwinObserver()
             self.detectedUtunFd = self.findUtunFd(maxFd: 4096) ?? -1
-            ExtDiagLog.append("netSettings ok ipv6=\(useIPv6) utunFd=\(self.detectedUtunFd)")
+            self.recordExtNote("netSettings ok ipv6=\(useIPv6) utunFd=\(self.detectedUtunFd)")
 
             let configYaml = """
             tunnel:
@@ -95,7 +109,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
               read-write-timeout: 60000
               log-file: stderr
               log-level: error
-              limit-nofile: 2048
             """
 
             self.stateLock.lock()
@@ -113,13 +126,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     if stopping { break }
 
                     self.detectedUtunFd = self.findUtunFd(maxFd: 4096) ?? -1
-                    ExtDiagLog.append("hev starting attempt=\(attempt) utunFd=\(self.detectedUtunFd)")
+                    self.recordExtNote("hev starting attempt=\(attempt) utunFd=\(self.detectedUtunFd)")
                     let code = Socks5Tunnel.run(withConfig: .string(content: configYaml))
                     self.stateLock.lock()
                     self.hevExitCode = code
                     let stillStopping = self.isStopping
                     self.stateLock.unlock()
-                    ExtDiagLog.append("hev exited attempt=\(attempt) code=\(code) utunFd=\(self.detectedUtunFd)")
+                    self.recordExtNote("hev exited attempt=\(attempt) code=\(code) utunFd=\(self.detectedUtunFd)")
                     NSLog("[FakeLagTunnel] Socks5Tunnel exited attempt=%d code=%d utunFd=%d", attempt, code, self.detectedUtunFd)
                     if stillStopping || code == 0 {
                         break
@@ -202,6 +215,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let started = hevStarted
         let runs = hevRuns
         let exitCode = hevExitCode
+        let notes = breadcrumbs
         stateLock.unlock()
 
         var payload: [String: Any] = [
@@ -215,7 +229,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             "upPkts": stats.up.packets,
             "upBytes": stats.up.bytes,
             "downPkts": stats.down.packets,
-            "downBytes": stats.down.bytes
+            "downBytes": stats.down.bytes,
+            "breadcrumbs": notes
         ]
         if let exitCode = exitCode {
             payload["hevExitCode"] = Int(exitCode)

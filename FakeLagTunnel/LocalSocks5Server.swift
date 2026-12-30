@@ -26,8 +26,10 @@ final class LocalSocks5Server {
     }
 
     private var listenFd: Int32 = -1
+    private var diagListenFd: Int32 = -1
     private(set) var port: UInt16 = 0
     private var running = false
+    var diagProvider: (() -> Data)?
 
     private let stateLock = NSLock()
     private let heldLock = NSLock()
@@ -195,11 +197,73 @@ final class LocalSocks5Server {
         running = true
         reloadRuntimeFlags()
 
+        startDiagHttpServer()
+
         queue.async { [weak self] in
             self?.acceptLoop()
         }
 
         return port
+    }
+
+    private func startDiagHttpServer() {
+        let dfd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard dfd >= 0 else { return }
+        var yes: Int32 = 1
+        Darwin.setsockopt(dfd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        Darwin.setsockopt(dfd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = UInt16(49205).bigEndian
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+
+        let bRes = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(dfd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bRes == 0, Darwin.listen(dfd, 8) == 0 else {
+            Darwin.close(dfd)
+            return
+        }
+        diagListenFd = dfd
+        queue.async { [weak self] in
+            self?.diagAcceptLoop()
+        }
+    }
+
+    private func diagAcceptLoop() {
+        while running && diagListenFd >= 0 {
+            var cAddr = sockaddr_in()
+            var cLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let cfd = withUnsafeMutablePointer(to: &cAddr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.accept(diagListenFd, $0, &cLen)
+                }
+            }
+            if cfd < 0 {
+                if !running { break }
+                usleep(2000)
+                continue
+            }
+            var yes: Int32 = 1
+            Darwin.setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
+            var tv = timeval(tv_sec: 1, tv_usec: 0)
+            Darwin.setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            var reqBuf = [UInt8](repeating: 0, count: 512)
+            _ = reqBuf.withUnsafeMutableBytes { ptr in
+                Darwin.recv(cfd, ptr.baseAddress!, ptr.count, 0)
+            }
+            let body = diagProvider?()
+                ?? (try? JSONSerialization.data(withJSONObject: diagDictionary(), options: []))
+                ?? Data("{}".utf8)
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+            _ = writeData(fd: cfd, data: Data(header.utf8))
+            _ = writeData(fd: cfd, data: body)
+            Darwin.close(cfd)
+        }
     }
 
     func stop() {
@@ -210,6 +274,10 @@ final class LocalSocks5Server {
         if listenFd >= 0 {
             Darwin.close(listenFd)
             listenFd = -1
+        }
+        if diagListenFd >= 0 {
+            Darwin.close(diagListenFd)
+            diagListenFd = -1
         }
 
         relaysLock.lock()
