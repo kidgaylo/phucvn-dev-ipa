@@ -519,7 +519,7 @@ final class FakeLagController: ObservableObject {
         cfg.timeoutIntervalForResource = 1.5
         cfg.connectionProxyDictionary = [:]
         let session = URLSession(configuration: cfg)
-        defer { session.invalidateAndFinishEvents() }
+        defer { session.finishTasksAndInvalidate() }
         do {
             let (data, _) = try await session.data(from: url)
             if let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
