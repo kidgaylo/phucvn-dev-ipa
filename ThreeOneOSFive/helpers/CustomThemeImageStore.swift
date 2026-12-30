@@ -14,6 +14,8 @@ final class CustomThemeImageStore: ObservableObject {
     static let shared = CustomThemeImageStore()
 
     @Published private(set) var customImage: UIImage?
+    @Published private(set) var customAvatarImage: UIImage?
+    @Published private(set) var customAppName: String?
     @Published private(set) var hasCustomVideo = false
     @Published private(set) var customVideoHasAudioTrack = false
     @Published private(set) var customVideoURL: URL?
@@ -33,6 +35,7 @@ final class CustomThemeImageStore: ObservableObject {
     private enum DefaultsKey {
         static let videoFilename = "phucvn_custom_theme_video_filename"
         static let videoHasAudio = "phucvn_custom_theme_video_has_audio"
+        static let customAppName = "phucvn_custom_app_display_name"
     }
 
     private nonisolated static var customDirectoryURL: URL? {
@@ -45,6 +48,10 @@ final class CustomThemeImageStore: ObservableObject {
         customDirectoryURL?.appendingPathComponent("custom_theme_background.jpg")
     }
 
+    private nonisolated static var avatarStorageURL: URL? {
+        customDirectoryURL?.appendingPathComponent("custom_app_avatar.jpg")
+    }
+
     private nonisolated static let fallbackCIContext = CIContext(options: [.useSoftwareRenderer: false])
 
     private init() {
@@ -55,18 +62,81 @@ final class CustomThemeImageStore: ObservableObject {
         hasCustomVideo || customImage != nil
     }
 
+    var hasCustomBranding: Bool {
+        customAvatarImage != nil || customAppName != nil
+    }
+
+    var displayAppName: String {
+        if let name = customAppName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
+        }
+        return AppBrand.name
+    }
+
     func importImageData(_ data: Data) {
+        importImageData(data, targetURL: Self.imageStorageURL, maxDimension: 1920) { image in
+            self.clearStoredVideoOnly()
+            self.customImage = image
+        }
+    }
+
+    func importImageURL(_ url: URL, securityScoped: Bool = true) {
+        importImageURL(url, securityScoped: securityScoped, targetURL: Self.imageStorageURL, maxDimension: 1920) { image in
+            self.clearStoredVideoOnly()
+            self.customImage = image
+        }
+    }
+
+    func importAvatarData(_ data: Data) {
+        importImageData(data, targetURL: Self.avatarStorageURL, maxDimension: 512) { image in
+            self.customAvatarImage = image
+        }
+    }
+
+    func importAvatarURL(_ url: URL, securityScoped: Bool = true) {
+        importImageURL(url, securityScoped: securityScoped, targetURL: Self.avatarStorageURL, maxDimension: 512) { image in
+            self.customAvatarImage = image
+        }
+    }
+
+    func setCustomAppName(_ rawName: String) {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let limited = trimmed.count > 40 ? String(trimmed.prefix(40)) : trimmed
+        if limited.isEmpty {
+            customAppName = nil
+            UserDefaults.standard.removeObject(forKey: DefaultsKey.customAppName)
+        } else {
+            customAppName = limited
+            UserDefaults.standard.set(limited, forKey: DefaultsKey.customAppName)
+        }
+    }
+
+    func resetBrandingToDefault() {
+        customAvatarImage = nil
+        customAppName = nil
+        errorMessage = nil
+        UserDefaults.standard.removeObject(forKey: DefaultsKey.customAppName)
+        if let url = Self.avatarStorageURL {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    private func importImageData(
+        _ data: Data,
+        targetURL: URL?,
+        maxDimension: CGFloat,
+        onSuccess: @escaping @MainActor (UIImage) -> Void
+    ) {
         guard !isImporting else { return }
         isImporting = true
         errorMessage = nil
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Self.processAndStoreImageData(data)
+            let result = Self.processAndStoreImageData(data, targetURL: targetURL, maxDimension: maxDimension)
             DispatchQueue.main.async {
                 self.isImporting = false
                 switch result {
                 case .success(let image):
-                    self.clearStoredVideoOnly()
-                    self.customImage = image
+                    onSuccess(image)
                 case .failure(let error):
                     self.errorMessage = error.localizedDescription
                 }
@@ -74,7 +144,13 @@ final class CustomThemeImageStore: ObservableObject {
         }
     }
 
-    func importImageURL(_ url: URL, securityScoped: Bool = true) {
+    private func importImageURL(
+        _ url: URL,
+        securityScoped: Bool,
+        targetURL: URL?,
+        maxDimension: CGFloat,
+        onSuccess: @escaping @MainActor (UIImage) -> Void
+    ) {
         guard !isImporting else { return }
         isImporting = true
         errorMessage = nil
@@ -87,13 +163,12 @@ final class CustomThemeImageStore: ObservableObject {
             }
             do {
                 let data = try Data(contentsOf: url)
-                let result = Self.processAndStoreImageData(data)
+                let result = Self.processAndStoreImageData(data, targetURL: targetURL, maxDimension: maxDimension)
                 DispatchQueue.main.async {
                     self.isImporting = false
                     switch result {
                     case .success(let image):
-                        self.clearStoredVideoOnly()
-                        self.customImage = image
+                        onSuccess(image)
                     case .failure(let error):
                         self.errorMessage = error.localizedDescription
                     }
@@ -304,8 +379,19 @@ final class CustomThemeImageStore: ObservableObject {
            let image = UIImage(data: data) {
             customImage = image
         }
+        if let avatarURL = Self.avatarStorageURL,
+           let avatarData = try? Data(contentsOf: avatarURL),
+           let avatar = UIImage(data: avatarData) {
+            customAvatarImage = avatar
+        }
 
         let defaults = UserDefaults.standard
+        if let savedName = defaults.string(forKey: DefaultsKey.customAppName)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !savedName.isEmpty {
+            customAppName = savedName
+        }
+
         if let videoFilename = defaults.string(forKey: DefaultsKey.videoFilename),
            let videoURL = Self.customDirectoryURL?.appendingPathComponent(videoFilename),
            FileManager.default.fileExists(atPath: videoURL.path) {
@@ -467,7 +553,11 @@ final class CustomThemeImageStore: ObservableObject {
         return .up
     }
 
-    private nonisolated static func processAndStoreImageData(_ rawData: Data) -> Result<UIImage, Error> {
+    private nonisolated static func processAndStoreImageData(
+        _ rawData: Data,
+        targetURL: URL?,
+        maxDimension: CGFloat
+    ) -> Result<UIImage, Error> {
         guard let decoded = UIImage(data: rawData) else {
             return .failure(NSError(
                 domain: "CustomThemeImageStore",
@@ -476,9 +566,9 @@ final class CustomThemeImageStore: ObservableObject {
             ))
         }
 
-        let normalized = downscaleAndNormalize(decoded, maxDimension: 1920)
+        let normalized = downscaleAndNormalize(decoded, maxDimension: maxDimension)
         guard let jpegData = normalized.jpegData(compressionQuality: 0.90),
-              let targetURL = imageStorageURL else {
+              let targetURL else {
             return .failure(NSError(
                 domain: "CustomThemeImageStore",
                 code: 2,

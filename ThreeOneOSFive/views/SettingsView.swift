@@ -6,6 +6,7 @@ struct SettingsView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var keyAuthManager: KeyAuthManager
     @EnvironmentObject private var languageStore: LanguageSettingsStore
+    @ObservedObject private var themeStore = CustomThemeImageStore.shared
 
     var body: some View {
         AppNavigationStack {
@@ -426,7 +427,7 @@ struct SettingsView: View {
                         .font(.system(size: 8, weight: .bold, design: .rounded))
                         .appTracking(1.2)
                         .foregroundStyle(AppTheme.subduedText)
-                    Text(AppBrand.name)
+                    Text(themeStore.displayAppName)
                         .font(.system(size: 12, weight: .bold, design: .rounded))
                         .foregroundStyle(.white)
                     Text(language.text("patch.by_author", AppBrand.author))
@@ -457,7 +458,7 @@ struct SettingsView: View {
 
     private var footer: some View {
         VStack(spacing: 6) {
-            Text(AppBrand.name)
+            Text(themeStore.displayAppName)
                 .font(.system(size: 10, weight: .heavy, design: .rounded))
                 .appTracking(1.75)
                 .foregroundStyle(AppTheme.accentSoft.opacity(0.8))

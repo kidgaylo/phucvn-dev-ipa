@@ -800,8 +800,14 @@
 "theme.pick_file" = "Từ Tệp";
 "theme.reset_default" = "Khôi phục nền mặc định";
 "theme.sheet_subtitle" = "Chọn ảnh hoặc video làm nền app, tách nhạc từ video hoặc chọn file MP3 làm nhạc nền và bật/tắt nhạc tùy thích.";
-"theme.home_card_title" = "Nền & Nhạc app";
-"theme.home_card_detail" = "Ảnh, video & MP3";
+"theme.home_card_title" = "Tên, Ảnh & Nhạc";
+"theme.home_card_detail" = "Logo, nền, video & MP3";
+
+"brand.custom_title" = "Ảnh & Tên App (Màn hình chính)";
+"brand.badge_custom" = "ĐÃ ĐỔI";
+"brand.save_name" = "Lưu tên";
+"brand.pick_avatar" = "Đổi ảnh App";
+"brand.reset_default" = "Khôi phục tên & ảnh mặc định";
 
 "music.section_title" = "Nhạc nền trong App";
 "music.toggle_label" = "Bật / Tắt nhạc nền";

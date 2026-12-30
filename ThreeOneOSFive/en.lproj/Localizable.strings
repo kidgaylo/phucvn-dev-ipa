@@ -795,8 +795,14 @@
 "theme.pick_file" = "From Files";
 "theme.reset_default" = "Reset Default Background";
 "theme.sheet_subtitle" = "Choose a photo or video backdrop, extract audio from any video or pick an MP3 file, and toggle music anytime.";
-"theme.home_card_title" = "Theme & Music";
-"theme.home_card_detail" = "Photo, video & MP3";
+"theme.home_card_title" = "Brand, Theme & Music";
+"theme.home_card_detail" = "Logo, name, video & MP3";
+
+"brand.custom_title" = "App Avatar & Name (Home)";
+"brand.badge_custom" = "CUSTOM";
+"brand.save_name" = "Save Name";
+"brand.pick_avatar" = "Change App Image";
+"brand.reset_default" = "Reset Default Name & Image";
 
 "music.section_title" = "App Background Music";
 "music.toggle_label" = "Toggle Background Music";

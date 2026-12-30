@@ -7,6 +7,7 @@ struct AppDataBrowserView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @EnvironmentObject private var appState: AppState
+    @ObservedObject private var themeStore = CustomThemeImageStore.shared
 
     @State private var apps: [InstalledApp] = []
     @State private var appSearchText = ""
@@ -491,13 +492,13 @@ struct AppDataBrowserView: View {
         let destination = FileBrowserDestination(
             containerPath: url.path,
             startPath: url.path,
-            title: AppBrand.name,
+            title: themeStore.displayAppName,
             bundleID: nil
         )
         let cardLabel = HStack(spacing: 13) {
             AppRowIcon(systemName: "shippingbox.fill", tint: AppTheme.success, symbolSize: 19, frameSize: 45)
             VStack(alignment: .leading, spacing: 4) {
-                Text(AppBrand.name)
+                Text(themeStore.displayAppName)
                     .font(.system(size: 13, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
                 Text(language.text("browser.workspace_subtitle"))
@@ -526,7 +527,7 @@ struct AppDataBrowserView: View {
             .contextMenu {
                 openInNewTabButton(destination)
             }
-            .accessibilityLabel(language.text("files.open_workspace_a11y", AppBrand.name))
+            .accessibilityLabel(language.text("files.open_workspace_a11y", themeStore.displayAppName))
         } else {
             NavigationLink {
                 destinationView(for: destination)
@@ -537,7 +538,7 @@ struct AppDataBrowserView: View {
             .contextMenu {
                 openInNewTabButton(destination)
             }
-            .accessibilityLabel(language.text("files.open_workspace_a11y", AppBrand.name))
+            .accessibilityLabel(language.text("files.open_workspace_a11y", themeStore.displayAppName))
         }
     }
 

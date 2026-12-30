@@ -144,12 +144,21 @@ struct AppRowIcon: View {
 }
 
 struct AppLogo: View {
+    @ObservedObject private var themeStore = CustomThemeImageStore.shared
     var size: CGFloat = 44
 
     var body: some View {
-        Image(AppBrand.artworkAsset)
-            .resizable()
-            .scaledToFill()
+        Group {
+            if let avatar = themeStore.customAvatarImage {
+                Image(uiImage: avatar)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image(AppBrand.artworkAsset)
+                    .resizable()
+                    .scaledToFill()
+            }
+        }
             .frame(width: size, height: size)
             .clipShape(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
             .overlay {
@@ -300,13 +309,14 @@ struct AppPageBackground: View {
 }
 
 struct BrandIdentityPanel: View {
+    @ObservedObject private var themeStore = CustomThemeImageStore.shared
     let version: String
 
     var body: some View {
         HStack(spacing: 14) {
             AppLogo(size: 58)
             VStack(alignment: .leading, spacing: 5) {
-                Text(AppBrand.name)
+                Text(themeStore.displayAppName)
                     .font(.system(size: 17, weight: .heavy, design: .rounded))
                     .appTracking(-0.35)
                     .foregroundStyle(.primary)
@@ -795,6 +805,8 @@ extension View {
 // MARK: - Custom Appearance Picker
 
 enum CustomThemePickerMode: String, Identifiable {
+    case avatarPhotoLibrary
+    case avatarFiles
     case photoLibraryMedia
     case filesMedia
     case audioExtractPhotoLibraryVideo
@@ -956,8 +968,11 @@ struct CustomThemeControlCard: View {
     @ObservedObject private var musicPlayer = BackgroundMusicPlayer.shared
     @State private var activePicker: CustomThemePickerMode?
     @State private var showExtractVideoAudioAlert = false
+    @State private var appNameInput = ""
+    @FocusState private var isAppNameFocused: Bool
 
     private var hasCustom: Bool { themeStore.hasCustomMedia }
+    private var hasCustomBrand: Bool { themeStore.hasCustomBranding }
 
     private var statusKey: String {
         if themeStore.hasCustomVideo {
@@ -992,6 +1007,122 @@ struct CustomThemeControlCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            // App Home Avatar & Name Section
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    AppLogo(size: 54)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(language.text("brand.custom_title"))
+                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                        Text(themeStore.displayAppName)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(hasCustomBrand ? AppTheme.success : AppTheme.subduedText)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    AppStatusPill(
+                        title: language.text(hasCustomBrand ? "brand.badge_custom" : "theme.badge_default"),
+                        tint: hasCustomBrand ? AppTheme.success : AppTheme.goldSoft
+                    )
+                }
+
+                HStack(spacing: 8) {
+                    TextField(AppBrand.name, text: $appNameInput)
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .submitLabel(.done)
+                        .focused($isAppNameFocused)
+                        .onSubmit {
+                            themeStore.setCustomAppName(appNameInput)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9.5)
+                        .background(AppTheme.elevatedBackground, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .strokeBorder(isAppNameFocused ? AppTheme.gold.opacity(0.65) : AppTheme.hairline, lineWidth: 1)
+                        }
+
+                    Button {
+                        isAppNameFocused = false
+                        themeStore.setCustomAppName(appNameInput)
+                    } label: {
+                        Text(language.text("brand.save_name"))
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                            .foregroundStyle(AppTheme.pageBackground)
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 10)
+                            .background(AppTheme.goldGradient, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    }
+                    .buttonStyle(AppPressableStyle())
+                }
+
+                HStack(spacing: 8) {
+                    Button {
+                        isAppNameFocused = false
+                        activePicker = .avatarPhotoLibrary
+                    } label: {
+                        Label(language.text("brand.pick_avatar"), systemImage: "person.crop.square.fill")
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(AppTheme.elevatedBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(AppTheme.gold.opacity(0.35), lineWidth: 1)
+                            }
+                    }
+                    .buttonStyle(AppPressableStyle())
+                    .disabled(themeStore.isImporting)
+
+                    Button {
+                        isAppNameFocused = false
+                        activePicker = .avatarFiles
+                    } label: {
+                        Label(language.text("theme.pick_file"), systemImage: "folder")
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(AppTheme.elevatedBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(AppTheme.hairline, lineWidth: 1)
+                            }
+                    }
+                    .buttonStyle(AppPressableStyle())
+                    .disabled(themeStore.isImporting)
+                }
+
+                if hasCustomBrand {
+                    Button(role: .destructive) {
+                        isAppNameFocused = false
+                        appNameInput = ""
+                        themeStore.resetBrandingToDefault()
+                    } label: {
+                        Label(language.text("brand.reset_default"), systemImage: "arrow.counterclockwise")
+                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(AppTheme.danger)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(AppTheme.danger.opacity(0.12), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .strokeBorder(AppTheme.danger.opacity(0.32), lineWidth: 0.9)
+                            }
+                    }
+                    .buttonStyle(AppPressableStyle())
+                }
+            }
+
+            Divider()
+                .overlay(Color.white.opacity(0.10))
+
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 12) {
                     ZStack(alignment: .bottomTrailing) {
@@ -1225,6 +1356,15 @@ struct CustomThemeControlCard: View {
                 }
             }
         }
+        .onAppear {
+            appNameInput = themeStore.customAppName ?? ""
+        }
+        .onChange(of: themeStore.customAppName) { newValue in
+            let next = newValue ?? ""
+            if appNameInput != next && !isAppNameFocused {
+                appNameInput = next
+            }
+        }
         .onChange(of: themeStore.videoAudioPromptToken) { token in
             guard token > 0 else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
@@ -1243,6 +1383,31 @@ struct CustomThemeControlCard: View {
         }
         .sheet(item: $activePicker) { mode in
             switch mode {
+            case .avatarPhotoLibrary:
+                AppPhotoLibraryPicker(
+                    filter: .images,
+                    onImageData: { data in
+                        activePicker = nil
+                        themeStore.importAvatarData(data)
+                    },
+                    onVideoURL: nil,
+                    onCancel: { activePicker = nil }
+                )
+                .ignoresSafeArea()
+            case .avatarFiles:
+                FileDocumentPicker(
+                    allowedContentTypes: [.image],
+                    copiesSelectedDocument: true,
+                    allowsMultipleSelection: false,
+                    onSelection: { result in
+                        activePicker = nil
+                        if case .success(let urls) = result, let first = urls.first {
+                            themeStore.importAvatarURL(first, securityScoped: true)
+                        }
+                    },
+                    onCancel: { activePicker = nil }
+                )
+                .ignoresSafeArea()
             case .photoLibraryMedia:
                 AppPhotoLibraryPicker(
                     filter: .any(of: [.images, .videos]),
