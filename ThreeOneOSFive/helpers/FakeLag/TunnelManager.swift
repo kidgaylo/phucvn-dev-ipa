@@ -138,6 +138,7 @@ final class FakeLagController: ObservableObject {
             heartbeatFailures = 0
             isLicensed = true
             AppGroupConfig.isLicensed = true
+            pushStateViaSession()
             KeychainStore.saveLicenseKey(key)
             updateExpiryLabel()
             startTimers()
@@ -169,6 +170,7 @@ final class FakeLagController: ObservableObject {
         currentLicense = nil
         AppGroupConfig.isLicensed = false
         AppGroupConfig.disableAllModes()
+        pushStateViaSession()
         VolumeButtonController.shared.stopMonitoring()
         stopTunnel()
         stopTimers()
@@ -290,8 +292,9 @@ final class FakeLagController: ObservableObject {
                 ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == expectedBundleId
             }) ?? managers.first {
                 if let proto = existing.protocolConfiguration as? NETunnelProviderProtocol,
-                   proto.providerBundleIdentifier != expectedBundleId {
+                   proto.providerBundleIdentifier != expectedBundleId || proto.serverAddress != "198.18.0.1" {
                     proto.providerBundleIdentifier = expectedBundleId
+                    proto.serverAddress = "198.18.0.1"
                     existing.protocolConfiguration = proto
                     try await existing.saveToPreferences()
                     try await existing.loadFromPreferences()
@@ -301,7 +304,7 @@ final class FakeLagController: ObservableObject {
                 let newManager = NETunnelProviderManager()
                 let proto = NETunnelProviderProtocol()
                 proto.providerBundleIdentifier = expectedBundleId
-                proto.serverAddress = "127.0.0.1"
+                proto.serverAddress = "198.18.0.1"
                 newManager.protocolConfiguration = proto
                 newManager.localizedDescription = "FAKELAG PC"
                 newManager.isEnabled = true
@@ -330,7 +333,10 @@ final class FakeLagController: ObservableObject {
                         try await mgr.saveToPreferences()
                         try await mgr.loadFromPreferences()
                     }
-                    try mgr.connection.startVPNTunnel()
+                    try (mgr.connection as? NETunnelProviderSession)?.startVPNTunnel(options: [
+                        "state": AppGroupConfig.encodedStatePayload() as NSObject
+                    ])
+                    pushStateViaSession()
                 } catch {
                     tunnelStatusText = "Không bật được VPN: \(error.localizedDescription)"
                 }
@@ -354,6 +360,7 @@ final class FakeLagController: ObservableObject {
         case .connected:
             isTunnelConnected = true
             tunnelStatusText = "VPN Đệm Gói: ĐANG CHẠY"
+            pushStateViaSession()
         case .connecting, .reasserting:
             isTunnelConnected = false
             tunnelStatusText = "VPN Đệm Gói: ĐANG KẾT NỐI..."
@@ -372,6 +379,7 @@ final class FakeLagController: ObservableObject {
         guard ensureTunnelActiveOrStart() else { return }
         AppGroupConfig.isFreezeOn.toggle()
         syncStatesFromAppGroup()
+        pushStateViaSession()
         AudioServicesPlaySystemSound(AppGroupConfig.isFreezeOn ? 1104 : 1105)
     }
 
@@ -379,6 +387,7 @@ final class FakeLagController: ObservableObject {
         guard ensureTunnelActiveOrStart() else { return }
         AppGroupConfig.isTelekillOn.toggle()
         syncStatesFromAppGroup()
+        pushStateViaSession()
         AudioServicesPlaySystemSound(AppGroupConfig.isTelekillOn ? 1104 : 1105)
     }
 
@@ -386,13 +395,26 @@ final class FakeLagController: ObservableObject {
         guard ensureTunnelActiveOrStart() else { return }
         AppGroupConfig.isGhostOn.toggle()
         syncStatesFromAppGroup()
+        pushStateViaSession()
         AudioServicesPlaySystemSound(AppGroupConfig.isGhostOn ? 1104 : 1105)
     }
 
     func disableAllModes() {
         AppGroupConfig.disableAllModes()
         syncStatesFromAppGroup()
+        pushStateViaSession()
         AudioServicesPlaySystemSound(1105)
+    }
+
+    private func pushStateViaSession() {
+        guard let session = manager?.connection as? NETunnelProviderSession,
+              session.status == .connected || session.status == .connecting else {
+            return
+        }
+        let payload = AppGroupConfig.encodedStatePayload()
+        if !payload.isEmpty {
+            try? session.sendProviderMessage(payload) { _ in }
+        }
     }
 
     private func ensureTunnelActiveOrStart() -> Bool {

@@ -100,6 +100,16 @@ enum AppGroupConfig {
         defaults.synchronize()
         DarwinNotifier.postStateChanged()
     }
+
+    static func encodedStatePayload() -> Data {
+        let dict: [String: Bool] = [
+            "lic": isLicensed,
+            "freeze": isFreezeOn,
+            "tele": isTelekillOn,
+            "ghost": isGhostOn
+        ]
+        return (try? JSONSerialization.data(withJSONObject: dict, options: [])) ?? Data()
+    }
 }
 
 enum DarwinNotifier {

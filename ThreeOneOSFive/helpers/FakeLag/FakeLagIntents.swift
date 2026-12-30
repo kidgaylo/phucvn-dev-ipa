@@ -1,5 +1,23 @@
 import AppIntents
 import Foundation
+import NetworkExtension
+
+private func pushStateToActiveTunnelFromIntent() async {
+    let payload = AppGroupConfig.encodedStatePayload()
+    guard !payload.isEmpty else { return }
+    do {
+        let managers = try await NETunnelProviderManager.loadAllFromPreferences()
+        let target = managers.first(where: {
+            ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == AppGroupConfig.tunnelBundleId
+        }) ?? managers.first
+        guard let session = target?.connection as? NETunnelProviderSession,
+              session.status == .connected || session.status == .connecting else {
+            return
+        }
+        try? session.sendProviderMessage(payload) { _ in }
+    } catch {
+    }
+}
 
 @available(iOS 16.0, *)
 struct ToggleFreezeIntent: AppIntent {
@@ -13,6 +31,7 @@ struct ToggleFreezeIntent: AppIntent {
         }
         let next = !AppGroupConfig.isFreezeOn
         AppGroupConfig.isFreezeOn = next
+        await pushStateToActiveTunnelFromIntent()
         return .result(dialog: IntentDialog(next ? "Freeze: BẬT" : "Freeze: TẮT"))
     }
 }
@@ -29,6 +48,7 @@ struct ToggleTelekillIntent: AppIntent {
         }
         let next = !AppGroupConfig.isTelekillOn
         AppGroupConfig.isTelekillOn = next
+        await pushStateToActiveTunnelFromIntent()
         return .result(dialog: IntentDialog(next ? "Telekill: BẬT" : "Telekill: TẮT"))
     }
 }
@@ -45,6 +65,7 @@ struct ToggleGhostIntent: AppIntent {
         }
         let next = !AppGroupConfig.isGhostOn
         AppGroupConfig.isGhostOn = next
+        await pushStateToActiveTunnelFromIntent()
         return .result(dialog: IntentDialog(next ? "Ghost: BẬT" : "Ghost: TẮT"))
     }
 }
@@ -57,6 +78,7 @@ struct DisableAllModesIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         AppGroupConfig.disableAllModes()
+        await pushStateToActiveTunnelFromIntent()
         return .result(dialog: "Đã tắt toàn bộ chế độ FakeLag.")
     }
 }
