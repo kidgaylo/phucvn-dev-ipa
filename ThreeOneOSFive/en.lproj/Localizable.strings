@@ -798,6 +798,9 @@
 "theme.home_card_title" = "Theme & Music";
 "theme.home_card_detail" = "Photo, video & MP3";
 
+"fakelag.home_card_title" = "FAKELAG PC";
+"fakelag.home_card_detail" = "Freeze · Telekill · Ghost";
+
 "music.section_title" = "App Background Music";
 "music.toggle_label" = "Toggle Background Music";
 "music.status_on" = "ON";

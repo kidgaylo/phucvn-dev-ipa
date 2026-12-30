@@ -803,6 +803,9 @@
 "theme.home_card_title" = "Nền & Nhạc app";
 "theme.home_card_detail" = "Ảnh, video & MP3";
 
+"fakelag.home_card_title" = "FAKELAG PC";
+"fakelag.home_card_detail" = "Freeze · Telekill · Ghost";
+
 "music.section_title" = "Nhạc nền trong App";
 "music.toggle_label" = "Bật / Tắt nhạc nền";
 "music.status_on" = "ĐANG BẬT";

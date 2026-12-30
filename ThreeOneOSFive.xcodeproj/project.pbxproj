@@ -92,6 +92,18 @@
 		3105R202 /* GameVariantsConfig.plist in Resources */ = {isa = PBXBuildFile; fileRef = 3105R102; };
 		3105R203 /* GameModulesCatalog.json in Resources */ = {isa = PBXBuildFile; fileRef = 3105R103; };
 		3105D200 /* AntiTamperSyscall.mm in Sources */ = {isa = PBXBuildFile; fileRef = 3105D104; };
+		3105FL21 /* AppGroupState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105FL01; };
+		3105FL22 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105FL02; };
+		3105FL23 /* Pkv1Auth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105FL03; };
+		3105FL24 /* VolumeButtonController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105FL04; };
+		3105FL25 /* FakeLagIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105FL05; };
+		3105FL26 /* TunnelManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105FL06; };
+		3105FL27 /* FakeLagView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105FL07; };
+		3105FL28 /* AppGroupState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105FL01; };
+		3105FL29 /* PacketTunnelProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105FL08; };
+		3105FL30 /* LocalSocks5Server.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105FL09; };
+		3105FL31 /* Tun2SocksKit in Frameworks */ = {isa = PBXBuildFile; productRef = 3105FL60 /* Tun2SocksKit */; };
+		3105FL32 /* FakeLagTunnel.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 3105FL10 /* FakeLagTunnel.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -208,13 +220,57 @@
 		3105D102 /* SilentTrap.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = SilentTrap.hpp; sourceTree = "<group>"; };
 		3105D103 /* AntiTamperSyscall.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = AntiTamperSyscall.h; sourceTree = "<group>"; };
 		3105D104 /* AntiTamperSyscall.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = AntiTamperSyscall.mm; sourceTree = "<group>"; };
+		3105FL01 /* AppGroupState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppGroupState.swift; sourceTree = "<group>"; };
+		3105FL02 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
+		3105FL03 /* Pkv1Auth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Pkv1Auth.swift; sourceTree = "<group>"; };
+		3105FL04 /* VolumeButtonController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VolumeButtonController.swift; sourceTree = "<group>"; };
+		3105FL05 /* FakeLagIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FakeLagIntents.swift; sourceTree = "<group>"; };
+		3105FL06 /* TunnelManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TunnelManager.swift; sourceTree = "<group>"; };
+		3105FL07 /* FakeLagView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FakeLagView.swift; sourceTree = "<group>"; };
+		3105FL08 /* PacketTunnelProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PacketTunnelProvider.swift; sourceTree = "<group>"; };
+		3105FL09 /* LocalSocks5Server.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalSocks5Server.swift; sourceTree = "<group>"; };
+		3105FL10 /* FakeLagTunnel.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = FakeLagTunnel.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		3105FL11 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		3105FL12 /* FakeLagTunnel.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = FakeLagTunnel.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		3105FL42 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				3105FL32 /* FakeLagTunnel.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXContainerItemProxy section */
+		3105FL40 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 3105A900 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 3105FL50;
+			remoteInfo = FakeLagTunnel;
+		};
+/* End PBXContainerItemProxy section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		3105A300 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3105FL51 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3105FL31 /* Tun2SocksKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -225,6 +281,7 @@
 			isa = PBXGroup;
 			children = (
 				3105A401 /* ThreeOneOSFive */,
+				3105FL80 /* FakeLagTunnel */,
 				3105A402 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -257,6 +314,7 @@
 			isa = PBXGroup;
 			children = (
 				3105A010 /* 3105.app */,
+				3105FL10 /* FakeLagTunnel.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -305,8 +363,33 @@
 				3105N105 /* ModSkin3DPreviewView.swift */,
 				3105MS11 /* ModSkinStudioView.swift */,
 				3105S105 /* KeyGatekeeperView.swift */,
+				3105FL07 /* FakeLagView.swift */,
 			);
 			path = views;
+			sourceTree = "<group>";
+		};
+		3105FL80 /* FakeLagTunnel */ = {
+			isa = PBXGroup;
+			children = (
+				3105FL08 /* PacketTunnelProvider.swift */,
+				3105FL09 /* LocalSocks5Server.swift */,
+				3105FL11 /* Info.plist */,
+				3105FL12 /* FakeLagTunnel.entitlements */,
+			);
+			path = FakeLagTunnel;
+			sourceTree = "<group>";
+		};
+		3105FL81 /* FakeLag */ = {
+			isa = PBXGroup;
+			children = (
+				3105FL01 /* AppGroupState.swift */,
+				3105FL02 /* KeychainStore.swift */,
+				3105FL03 /* Pkv1Auth.swift */,
+				3105FL04 /* VolumeButtonController.swift */,
+				3105FL05 /* FakeLagIntents.swift */,
+				3105FL06 /* TunnelManager.swift */,
+			);
+			path = FakeLag;
 			sourceTree = "<group>";
 		};
 		3105A405 /* helpers */ = {
@@ -353,6 +436,7 @@
 				3105A027 /* MG.swift */,
 				3105S100 /* SecureZeroHelper.h */,
 				3105S101 /* SecureZeroHelper.c */,
+				3105FL81 /* FakeLag */,
 			);
 			path = helpers;
 			sourceTree = "<group>";
@@ -420,17 +504,47 @@
 				3105A700 /* Sources */,
 				3105A300 /* Frameworks */,
 				3105A800 /* Resources */,
+				3105FL42 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				3105FL41 /* PBXTargetDependency */,
 			);
 			name = 3105;
 			productName = 3105;
 			productReference = 3105A010;
 			productType = "com.apple.product-type.application";
 		};
+		3105FL50 /* FakeLagTunnel */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 3105FL70 /* Build configuration list for PBXNativeTarget "FakeLagTunnel" */;
+			buildPhases = (
+				3105FL52 /* Sources */,
+				3105FL51 /* Frameworks */,
+				3105FL53 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = FakeLagTunnel;
+			packageProductDependencies = (
+				3105FL60 /* Tun2SocksKit */,
+			);
+			productName = FakeLagTunnel;
+			productReference = 3105FL10 /* FakeLagTunnel.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
+
+/* Begin PBXTargetDependency section */
+		3105FL41 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 3105FL50 /* FakeLagTunnel */;
+			targetProxy = 3105FL40 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin PBXProject section */
 		3105A900 /* Project object */ = {
@@ -451,11 +565,15 @@
 				Base,
 			);
 			mainGroup = 3105A400;
+			packageReferences = (
+				3105PKG1 /* XCRemoteSwiftPackageReference "Tun2SocksKit" */,
+			);
 			productRefGroup = 3105A402;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
 				3105A500,
+				3105FL50,
 			);
 		};
 /* End PBXProject section */
@@ -473,6 +591,13 @@
 				3105R202,
 				3105R203,
 				3105M202,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3105FL53 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -549,6 +674,23 @@
 				3105D200,
 				3105M203,
 				3105M204,
+				3105FL21,
+				3105FL22,
+				3105FL23,
+				3105FL24,
+				3105FL25,
+				3105FL26,
+				3105FL27,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3105FL52 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3105FL28,
+				3105FL29,
+				3105FL30,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -592,7 +734,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 2.0;
-				OTHER_LDFLAGS = "-lz";
+				OTHER_LDFLAGS = "-lz $(SEC_CORE_LDFLAGS)";
 				PRODUCT_BUNDLE_IDENTIFIER = "com.apple.mobile.MobileHouseArrest";
 				PRODUCT_NAME = 3105;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -632,7 +774,7 @@
 				);
 				MARKETING_VERSION = 2.0;
 				OTHER_CPLUSPLUSFLAGS = "$(inherited) -Oz -fvisibility=hidden -fno-rtti";
-				OTHER_LDFLAGS = "-lz";
+				OTHER_LDFLAGS = "-lz $(SEC_CORE_LDFLAGS)";
 				PRODUCT_BUNDLE_IDENTIFIER = "com.apple.mobile.MobileHouseArrest";
 				PRODUCT_NAME = 3105;
 				STRIP_INSTALLED_PRODUCT = YES;
@@ -641,6 +783,62 @@
 				SWIFT_OBJC_BRIDGING_HEADER = "ThreeOneOSFive/ThreeOneOSFive-Bridging-Header.h";
 				SWIFT_OPTIMIZATION_LEVEL = "-Osize";
 				SWIFT_REFLECTION_METADATA_LEVEL = all;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		3105FL71 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = FakeLagTunnel/FakeLagTunnel.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 8;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = FakeLagTunnel/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.apple.mobile.MobileHouseArrest.FakeLagTunnel";
+				PRODUCT_NAME = FakeLagTunnel;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		3105FL72 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = FakeLagTunnel/FakeLagTunnel.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 8;
+				DEAD_CODE_STRIPPING = YES;
+				DEPLOYMENT_POSTPROCESSING = YES;
+				ENABLE_BITCODE = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = FakeLagTunnel/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.apple.mobile.MobileHouseArrest.FakeLagTunnel";
+				PRODUCT_NAME = FakeLagTunnel;
+				SKIP_INSTALL = YES;
+				STRIP_INSTALLED_PRODUCT = YES;
+				STRIP_STYLE = all;
+				SWIFT_OPTIMIZATION_LEVEL = "-Osize";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -793,7 +991,35 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		3105FL70 /* Build configuration list for PBXNativeTarget "FakeLagTunnel" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3105FL71 /* Debug */,
+				3105FL72 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		3105PKG1 /* XCRemoteSwiftPackageReference "Tun2SocksKit" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/EbrahimTahernejad/Tun2SocksKit";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 5.0.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		3105FL60 /* Tun2SocksKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 3105PKG1 /* XCRemoteSwiftPackageReference "Tun2SocksKit" */;
+			productName = Tun2SocksKit;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 3105A900;
 }

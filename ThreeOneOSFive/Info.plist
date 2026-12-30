@@ -80,6 +80,13 @@
     <string>EVEREST TECH cần quyền truy cập ảnh để quản lý hình nền.</string>
     <key>NSDocumentsFolderUsageDescription</key>
     <string>EVEREST TECH cần quyền truy cập tài liệu.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>EVEREST TECH sử dụng kết nối VPN cục bộ để đệm gói UDP game.</string>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>audio</string>
+        <string>network-extension</string>
+    </array>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>

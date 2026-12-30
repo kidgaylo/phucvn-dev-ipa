@@ -798,6 +798,9 @@
 "theme.home_card_title" = "배경 및 음악";
 "theme.home_card_detail" = "사진, 동영상 및 MP3";
 
+"fakelag.home_card_title" = "FAKELAG PC";
+"fakelag.home_card_detail" = "Freeze · Telekill · Ghost";
+
 "music.section_title" = "앱 배경 음악";
 "music.toggle_label" = "배경 음악 켜기 / 끄기";
 "music.status_on" = "켜짐";

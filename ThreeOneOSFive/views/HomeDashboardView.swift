@@ -549,6 +549,21 @@ struct HomeDashboardView: View {
                     .buttonStyle(AppPressableStyle())
                 }
 
+                NavigationLink {
+                    FakeLagView()
+                } label: {
+                    HomeToolCard(
+                        symbol: "bolt.shield.fill",
+                        title: language.text("fakelag.home_card_title"),
+                        detail: language.text("fakelag.home_card_detail"),
+                        tint: AppTheme.success,
+                        isVisible: hasAppeared,
+                        entranceDelay: 0.48,
+                        sheenDelay: 0.39
+                    )
+                }
+                .buttonStyle(AppPressableStyle())
+
                 Button {
                     showCustomThemeSheet = true
                 } label: {

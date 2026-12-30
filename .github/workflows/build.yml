@@ -61,6 +61,9 @@ jobs:
 
           plutil -lint "$SOURCE/Info.plist"
           plutil -lint "$SOURCE/ThreeOneOSFive.entitlements"
+          plutil -lint "$GITHUB_WORKSPACE/FakeLagTunnel/Info.plist"
+          plutil -lint "$GITHUB_WORKSPACE/FakeLagTunnel/FakeLagTunnel.entitlements"
+          plutil -lint "$GITHUB_WORKSPACE/FakeLagTunnel/FakeLagTunnel.TrollStore.entitlements"
           plutil -lint "$PROJECT/project.pbxproj"
 
           CONFIG_DIR="$SOURCE/BundledConfig"
@@ -236,6 +239,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          xcodebuild -resolvePackageDependencies -project "$PROJECT"
           xcodebuild -list -project "$PROJECT"
 
       - name: Build 3105
@@ -269,7 +273,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            OTHER_LDFLAGS="-lz -Wl,-needed_library,$DYLIB" \
+            SEC_CORE_LDFLAGS="-Wl,-needed_library,$DYLIB" \
             2>&1 | tee "$LOG_FILE"
 
           BUILD_STATUS=${PIPESTATUS[0]}
@@ -292,6 +296,12 @@ jobs:
             exit 1
           fi
 
+          if [ ! -d "$APP/PlugIns/FakeLagTunnel.appex" ]; then
+            echo "::error::FakeLagTunnel.appex was not embedded in $APP/PlugIns"
+            find "$BUILD_OUTPUT" -maxdepth 5 -print
+            exit 1
+          fi
+
           mkdir -p "$APP/Frameworks"
           cp -f "$DYLIB" "$APP/Frameworks/libsec_core.dylib"
           strip -x -S "$APP/3105"
@@ -299,6 +309,7 @@ jobs:
           echo "Verifying Mach-O links, seal, and stripped literals..."
           otool -L "$APP/3105"
           otool -L "$APP/3105" | grep -q "@executable_path/Frameworks/libsec_core.dylib"
+          otool -L "$APP/PlugIns/FakeLagTunnel.appex/FakeLagTunnel"
           python3 "$STAGING/scripts/macho_hash.py" verify-seal "$APP/Frameworks/libsec_core.dylib"
 
           if strings "$APP/3105" | grep -Fq "sec_core_preflight"; then
@@ -311,13 +322,21 @@ jobs:
           fi
 
           ENTITLEMENTS="$STAGING/ThreeOneOSFive/ThreeOneOSFive.entitlements"
-          if [ ! -f "$ENTITLEMENTS" ]; then
-            echo "::error::ThreeOneOSFive.entitlements missing"
+          EXT_ENTITLEMENTS="$STAGING/FakeLagTunnel/FakeLagTunnel.entitlements"
+          if [ ! -f "$ENTITLEMENTS" ] || [ ! -f "$EXT_ENTITLEMENTS" ]; then
+            echo "::error::Missing entitlements plist"
             exit 1
           fi
           plutil -lint "$ENTITLEMENTS"
-          echo "Ad-hoc signing embedded libsec_core.dylib and 3105.app with App Group entitlements..."
+          plutil -lint "$EXT_ENTITLEMENTS"
+          echo "Ad-hoc signing embedded dylib, FakeLagTunnel.appex, and 3105.app..."
+          if [ -d "$APP/PlugIns/FakeLagTunnel.appex/Frameworks" ]; then
+            find "$APP/PlugIns/FakeLagTunnel.appex/Frameworks" -maxdepth 2 \( -name "*.dylib" -o -name "*.framework" \) -print0 | while IFS= read -r -d '' fw; do
+              /usr/bin/codesign --force --sign - --timestamp=none "$fw"
+            done
+          fi
           /usr/bin/codesign --force --sign - --timestamp=none "$APP/Frameworks/libsec_core.dylib"
+          /usr/bin/codesign --force --sign - --entitlements "$EXT_ENTITLEMENTS" --timestamp=none "$APP/PlugIns/FakeLagTunnel.appex"
           /usr/bin/codesign --force --sign - --entitlements "$ENTITLEMENTS" --timestamp=none "$APP"
           /usr/bin/codesign --verify --deep --strict "$APP"
           SIGNED_ENTITLEMENTS=$(/usr/bin/codesign -d --entitlements :- "$APP" 2>&1)
@@ -396,8 +415,10 @@ jobs:
 
           ENTITLEMENTS="$STAGING/ThreeOneOSFive/ThreeOneOSFive.entitlements"
           TROLL_ENTITLEMENTS="$STAGING/ThreeOneOSFive/ThreeOneOSFive.TrollStore.entitlements"
+          EXT_ENTITLEMENTS="$STAGING/FakeLagTunnel/FakeLagTunnel.entitlements"
+          EXT_TROLL_ENTITLEMENTS="$STAGING/FakeLagTunnel/FakeLagTunnel.TrollStore.entitlements"
 
-          for ent in "$ENTITLEMENTS" "$TROLL_ENTITLEMENTS"; do
+          for ent in "$ENTITLEMENTS" "$TROLL_ENTITLEMENTS" "$EXT_ENTITLEMENTS" "$EXT_TROLL_ENTITLEMENTS"; do
             if [ ! -f "$ent" ]; then
               echo "::error::Entitlements file missing: $ent"
               exit 1
@@ -408,7 +429,8 @@ jobs:
           package_ipa() {
             local output_ipa="$1"
             local ent_plist="$2"
-            local required_key="$3"
+            local ext_ent_plist="$3"
+            local required_key="$4"
             local pkg_dir="$RUNNER_TEMP/3105-package"
             local verify_dir="$RUNNER_TEMP/3105-ipa-verify"
 
@@ -419,11 +441,21 @@ jobs:
               "$APP" \
               "$pkg_dir/Payload/EVEREST TECH.app"
 
-            echo "Ad-hoc signing embedded dylib & Payload/EVEREST TECH.app ($(basename "$ent_plist"))..."
-            /usr/bin/codesign -f -s - --timestamp=none "$pkg_dir/Payload/EVEREST TECH.app/Frameworks/libsec_core.dylib"
-            /usr/bin/codesign -f -s - --entitlements "$ent_plist" --timestamp=none "$pkg_dir/Payload/EVEREST TECH.app"
-            /usr/bin/codesign --verify --deep --strict "$pkg_dir/Payload/EVEREST TECH.app"
-            /usr/bin/codesign -d --entitlements :- "$pkg_dir/Payload/EVEREST TECH.app" 2>&1 | grep -q "$required_key"
+            local target_app="$pkg_dir/Payload/EVEREST TECH.app"
+            local target_ext="$target_app/PlugIns/FakeLagTunnel.appex"
+
+            echo "Ad-hoc signing embedded dylib, FakeLagTunnel.appex & Payload/EVEREST TECH.app ($(basename "$ent_plist"))..."
+            /usr/bin/codesign -f -s - --timestamp=none "$target_app/Frameworks/libsec_core.dylib"
+            if [ -d "$target_ext/Frameworks" ]; then
+              find "$target_ext/Frameworks" -maxdepth 2 \( -name "*.dylib" -o -name "*.framework" \) -print0 | while IFS= read -r -d '' fw; do
+                /usr/bin/codesign -f -s - --timestamp=none "$fw"
+              done
+            fi
+            /usr/bin/codesign -f -s - --entitlements "$ext_ent_plist" --timestamp=none "$target_ext"
+            /usr/bin/codesign -f -s - --entitlements "$ent_plist" --timestamp=none "$target_app"
+            /usr/bin/codesign --verify --deep --strict "$target_app"
+            /usr/bin/codesign -d --entitlements :- "$target_app" 2>&1 | grep -q "$required_key"
+            /usr/bin/codesign -d --entitlements :- "$target_ext" 2>&1 | grep -q "com.apple.developer.networking.networkextension"
 
             (
               cd "$pkg_dir"
@@ -446,8 +478,8 @@ jobs:
             ls -lh "$output_ipa"
           }
 
-          package_ipa "$GITHUB_WORKSPACE/EVEREST TECH.ipa" "$ENTITLEMENTS" "com.apple.security.application-groups"
-          package_ipa "$GITHUB_WORKSPACE/EVEREST TECH TrollStore.ipa" "$TROLL_ENTITLEMENTS" "com.apple.private.security.no-sandbox"
+          package_ipa "$GITHUB_WORKSPACE/EVEREST TECH.ipa" "$ENTITLEMENTS" "$EXT_ENTITLEMENTS" "com.apple.security.application-groups"
+          package_ipa "$GITHUB_WORKSPACE/EVEREST TECH TrollStore.ipa" "$TROLL_ENTITLEMENTS" "$EXT_TROLL_ENTITLEMENTS" "com.apple.private.security.no-sandbox"
 
       - name: Verify IPA package
         shell: bash
@@ -470,6 +502,8 @@ jobs:
             for req in \
               "Payload/EVEREST TECH.app/Info.plist" \
               "Payload/EVEREST TECH.app/3105" \
+              "Payload/EVEREST TECH.app/PlugIns/FakeLagTunnel.appex/Info.plist" \
+              "Payload/EVEREST TECH.app/PlugIns/FakeLagTunnel.appex/FakeLagTunnel" \
               "Payload/EVEREST TECH.app/GameEndpointsConfig.json" \
               "Payload/EVEREST TECH.app/GameVariantsConfig.plist" \
               "Payload/EVEREST TECH.app/GameModulesCatalog.json" \

@@ -1,0 +1,452 @@
+import AudioToolbox
+import Combine
+import Foundation
+import NetworkExtension
+import UIKit
+
+@MainActor
+final class FakeLagController: ObservableObject {
+    @Published var licenseKeyInput: String = ""
+    @Published var hwid: String = ""
+    @Published var isCheckingAuth: Bool = false
+    @Published var isLicensed: Bool = false
+    @Published var statusMessage: String = "Vui lòng nhập Key để sử dụng FAKELAG PC"
+    @Published var statusColorHex: String = "#CBD5E1"
+    @Published var downloadUrl: String = ""
+    @Published var updateButtonTitle: String = "CẬP NHẬT PHIÊN BẢN MỚI"
+    @Published var expiryText: String = "Hạn: Đang tải..."
+    @Published var expiryIsError: Bool = false
+
+    @Published var isTunnelConnected: Bool = false
+    @Published var tunnelStatusText: String = "VPN Đệm Gói: CHƯA BẬT"
+    @Published var isFreezeOn: Bool = false
+    @Published var isTelekillOn: Bool = false
+    @Published var isGhostOn: Bool = false
+
+    @Published var volumeToggleEnabled: Bool = AppGroupConfig.volumeToggleEnabled
+    @Published var volumePreset: VolumePreset = VolumePreset(rawValue: AppGroupConfig.volumePreset) ?? .freezeTele
+    @Published var lastVolumeTriggerText: String = "Sẵn sàng nhận phím Âm Lượng (+/-)"
+
+    private var currentLicense: Pkv1Result?
+    private var activeKey: String = ""
+    private var heartbeatFailures: Int = 0
+    private var countdownTimer: Timer?
+    private var heartbeatTimer: Timer?
+    private var manager: NETunnelProviderManager?
+    private var darwinObserverRegistered = false
+
+    init() {
+        hwid = Pkv1Auth.getHwid()
+        let saved = KeychainStore.loadLicenseKey()
+        if !saved.isEmpty {
+            licenseKeyInput = saved
+        }
+        syncStatesFromAppGroup()
+        registerDarwinObservers()
+        setupVolumeController()
+        Task {
+            await loadTunnelManager()
+            if !saved.isEmpty {
+                statusMessage = "Đang tự động xác thực Key đã lưu..."
+                statusColorHex = "#EAB308"
+                await login()
+            } else {
+                await initialPing()
+            }
+        }
+    }
+
+    deinit {
+        if darwinObserverRegistered {
+            let ptr = Unmanaged.passUnretained(self).toOpaque()
+            DarwinNotifier.removeObserver(ptr)
+        }
+    }
+
+    private func setupVolumeController() {
+        VolumeButtonController.shared.onVolumeDirectionDetected = { [weak self] isUp in
+            Task { @MainActor in
+                self?.handleVolumeButton(isUp: isUp)
+            }
+        }
+    }
+
+    private func registerDarwinObservers() {
+        guard !darwinObserverRegistered else { return }
+        darwinObserverRegistered = true
+        let ptr = Unmanaged.passUnretained(self).toOpaque()
+
+        let cb: CFNotificationCallback = { _, observer, _, _, _ in
+            guard let observer = observer else { return }
+            let ctrl = Unmanaged<FakeLagController>.fromOpaque(observer).takeUnretainedValue()
+            Task { @MainActor in
+                ctrl.syncStatesFromAppGroup()
+            }
+        }
+
+        DarwinNotifier.observe(name: AppGroupConfig.stateChangedNotification, observer: ptr, callback: cb)
+        DarwinNotifier.observe(name: AppGroupConfig.tunnelStatusNotification, observer: ptr, callback: cb)
+
+        NotificationCenter.default.addObserver(
+            forName: .NEVPNStatusDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshTunnelStatus()
+            }
+        }
+    }
+
+    func syncStatesFromAppGroup() {
+        isFreezeOn = AppGroupConfig.isFreezeOn
+        isTelekillOn = AppGroupConfig.isTelekillOn
+        isGhostOn = AppGroupConfig.isGhostOn
+        refreshTunnelStatus()
+    }
+
+    private func initialPing() async {
+        let res = await Pkv1Auth.callPkv1(op: "ping", licenseKey: "")
+        if res.forceUpdate || res.code == "FORCE_UPDATE" || res.code == "PRODUCT_PAUSED" {
+            applyAuthFeedback(res)
+        } else if !res.downloadUrl.isEmpty && !res.latestVersion.isEmpty && res.latestVersion != Pkv1Auth.appVersion {
+            downloadUrl = res.downloadUrl
+            updateButtonTitle = "TẢI BẢN MỚI (\(res.latestVersion))"
+        }
+    }
+
+    func login() async {
+        let key = licenseKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else {
+            statusMessage = "Vui lòng nhập License Key!"
+            statusColorHex = "#EF4444"
+            return
+        }
+        guard !isCheckingAuth else { return }
+
+        isCheckingAuth = true
+        downloadUrl = ""
+        statusMessage = "Đang mã hóa và kết nối ServerKey..."
+        statusColorHex = "#EAB308"
+
+        let res = await Pkv1Auth.callPkv1(op: "activate", licenseKey: key)
+        isCheckingAuth = false
+
+        if res.allowed {
+            activeKey = key
+            currentLicense = res
+            heartbeatFailures = 0
+            isLicensed = true
+            AppGroupConfig.isLicensed = true
+            KeychainStore.saveLicenseKey(key)
+            updateExpiryLabel()
+            startTimers()
+            if volumeToggleEnabled {
+                VolumeButtonController.shared.startMonitoring()
+            }
+        } else {
+            AppGroupConfig.isLicensed = false
+            applyAuthFeedback(res)
+        }
+    }
+
+    func logout() {
+        KeychainStore.saveLicenseKey("")
+        licenseKeyInput = ""
+        lockAndReturn(
+            Pkv1Result(
+                allowed: false,
+                valid: false,
+                status: "logged_out",
+                code: "LOGGED_OUT",
+                message: "Đã đăng xuất. Vui lòng nhập Key mới."
+            )
+        )
+    }
+
+    private func lockAndReturn(_ res: Pkv1Result) {
+        isLicensed = false
+        currentLicense = nil
+        AppGroupConfig.isLicensed = false
+        AppGroupConfig.disableAllModes()
+        VolumeButtonController.shared.stopMonitoring()
+        stopTunnel()
+        stopTimers()
+        applyAuthFeedback(res)
+    }
+
+    private func applyAuthFeedback(_ res: Pkv1Result) {
+        if res.forceUpdate || res.code == "FORCE_UPDATE" {
+            let ver = res.latestVersion.isEmpty ? "" : " (Bản mới: \(res.latestVersion))"
+            statusMessage = "\(res.message)\(ver)"
+            statusColorHex = "#EAB308"
+            downloadUrl = res.downloadUrl
+            updateButtonTitle = "CẬP NHẬT PHIÊN BẢN MỚI"
+            return
+        }
+        if !res.downloadUrl.isEmpty {
+            downloadUrl = res.downloadUrl
+            updateButtonTitle = "TẢI PHIÊN BẢN MỚI"
+        } else {
+            downloadUrl = ""
+        }
+
+        switch res.code {
+        case "KEY_PENDING_APPROVAL", "PRODUCT_PAUSED":
+            statusColorHex = "#EAB308"
+        case "LOGGED_OUT":
+            statusColorHex = "#CBD5E1"
+        default:
+            statusColorHex = "#EF4444"
+        }
+        statusMessage = res.message
+    }
+
+    private func startTimers() {
+        stopTimers()
+        countdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.updateExpiryLabel()
+            }
+        }
+        heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                await self?.performHeartbeat()
+            }
+        }
+    }
+
+    private func stopTimers() {
+        countdownTimer?.invalidate()
+        countdownTimer = nil
+        heartbeatTimer?.invalidate()
+        heartbeatTimer = nil
+    }
+
+    private func performHeartbeat() async {
+        guard isLicensed, !activeKey.isEmpty else { return }
+        let res = await Pkv1Auth.callPkv1(op: "heartbeat", licenseKey: activeKey)
+        if res.allowed {
+            heartbeatFailures = 0
+            currentLicense = res
+            updateExpiryLabel()
+        } else if res.networkError {
+            heartbeatFailures += 1
+            if heartbeatFailures >= 3 {
+                lockAndReturn(
+                    Pkv1Result(
+                        allowed: false,
+                        valid: false,
+                        status: "network_error",
+                        code: "HEARTBEAT_TIMEOUT",
+                        message: "Mất kết nối xác thực bản quyền đến server!",
+                        networkError: true
+                    )
+                )
+            }
+        } else {
+            lockAndReturn(res)
+        }
+    }
+
+    private func updateExpiryLabel() {
+        guard let lic = currentLicense else { return }
+        expiryIsError = false
+        if lic.isPermanent {
+            let dev = lic.maxDevices > 0 ? " (\(lic.usedDevices)/\(lic.maxDevices) TB)" : ""
+            expiryText = "Hạn: Vĩnh viễn\(dev)"
+            return
+        }
+        if lic.expiryTs > 0 {
+            let remaining = lic.expiryTs - Int64(Date().timeIntervalSince1970)
+            if remaining <= 0 {
+                expiryText = "Hạn: ĐÃ HẾT HẠN"
+                expiryIsError = true
+                return
+            }
+            let days = remaining / 86400
+            let hours = (remaining % 86400) / 3600
+            let mins = (remaining % 3600) / 60
+            let secs = remaining % 60
+            if days > 0 {
+                expiryText = String(format: "Hạn: %d Ngày %02d Giờ %02d Phút %02d Giây", days, hours, mins, secs)
+            } else {
+                expiryText = String(format: "Hạn: %02d Giờ %02d Phút %02d Giây", hours, mins, secs)
+            }
+        } else if !lic.durationLabel.isEmpty {
+            expiryText = "Hạn: \(lic.durationLabel)"
+        } else {
+            expiryText = "Hạn: Đang hoạt động"
+        }
+    }
+
+    // MARK: - VPN Management
+
+    func loadTunnelManager() async {
+        do {
+            let expectedBundleId = AppGroupConfig.tunnelBundleId
+            let managers = try await NETunnelProviderManager.loadAllFromPreferences()
+            if let existing = managers.first(where: {
+                ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == expectedBundleId
+            }) ?? managers.first {
+                if let proto = existing.protocolConfiguration as? NETunnelProviderProtocol,
+                   proto.providerBundleIdentifier != expectedBundleId {
+                    proto.providerBundleIdentifier = expectedBundleId
+                    existing.protocolConfiguration = proto
+                    try await existing.saveToPreferences()
+                    try await existing.loadFromPreferences()
+                }
+                manager = existing
+            } else {
+                let newManager = NETunnelProviderManager()
+                let proto = NETunnelProviderProtocol()
+                proto.providerBundleIdentifier = expectedBundleId
+                proto.serverAddress = "127.0.0.1"
+                newManager.protocolConfiguration = proto
+                newManager.localizedDescription = "FAKELAG PC"
+                newManager.isEnabled = true
+                try await newManager.saveToPreferences()
+                try await newManager.loadFromPreferences()
+                manager = newManager
+            }
+            refreshTunnelStatus()
+        } catch {
+            tunnelStatusText = "Lỗi VPN: \(error.localizedDescription)"
+        }
+    }
+
+    func toggleTunnel() {
+        Task {
+            await loadTunnelManager()
+            guard let mgr = manager else { return }
+            if mgr.connection.status == .connected || mgr.connection.status == .connecting {
+                AppGroupConfig.disableAllModes()
+                syncStatesFromAppGroup()
+                mgr.connection.stopVPNTunnel()
+            } else {
+                do {
+                    if !mgr.isEnabled {
+                        mgr.isEnabled = true
+                        try await mgr.saveToPreferences()
+                        try await mgr.loadFromPreferences()
+                    }
+                    try mgr.connection.startVPNTunnel()
+                } catch {
+                    tunnelStatusText = "Không bật được VPN: \(error.localizedDescription)"
+                }
+            }
+            refreshTunnelStatus()
+        }
+    }
+
+    func stopTunnel() {
+        manager?.connection.stopVPNTunnel()
+        refreshTunnelStatus()
+    }
+
+    private func refreshTunnelStatus() {
+        guard let status = manager?.connection.status else {
+            isTunnelConnected = AppGroupConfig.isTunnelRunning
+            tunnelStatusText = isTunnelConnected ? "VPN Đệm Gói: ĐANG CHẠY" : "VPN Đệm Gói: CHƯA BẬT"
+            return
+        }
+        switch status {
+        case .connected:
+            isTunnelConnected = true
+            tunnelStatusText = "VPN Đệm Gói: ĐANG CHẠY"
+        case .connecting, .reasserting:
+            isTunnelConnected = false
+            tunnelStatusText = "VPN Đệm Gói: ĐANG KẾT NỐI..."
+        case .disconnecting:
+            isTunnelConnected = false
+            tunnelStatusText = "VPN Đệm Gói: ĐANG TẮT..."
+        default:
+            isTunnelConnected = false
+            tunnelStatusText = "VPN Đệm Gói: CHƯA BẬT"
+        }
+    }
+
+    // MARK: - Modes & Volume Button Controls
+
+    func toggleFreeze() {
+        guard ensureTunnelActiveOrStart() else { return }
+        AppGroupConfig.isFreezeOn.toggle()
+        syncStatesFromAppGroup()
+        AudioServicesPlaySystemSound(AppGroupConfig.isFreezeOn ? 1104 : 1105)
+    }
+
+    func toggleTelekill() {
+        guard ensureTunnelActiveOrStart() else { return }
+        AppGroupConfig.isTelekillOn.toggle()
+        syncStatesFromAppGroup()
+        AudioServicesPlaySystemSound(AppGroupConfig.isTelekillOn ? 1104 : 1105)
+    }
+
+    func toggleGhost() {
+        guard ensureTunnelActiveOrStart() else { return }
+        AppGroupConfig.isGhostOn.toggle()
+        syncStatesFromAppGroup()
+        AudioServicesPlaySystemSound(AppGroupConfig.isGhostOn ? 1104 : 1105)
+    }
+
+    func disableAllModes() {
+        AppGroupConfig.disableAllModes()
+        syncStatesFromAppGroup()
+        AudioServicesPlaySystemSound(1105)
+    }
+
+    private func ensureTunnelActiveOrStart() -> Bool {
+        if !isTunnelConnected {
+            toggleTunnel()
+        }
+        return true
+    }
+
+    func setVolumeToggleEnabled(_ enabled: Bool) {
+        volumeToggleEnabled = enabled
+        AppGroupConfig.volumeToggleEnabled = enabled
+        if enabled && isLicensed {
+            VolumeButtonController.shared.startMonitoring()
+            lastVolumeTriggerText = "Đang nghe phím Tăng (+) / Giảm (-) âm lượng"
+        } else {
+            VolumeButtonController.shared.stopMonitoring()
+            lastVolumeTriggerText = "Đã tắt nghe phím âm lượng"
+        }
+    }
+
+    func setVolumePreset(_ preset: VolumePreset) {
+        volumePreset = preset
+        AppGroupConfig.volumePreset = preset.rawValue
+    }
+
+    private func handleVolumeButton(isUp: Bool) {
+        guard isLicensed, volumeToggleEnabled else { return }
+        switch volumePreset {
+        case .freezeTele:
+            if isUp {
+                toggleFreeze()
+                lastVolumeTriggerText = "Phím (+): Freeze \(isFreezeOn ? "BẬT" : "TẮT")"
+            } else {
+                toggleTelekill()
+                lastVolumeTriggerText = "Phím (-): Telekill \(isTelekillOn ? "BẬT" : "TẮT")"
+            }
+        case .ghostTele:
+            if isUp {
+                toggleGhost()
+                lastVolumeTriggerText = "Phím (+): Ghost \(isGhostOn ? "BẬT" : "TẮT")"
+            } else {
+                toggleTelekill()
+                lastVolumeTriggerText = "Phím (-): Telekill \(isTelekillOn ? "BẬT" : "TẮT")"
+            }
+        case .freezeOnly:
+            toggleFreeze()
+            lastVolumeTriggerText = "Phím (\(isUp ? "+" : "-")): Freeze \(isFreezeOn ? "BẬT" : "TẮT")"
+        case .teleOnly:
+            toggleTelekill()
+            lastVolumeTriggerText = "Phím (\(isUp ? "+" : "-")): Telekill \(isTelekillOn ? "BẬT" : "TẮT")"
+        case .ghostOnly:
+            toggleGhost()
+            lastVolumeTriggerText = "Phím (\(isUp ? "+" : "-")): Ghost \(isGhostOn ? "BẬT" : "TẮT")"
+        }
+    }
+}
