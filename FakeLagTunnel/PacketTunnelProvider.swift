@@ -193,30 +193,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func findUtunFd(maxFd: Int32) -> Int32? {
-        var ctlInfo = ctl_info()
-        withUnsafeMutablePointer(to: &ctlInfo.ctl_name) {
-            $0.withMemoryRebound(to: CChar.self, capacity: MemoryLayout.size(ofValue: $0.pointee)) {
-                _ = strcpy($0, "com.apple.net.utun_control")
-            }
-        }
         for fd: Int32 in 0...maxFd {
-            var addr = sockaddr_ctl()
-            var len = socklen_t(MemoryLayout.size(ofValue: addr))
-            let ret = withUnsafeMutablePointer(to: &addr) {
+            var ss = sockaddr_storage()
+            var len = socklen_t(MemoryLayout<sockaddr_storage>.size)
+            let ret = withUnsafeMutablePointer(to: &ss) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    getpeername(fd, $0, &len)
+                    Darwin.getpeername(fd, $0, &len)
                 }
             }
-            if ret != 0 || addr.sc_family != AF_SYSTEM {
-                continue
-            }
-            if ctlInfo.ctl_id == 0 {
-                let ioRet = ioctl(fd, CTLIOCGINFO, &ctlInfo)
-                if ioRet != 0 {
-                    continue
-                }
-            }
-            if addr.sc_id == ctlInfo.ctl_id {
+            if ret == 0 && ss.ss_family == sa_family_t(AF_SYSTEM) {
                 return fd
             }
         }
