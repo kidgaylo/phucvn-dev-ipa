@@ -370,6 +370,26 @@ struct FakeLagView: View {
                     .font(.system(size: 11, weight: .bold))
                     .foregroundColor(.yellow)
                 }
+
+                Button {
+                    controller.runVolumeDiagnosticCheck()
+                } label: {
+                    Text("KIỂM TRA NÚT ÂM LƯỢNG & GHI LOG")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundColor(accentGreen)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(Color.white.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+
+                if !controller.volumeDiagReport.isEmpty {
+                    Text(controller.volumeDiagReport)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(Color(white: 0.78))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
             }
 
             Text("Gợi ý: Để 0ms độ trễ ở phím (+) và (-), hãy chọn 'Không gán' cho Nhấn đúp (++ / --). Nếu muốn gán đủ cả 3 Freeze + Telekill + Ghost + Xả đam trên nút vật lý, giữ nguyên 4 ô như mặc định.")

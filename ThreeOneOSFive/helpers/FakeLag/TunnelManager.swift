@@ -36,6 +36,7 @@ final class FakeLagController: ObservableObject {
     @Published var volumeDoubleDownAction: FakeLagButtonAction = AppGroupConfig.buttonAction(for: .doubleVolumeDown)
     @Published var otaConfigVersion: Int = AppGroupConfig.engineConfig.configVersion
     @Published var lastVolumeTriggerText: String = "Sẵn sàng nhận phím Âm Lượng (+/- & nhấn đúp ++/--)"
+    @Published var volumeDiagReport: String = ""
     @Published var lanRemoteEnabled: Bool = AppGroupConfig.lanRemoteEnabled
     @Published var lanRemoteURL: String = ""
     @Published var lastDiagSnapshot: [String: Any] = [:]
@@ -163,6 +164,11 @@ final class FakeLagController: ObservableObject {
         VolumeButtonController.shared.onVolumeButtonEvent = { [weak self] isUp, isDouble in
             Task { @MainActor in
                 self?.handleVolumeButtonEvent(isUp: isUp, isDouble: isDouble)
+            }
+        }
+        VolumeButtonController.shared.onDiagUpdated = { [weak self] summary in
+            Task { @MainActor in
+                self?.volumeDiagReport = summary
             }
         }
     }
@@ -808,6 +814,14 @@ final class FakeLagController: ObservableObject {
             VolumeButtonController.shared.stopMonitoring()
             lastVolumeTriggerText = "Đã tắt nghe phím âm lượng"
         }
+        volumeDiagReport = VolumeButtonController.shared.buildDiagnosticSummary()
+    }
+
+    func runVolumeDiagnosticCheck() {
+        if volumeToggleEnabled && isLicensed {
+            VolumeButtonController.shared.startMonitoring()
+        }
+        volumeDiagReport = VolumeButtonController.shared.runDiagnosticCheck()
     }
 
     func setVolumeAction(_ action: FakeLagButtonAction, for slot: VolumeButtonSlot) {

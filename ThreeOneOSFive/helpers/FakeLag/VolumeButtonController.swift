@@ -31,8 +31,10 @@ enum VolumePreset: String, CaseIterable, Identifiable {
 final class VolumeButtonController: NSObject {
     static let shared = VolumeButtonController()
 
+    private static var kvoContext = 0
+
     private var audioPlayer: AVAudioPlayer?
-    private var volumeObservation: NSKeyValueObservation?
+    private var isKvoRegistered = false
     private var hiddenVolumeView: MPVolumeView?
     private var lastObservedVolume: Float = 0.5
     private var programmaticTargetVolume: Float?
@@ -41,11 +43,16 @@ final class VolumeButtonController: NSObject {
     private var pendingSinglePressItem: DispatchWorkItem?
     private var pendingSinglePressIsUp: Bool?
     private var lastSinglePressAt: TimeInterval = 0
+    private var rawKvoCount: Int = 0
+    private var lastKvoEventSummary: String = "chưa có"
+    private var lastSessionError: String = ""
+    private var lastPlayerPlayOk: Bool = false
 
     var doublePressWindowSeconds: TimeInterval = 0.28
     var isDoublePressEnabled: ((_ isUp: Bool) -> Bool)?
     var onVolumeDirectionDetected: ((_ isVolumeUp: Bool) -> Void)?
     var onVolumeButtonEvent: ((_ isVolumeUp: Bool, _ isDoublePress: Bool) -> Void)?
+    var onDiagUpdated: ((_ summary: String) -> Void)?
 
     private override init() {
         super.init()
@@ -70,10 +77,27 @@ final class VolumeButtonController: NSObject {
         )
         nc.addObserver(
             self,
+            selector: #selector(handleRouteOrMediaReset(_:)),
+            name: AVAudioSession.silenceSecondaryAudioHintNotification,
+            object: nil
+        )
+        nc.addObserver(
+            self,
             selector: #selector(handleAppBecameActive),
             name: UIApplication.didBecomeActiveNotification,
             object: nil
         )
+    }
+
+    deinit {
+        if isKvoRegistered {
+            AVAudioSession.sharedInstance().removeObserver(
+                self,
+                forKeyPath: "outputVolume",
+                context: &Self.kvoContext
+            )
+            isKvoRegistered = false
+        }
     }
 
     func startMonitoring() {
@@ -89,42 +113,78 @@ final class VolumeButtonController: NSObject {
         lastObservedVolume = AVAudioSession.sharedInstance().outputVolume
         clampNeutralIfEdge(current: lastObservedVolume)
 
-        volumeObservation?.invalidate()
-        volumeObservation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.old, .new]) { [weak self] session, change in
-            guard let self = self, self.isMonitoring else { return }
-            let now = Date().timeIntervalSince1970
-            let newVal = change.newValue ?? session.outputVolume
-            let oldVal = change.oldValue ?? self.lastObservedVolume
-            self.lastObservedVolume = newVal
-
-            if let target = self.programmaticTargetVolume,
-               now < self.programmaticIgnoreUntil,
-               abs(newVal - target) < 0.025 {
-                self.programmaticTargetVolume = nil
-                return
-            }
-
-            let diff = newVal - oldVal
-            if abs(diff) < 0.001 {
-                return
-            }
-
-            let isUp = diff > 0
-            DispatchQueue.main.async {
-                self.dispatchVolumePress(isUp: isUp)
-                self.clampNeutralIfEdge(current: newVal)
-            }
+        if !isKvoRegistered {
+            AVAudioSession.sharedInstance().addObserver(
+                self,
+                forKeyPath: "outputVolume",
+                options: [.old, .new],
+                context: &Self.kvoContext
+            )
+            isKvoRegistered = true
         }
-        log("vol: monitoring started vol=\(String(format: "%.2f", lastObservedVolume))")
+        log("vol: monitoring started (objc-kvo) vol=\(String(format: "%.2f", lastObservedVolume))")
+    }
+
+    override func observeValue(
+        forKeyPath keyPath: String?,
+        of object: Any?,
+        change: [NSKeyValueChangeKey: Any]?,
+        context: UnsafeMutableRawPointer?
+    ) {
+        guard context == &Self.kvoContext else {
+            super.observeValue(forKeyPath: keyPath, of: object, change: change, context: context)
+            return
+        }
+        guard isMonitoring else {
+            lastKvoEventSummary = "ignored(mon=OFF)"
+            return
+        }
+        let session = AVAudioSession.sharedInstance()
+        let newVal = (change?[.newKey] as? NSNumber)?.floatValue ?? session.outputVolume
+        let oldVal = (change?[.oldKey] as? NSNumber)?.floatValue ?? lastObservedVolume
+        lastObservedVolume = newVal
+        rawKvoCount += 1
+        let now = Date().timeIntervalSince1970
+
+        if let target = programmaticTargetVolume,
+           now < programmaticIgnoreUntil,
+           abs(newVal - target) < 0.025 {
+            programmaticTargetVolume = nil
+            lastKvoEventSummary = String(format: "#%d %.2f->%.2f ignored(reset)", rawKvoCount, oldVal, newVal)
+            return
+        }
+
+        let diff = newVal - oldVal
+        if abs(diff) < 0.001 {
+            lastKvoEventSummary = String(format: "#%d %.2f->%.2f ignored(diff=0)", rawKvoCount, oldVal, newVal)
+            log("vol: kvo \(lastKvoEventSummary)")
+            DispatchQueue.main.async {
+                self.onDiagUpdated?(self.buildDiagnosticSummary())
+            }
+            return
+        }
+
+        let isUp = diff > 0
+        lastKvoEventSummary = String(format: "#%d %.2f->%.2f (%@)", rawKvoCount, oldVal, newVal, isUp ? "+" : "-")
+        log("vol: kvo \(lastKvoEventSummary)")
+        DispatchQueue.main.async {
+            self.dispatchVolumePress(isUp: isUp)
+            self.clampNeutralIfEdge(current: newVal)
+            self.onDiagUpdated?(self.buildDiagnosticSummary())
+        }
     }
 
     private func ensureAudioSessionAndPlayerAlive() {
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            if session.category != .playback || !session.categoryOptions.contains(.mixWithOthers) {
+                try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            }
             try session.setActive(true)
             lastObservedVolume = session.outputVolume
+            lastSessionError = ""
         } catch {
+            lastSessionError = error.localizedDescription
             log("vol: AVAudioSession error: \(error.localizedDescription)")
         }
         ensureSilentPlayerRunning()
@@ -174,10 +234,39 @@ final class VolumeButtonController: NSObject {
         pendingSinglePressItem?.cancel()
         pendingSinglePressItem = nil
         pendingSinglePressIsUp = nil
-        volumeObservation?.invalidate()
-        volumeObservation = nil
+        if isKvoRegistered {
+            AVAudioSession.sharedInstance().removeObserver(
+                self,
+                forKeyPath: "outputVolume",
+                context: &Self.kvoContext
+            )
+            isKvoRegistered = false
+        }
         audioPlayer?.stop()
         audioPlayer = nil
+    }
+
+    func runDiagnosticCheck() -> String {
+        if isMonitoring {
+            ensureAudioSessionAndPlayerAlive()
+            attachHiddenVolumeView()
+            let cur = AVAudioSession.sharedInstance().outputVolume
+            clampNeutralIfEdge(current: cur)
+        }
+        let report = buildDiagnosticSummary()
+        log("vol-diag: \(report)")
+        return report
+    }
+
+    func buildDiagnosticSummary() -> String {
+        let session = AVAudioSession.sharedInstance()
+        let volPct = Int(round(session.outputVolume * 100))
+        let cat = session.category.rawValue.replacingOccurrences(of: "AVAudioSessionCategory", with: "")
+        let playing = (audioPlayer?.isPlaying == true)
+        let hasHudView = (hiddenVolumeView?.superview != nil)
+        let hasSlider = hiddenVolumeView.flatMap { findVolumeSlider(in: $0) } != nil
+        let errPart = lastSessionError.isEmpty ? "" : " err=\(lastSessionError)"
+        return "mon=\(isMonitoring ? "ON" : "OFF") kvoReg=\(isKvoRegistered ? 1 : 0) cat=\(cat) vol=\(volPct)% play=\(playing ? "OK" : (lastPlayerPlayOk ? "STOP" : "FAIL")) hud=\(hasHudView ? "OK" : "NO") slider=\(hasSlider ? "OK" : "NO") events=\(rawKvoCount)[\(lastKvoEventSummary)]\(errPart)"
     }
 
     private func clampNeutralIfEdge(current: Float) {
@@ -232,27 +321,35 @@ final class VolumeButtonController: NSObject {
                 return
             }
             self.hiddenVolumeView?.removeFromSuperview()
-            let volView = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
-            volView.alpha = 0.01
+            let volView = MPVolumeView(frame: CGRect(x: 8, y: 8, width: 120, height: 24))
+            volView.alpha = 0.02
             volView.isUserInteractionEnabled = false
             window.addSubview(volView)
+            volView.layoutIfNeeded()
             self.hiddenVolumeView = volView
         }
     }
 
     private func ensureSilentPlayerRunning() {
         if let player = audioPlayer, player.isPlaying {
+            lastPlayerPlayOk = true
             return
         }
         let wavData = makeSilentWavData(durationSeconds: 1, sampleRate: 8000)
         do {
             let player = try AVAudioPlayer(data: wavData)
             player.numberOfLoops = -1
-            player.volume = 0.001
+            player.volume = 0.002
             player.prepareToPlay()
-            player.play()
+            lastPlayerPlayOk = player.play()
             audioPlayer = player
+            if !lastPlayerPlayOk {
+                lastSessionError = "player.play() returned false"
+                log("vol: silent player.play() returned false")
+            }
         } catch {
+            lastPlayerPlayOk = false
+            lastSessionError = error.localizedDescription
             log("vol: silent player error: \(error.localizedDescription)")
         }
     }
@@ -318,7 +415,10 @@ final class VolumeButtonController: NSObject {
         appendLE(bitsPerSample)
         data.append(contentsOf: "data".utf8)
         appendLE(dataSize)
-        data.append(Data(count: Int(dataSize)))
+        for i in 0..<numSamples {
+            let v = Int16(2.0 * sin(2.0 * .pi * 24.0 * Double(i) / Double(sampleRate)))
+            appendLE(v)
+        }
         return data
     }
 }
