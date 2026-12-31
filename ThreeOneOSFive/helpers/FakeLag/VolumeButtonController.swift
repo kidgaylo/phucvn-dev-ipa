@@ -37,8 +37,14 @@ final class VolumeButtonController: NSObject {
     private var lastObservedVolume: Float = 0.5
     private var ignoreNextDeltaUntil: TimeInterval = 0
     private var isMonitoring = false
+    private var pendingSinglePressItem: DispatchWorkItem?
+    private var pendingSinglePressIsUp: Bool?
+    private var lastSinglePressAt: TimeInterval = 0
 
+    var doublePressWindowSeconds: TimeInterval = 0.28
+    var isDoublePressEnabled: ((_ isUp: Bool) -> Bool)?
     var onVolumeDirectionDetected: ((_ isVolumeUp: Bool) -> Void)?
+    var onVolumeButtonEvent: ((_ isVolumeUp: Bool, _ isDoublePress: Bool) -> Void)?
 
     private override init() {
         super.init()
@@ -85,14 +91,56 @@ final class VolumeButtonController: NSObject {
 
             let isUp = diff > 0
             DispatchQueue.main.async {
-                self.onVolumeDirectionDetected?(isUp)
+                self.dispatchVolumePress(isUp: isUp)
                 self.clampNeutralIfEdge(current: newVal)
             }
         }
     }
 
+    private func dispatchVolumePress(isUp: Bool) {
+        let doubleEnabled = isDoublePressEnabled?(isUp) ?? false
+        let now = Date().timeIntervalSince1970
+
+        let delaySec = max(0.12, min(0.80, doublePressWindowSeconds))
+        if let pending = pendingSinglePressItem,
+           pendingSinglePressIsUp == isUp,
+           (now - lastSinglePressAt) <= (delaySec + 0.02) {
+            pending.cancel()
+            pendingSinglePressItem = nil
+            pendingSinglePressIsUp = nil
+            lastSinglePressAt = 0
+            onVolumeButtonEvent?(isUp, true)
+            return
+        }
+
+        pendingSinglePressItem?.cancel()
+        pendingSinglePressItem = nil
+        pendingSinglePressIsUp = nil
+
+        if !doubleEnabled {
+            onVolumeButtonEvent?(isUp, false)
+            onVolumeDirectionDetected?(isUp)
+            return
+        }
+
+        lastSinglePressAt = now
+        pendingSinglePressIsUp = isUp
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingSinglePressItem = nil
+            self.pendingSinglePressIsUp = nil
+            self.onVolumeButtonEvent?(isUp, false)
+            self.onVolumeDirectionDetected?(isUp)
+        }
+        pendingSinglePressItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delaySec, execute: work)
+    }
+
     func stopMonitoring() {
         isMonitoring = false
+        pendingSinglePressItem?.cancel()
+        pendingSinglePressItem = nil
+        pendingSinglePressIsUp = nil
         volumeObservation?.invalidate()
         volumeObservation = nil
         audioPlayer?.stop()

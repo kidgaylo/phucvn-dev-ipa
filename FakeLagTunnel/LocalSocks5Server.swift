@@ -32,6 +32,8 @@ final class LocalSocks5Server {
     var diagProvider: (() -> Data)?
 
     private let stateLock = NSLock()
+    private var cachedConfig: FakeLagEngineConfig = AppGroupConfig.engineConfig
+    private var cachedBypassPorts: Set<UInt16> = AppGroupConfig.engineConfig.bypassPortSet
     private let heldLock = NSLock()
     private var heldOutbound: [HeldOutbound] = []
     private var heldInbound: [HeldInbound] = []
@@ -301,7 +303,19 @@ final class LocalSocks5Server {
         }
     }
 
+    private func currentConfigSnapshot() -> (FakeLagEngineConfig, Set<UInt16>) {
+        stateLock.lock()
+        let snap = (cachedConfig, cachedBypassPorts)
+        stateLock.unlock()
+        return snap
+    }
+
     func reloadRuntimeFlags() {
+        let cfg = AppGroupConfig.engineConfig
+        stateLock.lock()
+        cachedConfig = cfg
+        cachedBypassPorts = cfg.bypassPortSet
+        stateLock.unlock()
         applyRuntimeFlags(
             licensed: AppGroupConfig.isLicensed,
             freeze: AppGroupConfig.isFreezeOn,
@@ -347,13 +361,15 @@ final class LocalSocks5Server {
     }
 
     private func startGhostPulseIfNeeded() {
+        let (cfg, _) = currentConfigSnapshot()
         stateLock.lock()
         defer { stateLock.unlock() }
         guard ghostPulseTimer == nil else { return }
 
         ghostPulseActive = true
+        guard cfg.ghostPulseEnabled else { return }
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInitiated))
-        timer.schedule(deadline: .now() + .milliseconds(650))
+        timer.schedule(deadline: .now() + .milliseconds(cfg.ghostHoldMs))
         timer.setEventHandler { [weak self] in
             self?.stepGhostPulse()
         }
@@ -374,6 +390,11 @@ final class LocalSocks5Server {
             stopGhostPulse()
             return
         }
+        let (cfg, _) = currentConfigSnapshot()
+        if !cfg.ghostPulseEnabled {
+            ghostPulseActive = true
+            return
+        }
         if cachedFreeze || cachedTelekill {
             ghostPulseActive = true
             scheduleNextGhostStep(ms: 250)
@@ -386,7 +407,7 @@ final class LocalSocks5Server {
             flushHeldOutboundBurst()
             flushHeldInbound()
         }
-        scheduleNextGhostStep(ms: nextHold ? 650 : 180)
+        scheduleNextGhostStep(ms: nextHold ? cfg.ghostHoldMs : cfg.ghostReleaseMs)
     }
 
     private func scheduleNextGhostStep(ms: Int) {
@@ -409,24 +430,28 @@ final class LocalSocks5Server {
 
     private func shouldHoldOutboundUdp(dstPort: UInt16, payloadLen: Int) -> Bool {
         if !shouldBufferOutbound() { return false }
-        if dstPort < 10000 || Self.bypassPorts.contains(dstPort) { return false }
-        if cachedFreeze { return payloadLen >= 24 }
-        if cachedTelekill { return payloadLen >= 40 }
-        if cachedGhost { return (45...68).contains(payloadLen) }
+        let (cfg, bypass) = currentConfigSnapshot()
+        if dstPort < cfg.minGamePort || bypass.contains(dstPort) { return false }
+        if cachedFreeze { return payloadLen >= cfg.freezeMinOutLen }
+        if cachedTelekill { return payloadLen >= cfg.teleMinOutLen }
+        if cachedGhost { return (cfg.ghostMinOutLen...cfg.ghostMaxOutLen).contains(payloadLen) }
         return false
     }
 
     private func shouldHoldInboundUdp(srcPort: UInt16, payloadLen: Int) -> Bool {
         if !cachedLicensed || !cachedFreeze { return false }
-        if srcPort < 10000 || Self.bypassPorts.contains(srcPort) { return false }
-        return payloadLen >= 24
+        let (cfg, bypass) = currentConfigSnapshot()
+        guard cfg.freezeHoldInbound else { return false }
+        if srcPort < cfg.minGamePort || bypass.contains(srcPort) { return false }
+        return payloadLen >= cfg.freezeMinInLen
     }
 
     private func shouldDropInboundCorrection(srcPort: UInt16, payloadLen: Int) -> Bool {
         if !cachedLicensed { return false }
-        if srcPort < 10000 || Self.bypassPorts.contains(srcPort) { return false }
+        let (cfg, bypass) = currentConfigSnapshot()
+        if srcPort < cfg.minGamePort || bypass.contains(srcPort) { return false }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        return nowMs < burstDropInboundUntilMs && (24...90).contains(payloadLen)
+        return nowMs < burstDropInboundUntilMs && (cfg.burstDropMinInLen...cfg.burstDropMaxInLen).contains(payloadLen)
     }
 
     func flushHeldOutboundBurst() {
@@ -456,26 +481,30 @@ final class LocalSocks5Server {
                 self.heldOutbound.removeAll(keepingCapacity: true)
                 self.heldLock.unlock()
 
-                let delayMs: Int64 = chunk.count > 60 ? 4 : 6
+                let (cfg, _) = self.currentConfigSnapshot()
+                let delayMs = Int64(chunk.count > cfg.flushLongThreshold ? cfg.flushDelayLongMs : cfg.flushDelayShortMs)
                 let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-                self.burstDropInboundUntilMs = nowMs + Int64(chunk.count) * delayMs + 400
+                self.burstDropInboundUntilMs = nowMs + Int64(chunk.count) * delayMs + Int64(cfg.burstDropTailMs)
 
                 for pkt in chunk {
                     if !self.running { return }
                     pkt.peer.send(payload: pkt.payload)
-                    usleep(useconds_t(delayMs * 1000))
+                    if delayMs > 0 {
+                        usleep(useconds_t(delayMs * 1000))
+                    }
                 }
             }
         }
     }
 
     func flushHeldInbound() {
+        let (cfg, _) = currentConfigSnapshot()
         heldLock.lock()
         if heldInbound.isEmpty {
             heldLock.unlock()
             return
         }
-        let slice = Array(heldInbound.suffix(24))
+        let slice = Array(heldInbound.suffix(cfg.inboundFlushTailCount))
         heldInbound.removeAll(keepingCapacity: true)
         heldLock.unlock()
 
@@ -1079,8 +1108,9 @@ final class LocalSocks5Server {
                                 payload: data
                             )
                             if owner.shouldHoldInboundUdp(srcPort: srcPort, payloadLen: n) {
+                                let (cfg, _) = owner.currentConfigSnapshot()
                                 owner.heldLock.lock()
-                                if owner.heldInbound.count >= LocalSocks5Server.maxHeldPackets {
+                                if owner.heldInbound.count >= cfg.maxHeldPackets {
                                     owner.heldInbound.removeFirst()
                                 }
                                 owner.heldInbound.append(HeldInbound(relay: session, packetBytes: wrapped))
@@ -1248,8 +1278,9 @@ final class LocalSocks5Server {
                 lock.unlock()
                 return existing
             }
+            let (cfg, _) = owner.currentConfigSnapshot()
             var evicted: UdpPeer?
-            if peers.count >= LocalSocks5Server.maxUdpPeersPerSession,
+            if peers.count >= cfg.maxUdpPeers,
                let oldest = peers.min(by: { $0.value.lastUsed < $1.value.lastUsed }) {
                 evicted = oldest.value
                 peers.removeValue(forKey: oldest.key)
@@ -1329,9 +1360,10 @@ final class LocalSocks5Server {
             let key = UdpPeerKey(atyp: atyp, addrBytes: rawAddr, host: domainHost, port: dstPort)
             guard let peer = getOrCreatePeer(key: key, owner: owner) else { return }
 
+            let (cfg, bypass) = owner.currentConfigSnapshot()
             if owner.shouldHoldOutboundUdp(dstPort: dstPort, payloadLen: payloadLen) {
                 owner.heldLock.lock()
-                if owner.heldOutbound.count >= LocalSocks5Server.maxHeldPackets {
+                if owner.heldOutbound.count >= cfg.maxHeldPackets {
                     owner.heldOutbound.removeFirst()
                 }
                 owner.heldOutbound.append(HeldOutbound(peer: peer, payload: payload, dstPort: dstPort))
@@ -1339,10 +1371,10 @@ final class LocalSocks5Server {
                 return
             }
 
-            if dstPort >= 10000 && !LocalSocks5Server.bypassPorts.contains(dstPort) && payloadLen >= 40 {
+            if cfg.teleHoldOverflow && dstPort >= cfg.minGamePort && !bypass.contains(dstPort) && payloadLen >= cfg.teleMinOutLen {
                 owner.heldLock.lock()
                 if owner.isFlushingOutbound {
-                    if owner.heldOutbound.count < LocalSocks5Server.maxHeldPackets {
+                    if owner.heldOutbound.count < cfg.maxHeldPackets {
                         owner.heldOutbound.append(HeldOutbound(peer: peer, payload: payload, dstPort: dstPort))
                     }
                     owner.heldLock.unlock()

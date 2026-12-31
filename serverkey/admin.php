@@ -1599,6 +1599,76 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
     }
 
     // 10. Cấu hình Kill-Switch / Force Update theo từng Gói App (Bundle ID)
+    elseif ($act === 'update_fakelag_config') {
+        $prevCfg = resolveFakeLagConfig($settings);
+        $parseCsvInts = static function (string $csv): array {
+            $out = [];
+            foreach (explode(',', $csv) as $tok) {
+                $n = intval(trim($tok));
+                if ($n >= 1 && $n <= 65535) {
+                    $out[] = $n;
+                }
+            }
+            return array_values(array_unique($out));
+        };
+        $parseCsvIps = static function (string $csv): array {
+            $out = [];
+            foreach (explode(',', $csv) as $tok) {
+                $s = trim($tok);
+                if ($s !== '' && filter_var($s, FILTER_VALIDATE_IP) !== false) {
+                    $out[] = $s;
+                }
+            }
+            return array_values(array_unique($out));
+        };
+        $nextRaw = [
+            'config_version' => intval($prevCfg['config_version'] ?? 1) + 1,
+            'min_game_port' => intval($_POST['fl_min_game_port'] ?? $prevCfg['min_game_port']),
+            'bypass_ports' => $parseCsvInts((string)($_POST['fl_bypass_ports'] ?? '')),
+            'max_held_packets' => intval($_POST['fl_max_held_packets'] ?? $prevCfg['max_held_packets']),
+            'max_udp_peers' => intval($_POST['fl_max_udp_peers'] ?? $prevCfg['max_udp_peers']),
+            'freeze_min_out_len' => intval($_POST['fl_freeze_min_out_len'] ?? $prevCfg['freeze_min_out_len']),
+            'freeze_hold_inbound' => !empty($_POST['fl_freeze_hold_inbound']),
+            'freeze_min_in_len' => intval($_POST['fl_freeze_min_in_len'] ?? $prevCfg['freeze_min_in_len']),
+            'tele_min_out_len' => intval($_POST['fl_tele_min_out_len'] ?? $prevCfg['tele_min_out_len']),
+            'tele_hold_overflow' => !empty($_POST['fl_tele_hold_overflow']),
+            'ghost_min_out_len' => intval($_POST['fl_ghost_min_out_len'] ?? $prevCfg['ghost_min_out_len']),
+            'ghost_max_out_len' => intval($_POST['fl_ghost_max_out_len'] ?? $prevCfg['ghost_max_out_len']),
+            'ghost_pulse_enabled' => !empty($_POST['fl_ghost_pulse_enabled']),
+            'ghost_hold_ms' => intval($_POST['fl_ghost_hold_ms'] ?? $prevCfg['ghost_hold_ms']),
+            'ghost_release_ms' => intval($_POST['fl_ghost_release_ms'] ?? $prevCfg['ghost_release_ms']),
+            'flush_delay_short_ms' => intval($_POST['fl_flush_delay_short_ms'] ?? $prevCfg['flush_delay_short_ms']),
+            'flush_delay_long_ms' => intval($_POST['fl_flush_delay_long_ms'] ?? $prevCfg['flush_delay_long_ms']),
+            'flush_long_threshold' => intval($_POST['fl_flush_long_threshold'] ?? $prevCfg['flush_long_threshold']),
+            'burst_drop_min_in_len' => intval($_POST['fl_burst_drop_min_in_len'] ?? $prevCfg['burst_drop_min_in_len']),
+            'burst_drop_max_in_len' => intval($_POST['fl_burst_drop_max_in_len'] ?? $prevCfg['burst_drop_max_in_len']),
+            'burst_drop_tail_ms' => intval($_POST['fl_burst_drop_tail_ms'] ?? $prevCfg['burst_drop_tail_ms']),
+            'inbound_flush_tail_count' => intval($_POST['fl_inbound_flush_tail_count'] ?? $prevCfg['inbound_flush_tail_count']),
+            'tunnel_mtu' => intval($_POST['fl_tunnel_mtu'] ?? $prevCfg['tunnel_mtu']),
+            'dns_servers' => $parseCsvIps((string)($_POST['fl_dns_servers'] ?? '')),
+            'force_disable_ipv6' => !empty($_POST['fl_force_disable_ipv6']),
+            'max_session_count' => intval($_POST['fl_max_session_count'] ?? $prevCfg['max_session_count']),
+            'connect_timeout_ms' => intval($_POST['fl_connect_timeout_ms'] ?? $prevCfg['connect_timeout_ms']),
+            'rw_timeout_ms' => intval($_POST['fl_rw_timeout_ms'] ?? $prevCfg['rw_timeout_ms']),
+            'double_press_window_ms' => intval($_POST['fl_double_press_window_ms'] ?? $prevCfg['double_press_window_ms']),
+        ];
+        $settings['fakelag_config'] = resolveFakeLagConfig(['fakelag_config' => $nextRaw]);
+        saveSettings($settings);
+        $verNow = $settings['fakelag_config']['config_version'];
+        addLog('FAKELAG_CONFIG_UPDATE', $actor, "Cập nhật cơ chế FakeLag OTA v{$verNow}");
+        $msg = "Đã cập nhật cơ chế FakeLag OTA v{$verNow}! Các app đang mở hoặc khởi động lại sẽ tự đồng bộ mà không cần build IPA mới.";
+    }
+
+    elseif ($act === 'reset_fakelag_config') {
+        $prevVer = intval($settings['fakelag_config']['config_version'] ?? 1);
+        $defFl = defaultFakeLagConfig();
+        $defFl['config_version'] = $prevVer + 1;
+        $settings['fakelag_config'] = $defFl;
+        saveSettings($settings);
+        addLog('FAKELAG_CONFIG_UPDATE', $actor, "Khôi phục mặc định cơ chế FakeLag OTA v{$defFl['config_version']}");
+        $msg = "Đã khôi phục mặc định cơ chế FakeLag (OTA v{$defFl['config_version']}).";
+    }
+
     elseif ($act === 'upsert_package_policy') {
         $pkgId = trim($_POST['package_id'] ?? '');
         if ($pkgId !== '') {
@@ -2661,7 +2731,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $tabParam = 'usersTab';
     } elseif (in_array($act, ['update_settings', 'reset_master_hwid', 'upload_app_bg', 'reset_app_bg'], true)) {
         $tabParam = 'settingsTab';
-    } elseif (in_array($act, ['update_security_policy', 'toggle_block_file_downloads', 'upsert_package_policy', 'delete_package_policy', 'save_preset_policies', 'upload_custom_preset', 'clone_custom_preset', 'restore_ffth_presets', 'delete_preset', 'delete_presets_bulk', 'restore_bundled_preset', 'restore_all_bundled_presets', 'add_build_manifest', 'toggle_manifest_revoke', 'delete_manifest', 'ban_device', 'unban_device', 'unban_all_devices', 'unban_hash_deny_devices', 'approve_security_device', 'revoke_security_device'], true)) {
+    } elseif (in_array($act, ['update_security_policy', 'toggle_block_file_downloads', 'update_fakelag_config', 'reset_fakelag_config', 'upsert_package_policy', 'delete_package_policy', 'save_preset_policies', 'upload_custom_preset', 'clone_custom_preset', 'restore_ffth_presets', 'delete_preset', 'delete_presets_bulk', 'restore_bundled_preset', 'restore_all_bundled_presets', 'add_build_manifest', 'toggle_manifest_revoke', 'delete_manifest', 'ban_device', 'unban_device', 'unban_all_devices', 'unban_hash_deny_devices', 'approve_security_device', 'revoke_security_device'], true)) {
         $tabParam = 'securityTab';
     }
 
@@ -4632,6 +4702,148 @@ if ($isLoggedIn) {
 
             <?php $renderBlockDownloadCard('securityTab'); ?>
             <?php $renderModSkinPolicyCard('securityTab'); ?>
+            <?php $flCfg = resolveFakeLagConfig($settings); ?>
+
+            <div class="content-card">
+                <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+                    <span class="card-title"><i class="fa-solid fa-sliders"></i> Cấu Hình Cơ Chế & Logic FakeLag OTA (v<?= intval($flCfg['config_version']) ?>)</span>
+                    <form method="POST" style="margin:0;">
+                        <?= csrfField() ?>
+                        <input type="hidden" name="action" value="reset_fakelag_config">
+                        <input type="hidden" name="return_tab" value="securityTab">
+                        <button type="submit" class="btn btn-secondary btn-sm"><i class="fa-solid fa-rotate-left"></i> Khôi phục mặc định</button>
+                    </form>
+                </div>
+                <p style="font-size:12px;color:var(--text-muted);margin-bottom:14px;">
+                    Chỉnh sửa thông số lọc gói tin Freeze / Telekill / Ghost, nhịp pulse Ghost, tốc độ xả burst, cổng game, DNS / MTU / IPv6 rồi lưu — App trên iPhone tự cập nhật qua ServerKey mà <strong>không cần build lại IPA mới</strong>.
+                </p>
+                <form method="POST">
+                    <?= csrfField() ?>
+                    <input type="hidden" name="action" value="update_fakelag_config">
+                    <input type="hidden" name="return_tab" value="securityTab">
+
+                    <div class="form-row">
+                        <div>
+                            <label class="form-label">Port Game Thấp Nhất (min_game_port)</label>
+                            <input type="number" name="fl_min_game_port" class="form-input" value="<?= intval($flCfg['min_game_port']) ?>" min="1" max="65535">
+                        </div>
+                        <div>
+                            <label class="form-label">Port Miễn Trừ Web/DNS (bypass_ports, cách nhau dấu phẩy)</label>
+                            <input type="text" name="fl_bypass_ports" class="form-input" value="<?= htmlspecialchars(implode(', ', $flCfg['bypass_ports'])) ?>">
+                        </div>
+                        <div>
+                            <label class="form-label">Số Gói Giữ Tối Đa (max_held_packets)</label>
+                            <input type="number" name="fl_max_held_packets" class="form-input" value="<?= intval($flCfg['max_held_packets']) ?>" min="50" max="4000">
+                        </div>
+                        <div>
+                            <label class="form-label">UDP Peers Tối Đa (max_udp_peers)</label>
+                            <input type="number" name="fl_max_udp_peers" class="form-input" value="<?= intval($flCfg['max_udp_peers']) ?>" min="16" max="512">
+                        </div>
+                    </div>
+
+                    <div class="form-row">
+                        <div>
+                            <label class="form-label">Freeze Min Outbound (bytes)</label>
+                            <input type="number" name="fl_freeze_min_out_len" class="form-input" value="<?= intval($flCfg['freeze_min_out_len']) ?>" min="0" max="1500">
+                        </div>
+                        <div>
+                            <label class="form-label">Freeze Min Inbound (bytes)</label>
+                            <input type="number" name="fl_freeze_min_in_len" class="form-input" value="<?= intval($flCfg['freeze_min_in_len']) ?>" min="0" max="1500">
+                        </div>
+                        <div>
+                            <label class="form-label">Freeze Giữ Chiều Về (Inbound)</label>
+                            <label style="display:flex;align-items:center;gap:8px;padding:10px 12px;background:var(--bg-input);border-radius:var(--radius-md);border:1px solid rgba(255,255,255,0.1);cursor:pointer;">
+                                <input type="checkbox" name="fl_freeze_hold_inbound" value="1" <?= !empty($flCfg['freeze_hold_inbound']) ? 'checked' : '' ?>>
+                                <span>Bật giữ gói Inbound khi Freeze</span>
+                            </label>
+                        </div>
+                        <div>
+                            <label class="form-label">Telekill Min Outbound (bytes)</label>
+                            <input type="number" name="fl_tele_min_out_len" class="form-input" value="<?= intval($flCfg['tele_min_out_len']) ?>" min="0" max="1500">
+                        </div>
+                    </div>
+
+                    <div class="form-row">
+                        <div>
+                            <label class="form-label">Ghost Min Outbound (bytes)</label>
+                            <input type="number" name="fl_ghost_min_out_len" class="form-input" value="<?= intval($flCfg['ghost_min_out_len']) ?>" min="0" max="1500">
+                        </div>
+                        <div>
+                            <label class="form-label">Ghost Max Outbound (bytes)</label>
+                            <input type="number" name="fl_ghost_max_out_len" class="form-input" value="<?= intval($flCfg['ghost_max_out_len']) ?>" min="0" max="1500">
+                        </div>
+                        <div>
+                            <label class="form-label">Ghost Giữ / Thả Nhịp (ms)</label>
+                            <div style="display:flex;gap:6px;">
+                                <input type="number" name="fl_ghost_hold_ms" class="form-input" value="<?= intval($flCfg['ghost_hold_ms']) ?>" min="50" max="10000" title="Hold ms">
+                                <input type="number" name="fl_ghost_release_ms" class="form-input" value="<?= intval($flCfg['ghost_release_ms']) ?>" min="20" max="5000" title="Release ms">
+                            </div>
+                        </div>
+                        <div>
+                            <label class="form-label">Chế Độ Nhịp Ghost Pulse</label>
+                            <label style="display:flex;align-items:center;gap:8px;padding:10px 12px;background:var(--bg-input);border-radius:var(--radius-md);border:1px solid rgba(255,255,255,0.1);cursor:pointer;">
+                                <input type="checkbox" name="fl_ghost_pulse_enabled" value="1" <?= !empty($flCfg['ghost_pulse_enabled']) ? 'checked' : '' ?>>
+                                <span>Tự nhả/giữ theo nhịp (tắt = giữ liên tục)</span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <div class="form-row">
+                        <div>
+                            <label class="form-label">Xả Burst Ngắn / Dài (ms) & Ngưỡng</label>
+                            <div style="display:flex;gap:6px;">
+                                <input type="number" name="fl_flush_delay_short_ms" class="form-input" value="<?= intval($flCfg['flush_delay_short_ms']) ?>" min="0" max="100" title="Delay ngắn ms">
+                                <input type="number" name="fl_flush_delay_long_ms" class="form-input" value="<?= intval($flCfg['flush_delay_long_ms']) ?>" min="0" max="100" title="Delay dài ms">
+                                <input type="number" name="fl_flush_long_threshold" class="form-input" value="<?= intval($flCfg['flush_long_threshold']) ?>" min="1" max="1000" title="Ngưỡng gói dài">
+                            </div>
+                        </div>
+                        <div>
+                            <label class="form-label">Lọc Bỏ Inbound Sau Burst (min..max bytes / tail ms)</label>
+                            <div style="display:flex;gap:6px;">
+                                <input type="number" name="fl_burst_drop_min_in_len" class="form-input" value="<?= intval($flCfg['burst_drop_min_in_len']) ?>" min="0" max="1500">
+                                <input type="number" name="fl_burst_drop_max_in_len" class="form-input" value="<?= intval($flCfg['burst_drop_max_in_len']) ?>" min="0" max="1500">
+                                <input type="number" name="fl_burst_drop_tail_ms" class="form-input" value="<?= intval($flCfg['burst_drop_tail_ms']) ?>" min="0" max="5000">
+                            </div>
+                        </div>
+                        <div>
+                            <label class="form-label">Giữ Gói Đuôi Inbound / Nhấn Đúp Phím (ms)</label>
+                            <div style="display:flex;gap:6px;">
+                                <input type="number" name="fl_inbound_flush_tail_count" class="form-input" value="<?= intval($flCfg['inbound_flush_tail_count']) ?>" min="1" max="200">
+                                <input type="number" name="fl_double_press_window_ms" class="form-input" value="<?= intval($flCfg['double_press_window_ms']) ?>" min="120" max="800">
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="form-row">
+                        <div>
+                            <label class="form-label">VPN MTU (1280..1500)</label>
+                            <input type="number" name="fl_tunnel_mtu" class="form-input" value="<?= intval($flCfg['tunnel_mtu']) ?>" min="1280" max="1500">
+                        </div>
+                        <div>
+                            <label class="form-label">DNS VPN (cách nhau dấu phẩy)</label>
+                            <input type="text" name="fl_dns_servers" class="form-input" value="<?= htmlspecialchars(implode(', ', $flCfg['dns_servers'])) ?>">
+                        </div>
+                        <div>
+                            <label class="form-label">Max Session / Connect ms / RW ms</label>
+                            <div style="display:flex;gap:6px;">
+                                <input type="number" name="fl_max_session_count" class="form-input" value="<?= intval($flCfg['max_session_count']) ?>" min="32" max="1024">
+                                <input type="number" name="fl_connect_timeout_ms" class="form-input" value="<?= intval($flCfg['connect_timeout_ms']) ?>" min="2000" max="60000">
+                                <input type="number" name="fl_rw_timeout_ms" class="form-input" value="<?= intval($flCfg['rw_timeout_ms']) ?>" min="10000" max="300000">
+                            </div>
+                        </div>
+                        <div>
+                            <label class="form-label">Tắt IPv6 Cứng Trên Tunnel (Fix mạng kén)</label>
+                            <label style="display:flex;align-items:center;gap:8px;padding:10px 12px;background:var(--bg-input);border-radius:var(--radius-md);border:1px solid rgba(255,255,255,0.1);cursor:pointer;">
+                                <input type="checkbox" name="fl_force_disable_ipv6" value="1" <?= !empty($flCfg['force_disable_ipv6']) ? 'checked' : '' ?>>
+                                <span>Buộc chỉ dùng IPv4 trên VPN</span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <input type="hidden" name="fl_tele_hold_overflow" value="1">
+                    <button type="submit" class="btn btn-primary"><i class="fa-solid fa-cloud-arrow-up"></i> Lưu & Đẩy Cơ Chế FakeLag Xuống App</button>
+                </form>
+            </div>
 
             <div class="content-card">
                 <div class="card-header">

@@ -377,6 +377,112 @@ function writeJsonFile($path, $data) {
     });
 }
 
+function defaultFakeLagConfig(): array {
+    return [
+        'config_version' => 1,
+        'min_game_port' => 10000,
+        'bypass_ports' => [53, 80, 123, 443, 853, 1900, 5353, 8080, 8443],
+        'max_held_packets' => 800,
+        'max_udp_peers' => 96,
+        'freeze_min_out_len' => 24,
+        'freeze_hold_inbound' => true,
+        'freeze_min_in_len' => 24,
+        'tele_min_out_len' => 40,
+        'tele_hold_overflow' => true,
+        'ghost_min_out_len' => 45,
+        'ghost_max_out_len' => 68,
+        'ghost_pulse_enabled' => true,
+        'ghost_hold_ms' => 650,
+        'ghost_release_ms' => 180,
+        'flush_delay_short_ms' => 6,
+        'flush_delay_long_ms' => 4,
+        'flush_long_threshold' => 60,
+        'burst_drop_min_in_len' => 24,
+        'burst_drop_max_in_len' => 90,
+        'burst_drop_tail_ms' => 400,
+        'inbound_flush_tail_count' => 24,
+        'tunnel_mtu' => 1500,
+        'dns_servers' => ['8.8.8.8', '1.1.1.1'],
+        'force_disable_ipv6' => false,
+        'max_session_count' => 128,
+        'connect_timeout_ms' => 10000,
+        'rw_timeout_ms' => 60000,
+        'double_press_window_ms' => 280,
+    ];
+}
+
+function resolveFakeLagConfig(array $settings): array {
+    $def = defaultFakeLagConfig();
+    $raw = (isset($settings['fakelag_config']) && is_array($settings['fakelag_config']))
+        ? $settings['fakelag_config']
+        : [];
+    $clamp = static fn($v, int $min, int $max, int $fallback): int =>
+        max($min, min($max, is_numeric($v) ? intval($v) : $fallback));
+
+    $bypassPorts = $def['bypass_ports'];
+    if (isset($raw['bypass_ports']) && is_array($raw['bypass_ports'])) {
+        $parsed = [];
+        foreach ($raw['bypass_ports'] as $p) {
+            $pi = intval($p);
+            if ($pi >= 1 && $pi <= 65535) {
+                $parsed[] = $pi;
+            }
+        }
+        $bypassPorts = array_values(array_unique($parsed));
+    }
+
+    $dnsServers = $def['dns_servers'];
+    if (isset($raw['dns_servers']) && is_array($raw['dns_servers'])) {
+        $parsedDns = [];
+        foreach ($raw['dns_servers'] as $d) {
+            $ds = trim((string)$d);
+            if ($ds !== '' && filter_var($ds, FILTER_VALIDATE_IP) !== false) {
+                $parsedDns[] = $ds;
+            }
+        }
+        if (!empty($parsedDns)) {
+            $dnsServers = array_values(array_unique($parsedDns));
+        }
+    }
+
+    $ghostMin = $clamp($raw['ghost_min_out_len'] ?? $def['ghost_min_out_len'], 0, 1500, $def['ghost_min_out_len']);
+    $ghostMax = $clamp($raw['ghost_max_out_len'] ?? $def['ghost_max_out_len'], $ghostMin, 1500, max($ghostMin, $def['ghost_max_out_len']));
+    $burstMin = $clamp($raw['burst_drop_min_in_len'] ?? $def['burst_drop_min_in_len'], 0, 1500, $def['burst_drop_min_in_len']);
+    $burstMax = $clamp($raw['burst_drop_max_in_len'] ?? $def['burst_drop_max_in_len'], $burstMin, 1500, max($burstMin, $def['burst_drop_max_in_len']));
+
+    return [
+        'config_version' => $clamp($raw['config_version'] ?? $def['config_version'], 1, 999999, 1),
+        'min_game_port' => $clamp($raw['min_game_port'] ?? $def['min_game_port'], 1, 65535, $def['min_game_port']),
+        'bypass_ports' => $bypassPorts,
+        'max_held_packets' => $clamp($raw['max_held_packets'] ?? $def['max_held_packets'], 50, 4000, $def['max_held_packets']),
+        'max_udp_peers' => $clamp($raw['max_udp_peers'] ?? $def['max_udp_peers'], 16, 512, $def['max_udp_peers']),
+        'freeze_min_out_len' => $clamp($raw['freeze_min_out_len'] ?? $def['freeze_min_out_len'], 0, 1500, $def['freeze_min_out_len']),
+        'freeze_hold_inbound' => array_key_exists('freeze_hold_inbound', $raw) ? !empty($raw['freeze_hold_inbound']) : $def['freeze_hold_inbound'],
+        'freeze_min_in_len' => $clamp($raw['freeze_min_in_len'] ?? $def['freeze_min_in_len'], 0, 1500, $def['freeze_min_in_len']),
+        'tele_min_out_len' => $clamp($raw['tele_min_out_len'] ?? $def['tele_min_out_len'], 0, 1500, $def['tele_min_out_len']),
+        'tele_hold_overflow' => array_key_exists('tele_hold_overflow', $raw) ? !empty($raw['tele_hold_overflow']) : $def['tele_hold_overflow'],
+        'ghost_min_out_len' => $ghostMin,
+        'ghost_max_out_len' => $ghostMax,
+        'ghost_pulse_enabled' => array_key_exists('ghost_pulse_enabled', $raw) ? !empty($raw['ghost_pulse_enabled']) : $def['ghost_pulse_enabled'],
+        'ghost_hold_ms' => $clamp($raw['ghost_hold_ms'] ?? $def['ghost_hold_ms'], 50, 10000, $def['ghost_hold_ms']),
+        'ghost_release_ms' => $clamp($raw['ghost_release_ms'] ?? $def['ghost_release_ms'], 20, 5000, $def['ghost_release_ms']),
+        'flush_delay_short_ms' => $clamp($raw['flush_delay_short_ms'] ?? $def['flush_delay_short_ms'], 0, 100, $def['flush_delay_short_ms']),
+        'flush_delay_long_ms' => $clamp($raw['flush_delay_long_ms'] ?? $def['flush_delay_long_ms'], 0, 100, $def['flush_delay_long_ms']),
+        'flush_long_threshold' => $clamp($raw['flush_long_threshold'] ?? $def['flush_long_threshold'], 1, 1000, $def['flush_long_threshold']),
+        'burst_drop_min_in_len' => $burstMin,
+        'burst_drop_max_in_len' => $burstMax,
+        'burst_drop_tail_ms' => $clamp($raw['burst_drop_tail_ms'] ?? $def['burst_drop_tail_ms'], 0, 5000, $def['burst_drop_tail_ms']),
+        'inbound_flush_tail_count' => $clamp($raw['inbound_flush_tail_count'] ?? $def['inbound_flush_tail_count'], 1, 200, $def['inbound_flush_tail_count']),
+        'tunnel_mtu' => $clamp($raw['tunnel_mtu'] ?? $def['tunnel_mtu'], 1280, 1500, $def['tunnel_mtu']),
+        'dns_servers' => $dnsServers,
+        'force_disable_ipv6' => !empty($raw['force_disable_ipv6']),
+        'max_session_count' => $clamp($raw['max_session_count'] ?? $def['max_session_count'], 32, 1024, $def['max_session_count']),
+        'connect_timeout_ms' => $clamp($raw['connect_timeout_ms'] ?? $def['connect_timeout_ms'], 2000, 60000, $def['connect_timeout_ms']),
+        'rw_timeout_ms' => $clamp($raw['rw_timeout_ms'] ?? $def['rw_timeout_ms'], 10000, 300000, $def['rw_timeout_ms']),
+        'double_press_window_ms' => $clamp($raw['double_press_window_ms'] ?? $def['double_press_window_ms'], 120, 800, $def['double_press_window_ms']),
+    ];
+}
+
 function getSettings(): array {
     $defaults = [
         'app_name' => 'PHUCVN',
@@ -418,9 +524,11 @@ function getSettings(): array {
         'app_bg_sha256' => '',
         'app_bg_external_url' => '',
         'app_bg_updated_at' => 0,
+        'fakelag_config' => defaultFakeLagConfig(),
     ];
     $current = readJsonFile(SETTINGS_FILE, []);
     $merged = array_merge($defaults, $current);
+    $merged['fakelag_config'] = resolveFakeLagConfig($merged);
     if (!isset($merged['preset_policies']) || !is_array($merged['preset_policies'])) {
         $merged['preset_policies'] = [];
     }

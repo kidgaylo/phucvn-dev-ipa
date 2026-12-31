@@ -1,6 +1,134 @@
 import Darwin
 import Foundation
 
+enum FakeLagButtonAction: String, CaseIterable, Identifiable, Codable {
+    case none = "none"
+    case freeze = "freeze"
+    case telekill = "telekill"
+    case ghost = "ghost"
+    case disableAll = "disable_all"
+    case toggleVpn = "toggle_vpn"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .none: return "Không gán"
+        case .freeze: return "Freeze (Đóng băng)"
+        case .telekill: return "Telekill"
+        case .ghost: return "Ghost (Tàng hình)"
+        case .disableAll: return "Tắt tất cả (Xả đam)"
+        case .toggleVpn: return "Bật / Tắt VPN"
+        }
+    }
+}
+
+enum VolumeButtonSlot: String, CaseIterable, Identifiable {
+    case volumeUp = "vol_up"
+    case volumeDown = "vol_down"
+    case doubleVolumeUp = "vol_double_up"
+    case doubleVolumeDown = "vol_double_down"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .volumeUp: return "Nút Tăng Âm Lượng (+)"
+        case .volumeDown: return "Nút Giảm Âm Lượng (-)"
+        case .doubleVolumeUp: return "Nhấn đúp Tăng (++)"
+        case .doubleVolumeDown: return "Nhấn đúp Giảm (--)"
+        }
+    }
+}
+
+struct FakeLagEngineConfig: Codable, Equatable {
+    var configVersion: Int = 1
+    var minGamePort: UInt16 = 10000
+    var bypassPorts: [UInt16] = [53, 80, 123, 443, 853, 1900, 5353, 8080, 8443]
+    var maxHeldPackets: Int = 800
+    var maxUdpPeers: Int = 96
+    var freezeMinOutLen: Int = 24
+    var freezeHoldInbound: Bool = true
+    var freezeMinInLen: Int = 24
+    var teleMinOutLen: Int = 40
+    var teleHoldOverflow: Bool = true
+    var ghostMinOutLen: Int = 45
+    var ghostMaxOutLen: Int = 68
+    var ghostPulseEnabled: Bool = true
+    var ghostHoldMs: Int = 650
+    var ghostReleaseMs: Int = 180
+    var flushDelayShortMs: Int = 6
+    var flushDelayLongMs: Int = 4
+    var flushLongThreshold: Int = 60
+    var burstDropMinInLen: Int = 24
+    var burstDropMaxInLen: Int = 90
+    var burstDropTailMs: Int = 400
+    var inboundFlushTailCount: Int = 24
+    var tunnelMtu: Int = 1500
+    var dnsServers: [String] = ["8.8.8.8", "1.1.1.1"]
+    var forceDisableIPv6: Bool = false
+    var maxSessionCount: Int = 128
+    var connectTimeoutMs: Int = 10000
+    var rwTimeoutMs: Int = 60000
+    var doublePressWindowMs: Int = 280
+
+    static let defaultConfig = FakeLagEngineConfig()
+
+    var bypassPortSet: Set<UInt16> {
+        Set(bypassPorts)
+    }
+
+    init() {}
+
+    init(from dict: [String: Any]) {
+        func intVal(_ key: String, _ fallback: Int, min lo: Int, max hi: Int) -> Int {
+            let n = (dict[key] as? NSNumber)?.intValue ?? fallback
+            return Swift.max(lo, Swift.min(hi, n))
+        }
+        func boolVal(_ key: String, _ fallback: Bool) -> Bool {
+            if let b = dict[key] as? Bool { return b }
+            if let n = dict[key] as? NSNumber { return n.boolValue }
+            return fallback
+        }
+
+        configVersion = intVal("config_version", 1, min: 1, max: 999_999)
+        minGamePort = UInt16(intVal("min_game_port", 10000, min: 1, max: 65535))
+        if let portsArr = dict["bypass_ports"] as? [NSNumber] {
+            let filtered = portsArr.map(\.intValue).filter { $0 >= 1 && $0 <= 65535 }.map { UInt16($0) }
+            bypassPorts = filtered
+        }
+        maxHeldPackets = intVal("max_held_packets", 800, min: 50, max: 4000)
+        maxUdpPeers = intVal("max_udp_peers", 96, min: 16, max: 512)
+        freezeMinOutLen = intVal("freeze_min_out_len", 24, min: 0, max: 1500)
+        freezeHoldInbound = boolVal("freeze_hold_inbound", true)
+        freezeMinInLen = intVal("freeze_min_in_len", 24, min: 0, max: 1500)
+        teleMinOutLen = intVal("tele_min_out_len", 40, min: 0, max: 1500)
+        teleHoldOverflow = boolVal("tele_hold_overflow", true)
+        ghostMinOutLen = intVal("ghost_min_out_len", 45, min: 0, max: 1500)
+        ghostMaxOutLen = intVal("ghost_max_out_len", 68, min: ghostMinOutLen, max: 1500)
+        ghostPulseEnabled = boolVal("ghost_pulse_enabled", true)
+        ghostHoldMs = intVal("ghost_hold_ms", 650, min: 50, max: 10000)
+        ghostReleaseMs = intVal("ghost_release_ms", 180, min: 20, max: 5000)
+        flushDelayShortMs = intVal("flush_delay_short_ms", 6, min: 0, max: 100)
+        flushDelayLongMs = intVal("flush_delay_long_ms", 4, min: 0, max: 100)
+        flushLongThreshold = intVal("flush_long_threshold", 60, min: 1, max: 1000)
+        burstDropMinInLen = intVal("burst_drop_min_in_len", 24, min: 0, max: 1500)
+        burstDropMaxInLen = intVal("burst_drop_max_in_len", 90, min: burstDropMinInLen, max: 1500)
+        burstDropTailMs = intVal("burst_drop_tail_ms", 400, min: 0, max: 5000)
+        inboundFlushTailCount = intVal("inbound_flush_tail_count", 24, min: 1, max: 200)
+        tunnelMtu = intVal("tunnel_mtu", 1500, min: 1280, max: 1500)
+        if let dnsArr = dict["dns_servers"] as? [String] {
+            let cleanDns = dnsArr.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            if !cleanDns.isEmpty { dnsServers = cleanDns }
+        }
+        forceDisableIPv6 = boolVal("force_disable_ipv6", false)
+        maxSessionCount = intVal("max_session_count", 128, min: 32, max: 1024)
+        connectTimeoutMs = intVal("connect_timeout_ms", 10000, min: 2000, max: 60000)
+        rwTimeoutMs = intVal("rw_timeout_ms", 60000, min: 10000, max: 300000)
+        doublePressWindowMs = intVal("double_press_window_ms", 280, min: 120, max: 800)
+    }
+}
+
 enum AppGroupConfig {
     static let suiteName = "group.com.phucvn.3105"
     static let stateChangedNotification = "com.phucvn.fakelag.stateChanged" as CFString
@@ -32,6 +160,78 @@ enum AppGroupConfig {
         static let isTunnelRunning = "vpn_tunnel_running"
         static let volumeToggleEnabled = "vol_toggle_enabled"
         static let volumePreset = "vol_preset"
+        static let volumeUpAction = "btn_vol_up_action"
+        static let volumeDownAction = "btn_vol_down_action"
+        static let volumeDoubleUpAction = "btn_vol_double_up_action"
+        static let volumeDoubleDownAction = "btn_vol_double_down_action"
+        static let engineConfigJson = "fakelag_ota_engine_config_v1"
+    }
+
+    static var engineConfig: FakeLagEngineConfig {
+        get {
+            guard let data = defaults.data(forKey: Keys.engineConfigJson),
+                  let decoded = try? JSONDecoder().decode(FakeLagEngineConfig.self, from: data) else {
+                return .defaultConfig
+            }
+            return decoded
+        }
+        set {
+            guard let data = try? JSONEncoder().encode(newValue) else { return }
+            defaults.set(data, forKey: Keys.engineConfigJson)
+            defaults.synchronize()
+            DarwinNotifier.postStateChanged()
+        }
+    }
+
+    static func applyServerEngineConfig(_ dict: [String: Any]?) {
+        guard let dict, !dict.isEmpty else { return }
+        let next = FakeLagEngineConfig(from: dict)
+        if engineConfig != next {
+            engineConfig = next
+        }
+    }
+
+    static func buttonAction(for slot: VolumeButtonSlot) -> FakeLagButtonAction {
+        let key: String
+        let fallback: FakeLagButtonAction
+        switch slot {
+        case .volumeUp:
+            key = Keys.volumeUpAction
+            fallback = .freeze
+        case .volumeDown:
+            key = Keys.volumeDownAction
+            fallback = .telekill
+        case .doubleVolumeUp:
+            key = Keys.volumeDoubleUpAction
+            fallback = .ghost
+        case .doubleVolumeDown:
+            key = Keys.volumeDoubleDownAction
+            fallback = .disableAll
+        }
+        guard let raw = defaults.string(forKey: key),
+              let parsed = FakeLagButtonAction(rawValue: raw) else {
+            return fallback
+        }
+        return parsed
+    }
+
+    static func setButtonAction(_ action: FakeLagButtonAction, for slot: VolumeButtonSlot) {
+        let key: String
+        switch slot {
+        case .volumeUp: key = Keys.volumeUpAction
+        case .volumeDown: key = Keys.volumeDownAction
+        case .doubleVolumeUp: key = Keys.volumeDoubleUpAction
+        case .doubleVolumeDown: key = Keys.volumeDoubleDownAction
+        }
+        defaults.set(action.rawValue, forKey: key)
+        defaults.synchronize()
+    }
+
+    static func resetButtonActionsToDefaults() {
+        setButtonAction(.freeze, for: .volumeUp)
+        setButtonAction(.telekill, for: .volumeDown)
+        setButtonAction(.ghost, for: .doubleVolumeUp)
+        setButtonAction(.disableAll, for: .doubleVolumeDown)
     }
 
     static var isLicensed: Bool {

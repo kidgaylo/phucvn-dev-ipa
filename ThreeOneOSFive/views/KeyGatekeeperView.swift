@@ -237,6 +237,10 @@ final class KeyAuthManager: ObservableObject {
                     sha256: resp.appBgSHA256
                 )
             }
+            if let flCfg = resp.fakeLagConfig {
+                AppGroupConfig.applyServerEngineConfig(flCfg)
+                VolumeButtonController.shared.doublePressWindowSeconds = Double(AppGroupConfig.engineConfig.doublePressWindowMs) / 1000.0
+            }
 
             if let terminalPhase = self.terminalPhase(from: resp) {
                 self.lockSessionOnly()
@@ -287,6 +291,10 @@ final class KeyAuthManager: ObservableObject {
                 sha256: resp.appBgSHA256
             )
         }
+        if let flCfg = resp.fakeLagConfig {
+            AppGroupConfig.applyServerEngineConfig(flCfg)
+            VolumeButtonController.shared.doublePressWindowSeconds = Double(AppGroupConfig.engineConfig.doublePressWindowMs) / 1000.0
+        }
 
         if let terminalPhase = terminalPhase(from: resp) {
             lockSessionOnly()
@@ -304,6 +312,7 @@ final class KeyAuthManager: ObservableObject {
         if isAuthorized {
             KeychainLicenseVault.saveLicenseKey(key)
             SecCoreBridge.shared.setActiveTicket(resp.ticket)
+            AppGroupConfig.isLicensed = true
             PatchProjectStore.recordVerifiedAuthorization(
                 modSkinAllowed: resp.license?.modSkin3DAllowed == true
             )
@@ -382,6 +391,10 @@ final class KeyAuthManager: ObservableObject {
                 sha256: resp.appBgSHA256
             )
         }
+        if let flCfg = resp.fakeLagConfig {
+            AppGroupConfig.applyServerEngineConfig(flCfg)
+            VolumeButtonController.shared.doublePressWindowSeconds = Double(AppGroupConfig.engineConfig.doublePressWindowMs) / 1000.0
+        }
 
         if let terminalPhase = terminalPhase(from: resp) {
             lockSessionOnly()
@@ -398,6 +411,7 @@ final class KeyAuthManager: ObservableObject {
 
         if stillValid {
             SecCoreBridge.shared.setActiveTicket(resp.ticket)
+            AppGroupConfig.isLicensed = true
             PatchProjectStore.recordVerifiedAuthorization(
                 modSkinAllowed: resp.license?.modSkin3DAllowed == true
             )
@@ -503,6 +517,9 @@ final class KeyAuthManager: ObservableObject {
         PatchProjectStore.invalidateVerifiedAuthorization()
         SecCoreBridge.shared.setRuntimeCrashEnforcementArmed(false)
         SecCoreBridge.shared.wipeSession()
+        AppGroupConfig.isLicensed = false
+        AppGroupConfig.disableAllModes()
+        VolumeButtonController.shared.stopMonitoring()
         licenseInfo = nil
         licenseExpiresAt = nil
     }

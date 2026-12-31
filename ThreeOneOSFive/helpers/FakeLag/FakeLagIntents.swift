@@ -27,7 +27,7 @@ struct ToggleFreezeIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         guard AppGroupConfig.isLicensed else {
-            return .result(dialog: "Vui lòng đăng nhập Key trong FAKELAG PC trước.")
+            return .result(dialog: "Vui lòng kích hoạt Key trong EVEREST TECH trước.")
         }
         let next = !AppGroupConfig.isFreezeOn
         AppGroupConfig.isFreezeOn = next
@@ -44,7 +44,7 @@ struct ToggleTelekillIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         guard AppGroupConfig.isLicensed else {
-            return .result(dialog: "Vui lòng đăng nhập Key trong FAKELAG PC trước.")
+            return .result(dialog: "Vui lòng kích hoạt Key trong EVEREST TECH trước.")
         }
         let next = !AppGroupConfig.isTelekillOn
         AppGroupConfig.isTelekillOn = next
@@ -61,7 +61,7 @@ struct ToggleGhostIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         guard AppGroupConfig.isLicensed else {
-            return .result(dialog: "Vui lòng đăng nhập Key trong FAKELAG PC trước.")
+            return .result(dialog: "Vui lòng kích hoạt Key trong EVEREST TECH trước.")
         }
         let next = !AppGroupConfig.isGhostOn
         AppGroupConfig.isGhostOn = next

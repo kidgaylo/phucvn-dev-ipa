@@ -144,6 +144,8 @@ pub struct DecryptedV3Payload {
     #[serde(default)]
     pub preset_statuses: BTreeMap<String, PresetStatusInfo>,
     #[serde(default)]
+    pub fakelag_config: Option<serde_json::Value>,
+    #[serde(default)]
     pub action_authorized: bool,
     #[serde(default)]
     pub action_scope: String,

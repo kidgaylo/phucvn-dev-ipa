@@ -6,6 +6,8 @@ import UIKit
 
 @MainActor
 final class FakeLagController: ObservableObject {
+    static let shared = FakeLagController()
+
     @Published var licenseKeyInput: String = ""
     @Published var hwid: String = ""
     @Published var isCheckingAuth: Bool = false
@@ -26,7 +28,12 @@ final class FakeLagController: ObservableObject {
 
     @Published var volumeToggleEnabled: Bool = AppGroupConfig.volumeToggleEnabled
     @Published var volumePreset: VolumePreset = VolumePreset(rawValue: AppGroupConfig.volumePreset) ?? .freezeTele
-    @Published var lastVolumeTriggerText: String = "Sẵn sàng nhận phím Âm Lượng (+/-)"
+    @Published var volumeUpAction: FakeLagButtonAction = AppGroupConfig.buttonAction(for: .volumeUp)
+    @Published var volumeDownAction: FakeLagButtonAction = AppGroupConfig.buttonAction(for: .volumeDown)
+    @Published var volumeDoubleUpAction: FakeLagButtonAction = AppGroupConfig.buttonAction(for: .doubleVolumeUp)
+    @Published var volumeDoubleDownAction: FakeLagButtonAction = AppGroupConfig.buttonAction(for: .doubleVolumeDown)
+    @Published var otaConfigVersion: Int = AppGroupConfig.engineConfig.configVersion
+    @Published var lastVolumeTriggerText: String = "Sẵn sàng nhận phím Âm Lượng (+/- & nhấn đúp ++/--)"
 
     private var currentLicense: Pkv1Result?
     private var activeKey: String = ""
@@ -37,25 +44,95 @@ final class FakeLagController: ObservableObject {
     private var darwinObserverRegistered = false
     private var lastLoggedStatus: NEVPNStatus?
     private var isDiagInFlight = false
+    private var appLicenseInfo: SecLicenseInfo?
+    private var appLicenseExpiresAt: Date?
 
     init() {
         hwid = Pkv1Auth.getHwid()
-        let saved = KeychainStore.loadLicenseKey()
-        if !saved.isEmpty {
-            licenseKeyInput = saved
-        }
+        isLicensed = AppGroupConfig.isLicensed
         syncStatesFromAppGroup()
         registerDarwinObservers()
         setupVolumeController()
+        if isLicensed {
+            statusMessage = "Đang dùng chung Key bản quyền EVEREST TECH"
+            statusColorHex = "#38EF7D"
+            if volumeToggleEnabled {
+                VolumeButtonController.shared.startMonitoring()
+            }
+        } else {
+            statusMessage = "Vui lòng kích hoạt Key ở màn hình chính EVEREST TECH"
+            statusColorHex = "#EAB308"
+        }
         Task {
             await loadTunnelManager()
-            if !saved.isEmpty {
-                statusMessage = "Đang tự động xác thực Key đã lưu..."
-                statusColorHex = "#EAB308"
-                await login()
-            } else {
-                await initialPing()
+        }
+    }
+
+    func syncWithMainAppSession(
+        isUnlocked: Bool,
+        licenseInfo: SecLicenseInfo?,
+        expiresAt: Date?
+    ) {
+        if isUnlocked {
+            if p3105_rasp_inline_guard() != 0 {
+                isLicensed = false
+                AppGroupConfig.isLicensed = false
+                AppGroupConfig.disableAllModes()
+                VolumeButtonController.shared.stopMonitoring()
+                stopTunnel()
+                statusMessage = "Phát hiện can thiệp bảo mật — đã khóa FakeLag!"
+                statusColorHex = "#EF4444"
+                return
             }
+            appLicenseInfo = licenseInfo
+            appLicenseExpiresAt = expiresAt
+            isLicensed = true
+            AppGroupConfig.isLicensed = true
+            statusMessage = "Đang dùng chung Key bản quyền EVEREST TECH"
+            statusColorHex = "#38EF7D"
+            updateAppExpiryLabel()
+            pushStateViaSession()
+            if volumeToggleEnabled {
+                VolumeButtonController.shared.startMonitoring()
+            }
+        } else {
+            isLicensed = false
+            AppGroupConfig.isLicensed = false
+            AppGroupConfig.disableAllModes()
+            pushStateViaSession()
+            VolumeButtonController.shared.stopMonitoring()
+            stopTunnel()
+            statusMessage = "Vui lòng kích hoạt Key ở màn hình chính EVEREST TECH"
+            statusColorHex = "#EAB308"
+            expiryText = "Chưa mở khóa Key app"
+            expiryIsError = true
+        }
+    }
+
+    private func updateAppExpiryLabel() {
+        expiryIsError = false
+        if appLicenseInfo?.isPermanent == true {
+            expiryText = "Dùng chung Key EVEREST TECH • Vĩnh viễn"
+            return
+        }
+        if let exp = appLicenseExpiresAt {
+            let remaining = Int64(exp.timeIntervalSinceNow)
+            if remaining <= 0 {
+                expiryText = "Hạn Key: ĐÃ HẾT HẠN"
+                expiryIsError = true
+                return
+            }
+            let days = remaining / 86400
+            let hours = (remaining % 86400) / 3600
+            let mins = (remaining % 3600) / 60
+            let secs = remaining % 60
+            if days > 0 {
+                expiryText = String(format: "Chung Key App • Còn %d Ngày %02d Giờ %02d Phút", days, hours, mins)
+            } else {
+                expiryText = String(format: "Chung Key App • Còn %02d:%02d:%02d", hours, mins, secs)
+            }
+        } else {
+            expiryText = "Đang dùng chung Key EVEREST TECH"
         }
     }
 
@@ -67,9 +144,15 @@ final class FakeLagController: ObservableObject {
     }
 
     private func setupVolumeController() {
-        VolumeButtonController.shared.onVolumeDirectionDetected = { [weak self] isUp in
+        VolumeButtonController.shared.isDoublePressEnabled = { [weak self] isUp in
+            guard let self else { return false }
+            return isUp
+                ? (self.volumeDoubleUpAction != .none)
+                : (self.volumeDoubleDownAction != .none)
+        }
+        VolumeButtonController.shared.onVolumeButtonEvent = { [weak self] isUp, isDouble in
             Task { @MainActor in
-                self?.handleVolumeButton(isUp: isUp)
+                self?.handleVolumeButtonEvent(isUp: isUp, isDouble: isDouble)
             }
         }
     }
@@ -105,6 +188,9 @@ final class FakeLagController: ObservableObject {
         isFreezeOn = AppGroupConfig.isFreezeOn
         isTelekillOn = AppGroupConfig.isTelekillOn
         isGhostOn = AppGroupConfig.isGhostOn
+        let cfg = AppGroupConfig.engineConfig
+        otaConfigVersion = cfg.configVersion
+        VolumeButtonController.shared.doublePressWindowSeconds = Double(cfg.doublePressWindowMs) / 1000.0
         refreshTunnelStatus()
     }
 
@@ -653,39 +739,115 @@ final class FakeLagController: ObservableObject {
         }
     }
 
+    func setVolumeAction(_ action: FakeLagButtonAction, for slot: VolumeButtonSlot) {
+        AppGroupConfig.setButtonAction(action, for: slot)
+        switch slot {
+        case .volumeUp: volumeUpAction = action
+        case .volumeDown: volumeDownAction = action
+        case .doubleVolumeUp: volumeDoubleUpAction = action
+        case .doubleVolumeDown: volumeDoubleDownAction = action
+        }
+    }
+
+    func resetDefaultButtonBindings() {
+        AppGroupConfig.resetButtonActionsToDefaults()
+        volumeUpAction = AppGroupConfig.buttonAction(for: .volumeUp)
+        volumeDownAction = AppGroupConfig.buttonAction(for: .volumeDown)
+        volumeDoubleUpAction = AppGroupConfig.buttonAction(for: .doubleVolumeUp)
+        volumeDoubleDownAction = AppGroupConfig.buttonAction(for: .doubleVolumeDown)
+        lastVolumeTriggerText = "Đã khôi phục mặc định: + Freeze | - Tele | ++ Ghost | -- Tắt hết"
+    }
+
+    func buttonAction(for slot: VolumeButtonSlot) -> FakeLagButtonAction {
+        switch slot {
+        case .volumeUp: return volumeUpAction
+        case .volumeDown: return volumeDownAction
+        case .doubleVolumeUp: return volumeDoubleUpAction
+        case .doubleVolumeDown: return volumeDoubleDownAction
+        }
+    }
+
     func setVolumePreset(_ preset: VolumePreset) {
         volumePreset = preset
         AppGroupConfig.volumePreset = preset.rawValue
     }
 
-    private func handleVolumeButton(isUp: Bool) {
+    private func handleVolumeButtonEvent(isUp: Bool, isDouble: Bool) {
         guard isLicensed, volumeToggleEnabled else { return }
-        switch volumePreset {
-        case .freezeTele:
-            if isUp {
-                toggleFreeze()
-                lastVolumeTriggerText = "Phím (+): Freeze \(isFreezeOn ? "BẬT" : "TẮT")"
-            } else {
-                toggleTelekill()
-                lastVolumeTriggerText = "Phím (-): Telekill \(isTelekillOn ? "BẬT" : "TẮT")"
-            }
-        case .ghostTele:
-            if isUp {
-                toggleGhost()
-                lastVolumeTriggerText = "Phím (+): Ghost \(isGhostOn ? "BẬT" : "TẮT")"
-            } else {
-                toggleTelekill()
-                lastVolumeTriggerText = "Phím (-): Telekill \(isTelekillOn ? "BẬT" : "TẮT")"
-            }
-        case .freezeOnly:
+        let slot: VolumeButtonSlot = isDouble
+            ? (isUp ? .doubleVolumeUp : .doubleVolumeDown)
+            : (isUp ? .volumeUp : .volumeDown)
+        let action = buttonAction(for: slot)
+        let prefix = isDouble ? (isUp ? "Bấm đúp (++):" : "Bấm đúp (--):") : (isUp ? "Phím (+):" : "Phím (-):")
+        executeButtonAction(action, triggerPrefix: prefix)
+    }
+
+    func executeButtonAction(_ action: FakeLagButtonAction, triggerPrefix: String) {
+        switch action {
+        case .none:
+            lastVolumeTriggerText = "\(triggerPrefix) Chưa gán chức năng"
+        case .freeze:
             toggleFreeze()
-            lastVolumeTriggerText = "Phím (\(isUp ? "+" : "-")): Freeze \(isFreezeOn ? "BẬT" : "TẮT")"
-        case .teleOnly:
+            lastVolumeTriggerText = "\(triggerPrefix) Freeze \(isFreezeOn ? "BẬT" : "TẮT")"
+        case .telekill:
             toggleTelekill()
-            lastVolumeTriggerText = "Phím (\(isUp ? "+" : "-")): Telekill \(isTelekillOn ? "BẬT" : "TẮT")"
-        case .ghostOnly:
+            lastVolumeTriggerText = "\(triggerPrefix) Telekill \(isTelekillOn ? "BẬT" : "TẮT")"
+        case .ghost:
             toggleGhost()
-            lastVolumeTriggerText = "Phím (\(isUp ? "+" : "-")): Ghost \(isGhostOn ? "BẬT" : "TẮT")"
+            lastVolumeTriggerText = "\(triggerPrefix) Ghost \(isGhostOn ? "BẬT" : "TẮT")"
+        case .disableAll:
+            disableAllModes()
+            lastVolumeTriggerText = "\(triggerPrefix) Đã tắt toàn bộ (Xả đam)"
+        case .toggleVpn:
+            toggleTunnel()
+            lastVolumeTriggerText = "\(triggerPrefix) Đã chuyển trạng thái VPN"
+        }
+    }
+}
+
+enum FakeLagShortcutRouter {
+    @discardableResult
+    static func handleURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "threeoneosfive",
+              url.host?.lowercased() == "fakelag" else {
+            return false
+        }
+        guard AppGroupConfig.isLicensed else {
+            return true
+        }
+        let actionSlug = url.pathComponents
+            .dropFirst()
+            .first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        switch actionSlug {
+        case "freeze":
+            AppGroupConfig.isFreezeOn.toggle()
+        case "telekill", "tele":
+            AppGroupConfig.isTelekillOn.toggle()
+        case "ghost":
+            AppGroupConfig.isGhostOn.toggle()
+        case "off", "disable", "disable_all":
+            AppGroupConfig.disableAllModes()
+        default:
+            return true
+        }
+        pushStateToTunnelAsync()
+        AudioServicesPlaySystemSound(1104)
+        return true
+    }
+
+    private static func pushStateToTunnelAsync() {
+        let payload = AppGroupConfig.encodedStatePayload()
+        guard !payload.isEmpty else { return }
+        Task {
+            guard let managers = try? await NETunnelProviderManager.loadAllFromPreferences() else { return }
+            let target = managers.first(where: {
+                ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == AppGroupConfig.tunnelBundleId
+            }) ?? managers.first
+            guard let session = target?.connection as? NETunnelProviderSession,
+                  session.status == .connected || session.status == .connecting else { return }
+            try? session.sendProviderMessage(payload) { _ in }
         }
     }
 }

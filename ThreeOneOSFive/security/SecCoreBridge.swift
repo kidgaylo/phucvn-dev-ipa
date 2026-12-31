@@ -65,6 +65,7 @@ struct SecAuthResponse {
     let rawEnvelope: String
     let license: SecLicenseInfo?
     let presetStatuses: [String: SecPresetStatus]
+    let fakeLagConfig: [String: Any]?
     let actionAuthorized: Bool
     let actionScope: String
     let actionPermit: String
@@ -93,6 +94,7 @@ struct SecAuthResponse {
             rawEnvelope: "",
             license: nil,
             presetStatuses: [:],
+            fakeLagConfig: nil,
             actionAuthorized: false,
             actionScope: "",
             actionPermit: "",
@@ -1021,6 +1023,7 @@ final class SecCoreBridge {
             rawEnvelope: (root["raw_envelope"] as? String) ?? "",
             license: license,
             presetStatuses: presets,
+            fakeLagConfig: root["fakelag_config"] as? [String: Any],
             actionAuthorized: (root["action_authorized"] as? Bool) ?? ((root["authorized"] as? Bool) ?? false),
             actionScope: (root["action_scope"] as? String) ?? "",
             actionPermit: (root["action_permit"] as? String) ?? "",

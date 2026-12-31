@@ -591,6 +591,7 @@ final class CoreEngine {
 
         $securityApproved = false;
         $appBgInfo = ['bg_url' => '', 'bg_sha256' => ''];
+        $fakeLagConfig = defaultFakeLagConfig();
         $sendV3 = function (
             string $status,
             string $code,
@@ -604,7 +605,7 @@ final class CoreEngine {
             ?array $license = null,
             array $presetStatuses = [],
             array $extraFields = []
-        ) use ($op, $pkg, $ver, $fpHex, $nonceHex, $nonce24, &$shared, &$securityApproved, &$appBgInfo): array {
+        ) use ($op, $pkg, $ver, $fpHex, $nonceHex, $nonce24, &$shared, &$securityApproved, &$appBgInfo, &$fakeLagConfig): array {
             $sTs = time();
             $sNonce24 = random_bytes(24);
             $sNonceHex = bin2hex($sNonce24);
@@ -629,6 +630,7 @@ final class CoreEngine {
                 'session_token' => $sessToken,
                 'bundle_keys' => (object)$bundleKeys,
                 'preset_statuses' => (object)$presetStatuses,
+                'fakelag_config' => $fakeLagConfig,
                 'action_authorized' => false,
                 'action_scope' => '',
                 'action_permit' => '',
@@ -680,6 +682,7 @@ final class CoreEngine {
         $policy = resolvePackagePolicy($settings, $pkg);
         $presetStatuses = self::resolvePresetPolicies($settings);
         $appBgInfo = resolveAppDefaultBgInfo($settings);
+        $fakeLagConfig = resolveFakeLagConfig($settings);
 
         // 1. Kill-Switch
         if (!$policy['server_open']) {

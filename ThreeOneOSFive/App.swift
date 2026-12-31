@@ -78,6 +78,9 @@ struct ThreeOneOSFiveApp: App {
                         }
                     }
                     .onOpenURL { url in
+                        if FakeLagShortcutRouter.handleURL(url) {
+                            return
+                        }
                         patchDraftCoordinator.presentImport(url)
                     }
                 } else {
@@ -88,12 +91,16 @@ struct ThreeOneOSFiveApp: App {
             }
             .onAppear {
                 keyAuthManager.startIfNeeded()
+                syncFakeLagSharedSession()
                 CustomThemeImageStore.shared.fetchServerDefaultThemeMeta(
                     apiHost: SecCoreBridge.shared.serverApiHost,
                     force: true
                 )
                 syncServerPresetCatalog(force: false)
                 BackgroundMusicPlayer.shared.playIfNeeded()
+            }
+            .onChange(of: keyAuthManager.phase) { _ in
+                syncFakeLagSharedSession()
             }
             .onChange(of: keyAuthManager.presetStatuses) { _ in
                 syncServerPresetCatalog(force: false)
@@ -114,6 +121,21 @@ struct ThreeOneOSFiveApp: App {
             }
             .preferredColorScheme(.dark)
         }
+    }
+
+    private func syncFakeLagSharedSession() {
+        let unlocked: Bool
+        if case .unlocked(let ticket) = keyAuthManager.phase,
+           SecCoreBridge.shared.isActiveTicketValid(ticket) {
+            unlocked = true
+        } else {
+            unlocked = false
+        }
+        FakeLagController.shared.syncWithMainAppSession(
+            isUnlocked: unlocked,
+            licenseInfo: keyAuthManager.licenseInfo,
+            expiresAt: keyAuthManager.licenseExpiresAt
+        )
     }
 
     private func syncServerPresetCatalog(force: Bool) {

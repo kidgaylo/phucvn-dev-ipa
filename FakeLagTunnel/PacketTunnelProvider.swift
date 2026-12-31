@@ -29,7 +29,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
-        recordExtNote("startTunnel bid=\(Bundle.main.bundleIdentifier ?? "nil") grp=\(ExtDiagLog.resolvedAppGroup() ?? "nil")")
+        let otaCfg = AppGroupConfig.engineConfig
+        recordExtNote("startTunnel bid=\(Bundle.main.bundleIdentifier ?? "nil") grp=\(ExtDiagLog.resolvedAppGroup() ?? "nil") ota=v\(otaCfg.configVersion)")
         let server = LocalSocks5Server()
         server.diagProvider = { [weak self] in
             self?.buildDiagnosticsData() ?? Data()
@@ -49,7 +50,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
 
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "198.18.0.1")
-        settings.mtu = 1500
+        settings.mtu = NSNumber(value: otaCfg.tunnelMtu)
 
         let ipv4 = NEIPv4Settings(addresses: ["198.18.0.2"], subnetMasks: ["255.255.255.0"])
         ipv4.includedRoutes = [NEIPv4Route.default()]
@@ -62,7 +63,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         ]
         settings.ipv4Settings = ipv4
 
-        let useIPv6 = !hasPhysicalIPv4Address() && hasGlobalPhysicalIPv6Address()
+        let useIPv6 = !otaCfg.forceDisableIPv6 && !hasPhysicalIPv4Address() && hasGlobalPhysicalIPv6Address()
         ipv6Enabled = useIPv6
         if useIPv6 {
             let ipv6 = NEIPv6Settings(addresses: ["fd88::2"], networkPrefixLengths: [64])
@@ -75,7 +76,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             settings.ipv6Settings = ipv6
         }
 
-        let dns = NEDNSSettings(servers: ["8.8.8.8", "1.1.1.1"])
+        let dns = NEDNSSettings(servers: otaCfg.dnsServers.isEmpty ? ["8.8.8.8", "1.1.1.1"] : otaCfg.dnsServers)
         dns.matchDomains = [""]
         settings.dnsSettings = dns
 
@@ -96,7 +97,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
             let configYaml = """
             tunnel:
-              mtu: 1500
+              mtu: \(otaCfg.tunnelMtu)
             socks5:
               port: \(port)
               address: 127.0.0.1
@@ -104,9 +105,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             misc:
               task-stack-size: 24576
               tcp-buffer-size: 4096
-              max-session-count: 128
-              connect-timeout: 10000
-              read-write-timeout: 60000
+              max-session-count: \(otaCfg.maxSessionCount)
+              connect-timeout: \(otaCfg.connectTimeoutMs)
+              read-write-timeout: \(otaCfg.rwTimeoutMs)
               log-file: stderr
               log-level: error
             """
@@ -265,6 +266,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let freeze = (obj["freeze"] as? Bool) ?? false
         let tele = (obj["tele"] as? Bool) ?? false
         let ghost = (obj["ghost"] as? Bool) ?? false
+        socksServer?.reloadRuntimeFlags()
         socksServer?.applyRuntimeFlags(licensed: lic, freeze: freeze, tele: tele, ghost: ghost)
     }
 

@@ -333,42 +333,58 @@ if ($Mode -eq 'Remote') {
 
     try { [Console]::TreatControlCAsInput = $true } catch {}
     Write-Host "Ket noi thanh cong! Server Time: $($probe.server_time) | Active Bans: $($probe.active_bans)" -ForegroundColor Green
-    Write-Host "Hien thi: Key + Thiet bi iOS + Full HWID + IP | Nhan F12 de tat · Ctrl+C de sao chep an toan.`n" -ForegroundColor DarkCyan
+    Write-Host "Hien thi: Key + Thiet bi iOS + Full HWID + IP | Nhan F12 de tat - Ctrl+C de sao chep an toan.`n" -ForegroundColor DarkCyan
+
+    $seenIds = New-Object 'System.Collections.Generic.HashSet[string]'
+    $getLogSig = {
+        param($it)
+        return "$($it.id)|$($it.ts)|$($it.time)|$($it.type)|$($it.action)|$($it.ip)"
+    }
+    $sortNewestFirst = {
+        param($arr)
+        return @($arr | Sort-Object -Property @{ Expression = { if ($_.ts) { [int64]$_.ts } else { 0 } }; Descending = $true }, @{ Expression = { [string]$_.time }; Descending = $true })
+    }
+
+    foreach ($it in @($probe.logs)) {
+        [void]$seenIds.Add((& $getLogSig $it))
+    }
 
     $initialSource = $probe.everest_logs
     if (-not $initialSource) { $initialSource = $probe.logs }
-    $initialList = @($initialSource) | Where-Object {
+    foreach ($it in @($initialSource)) {
+        [void]$seenIds.Add((& $getLogSig $it))
+    }
+
+    $sortedInitial = & $sortNewestFirst (@($initialSource) | Where-Object {
         $tp0 = if ($_.type) { [string]$_.type } else { [string]$_.action }
         ($tp0 -ne 'PROD_AUTH_OK' -and $tp0 -ne 'PROD_HEARTBEAT_OK')
-    } | Select-Object -First 20
+    })
+    $initialList = @($sortedInitial | Select-Object -First 15)
     [array]::Reverse($initialList)
     foreach ($it in $initialList) {
         $v = Get-LogEntryValues -Item $it
         Write-AlertLine -Entry $v -Beep $false
     }
-
-    $lastSig = ''
-    if ($probe.logs.Count -gt 0) {
-        $top = $probe.logs[0]
-        $lastSig = "$($top.id)|$($top.time)|$($top.type)|$($top.action)|$($top.ip)"
-    }
+    Write-Host "---------------- HET LICH SU CU | DANG CHO SU KIEN MOI TU $($probe.server_time) ----------------" -ForegroundColor DarkGreen
 
     while ($true) {
         if (Wait-MonitorIntervalOrF12 -Seconds 5) { exit 0 }
         try {
             $res = Invoke-Utf8JsonPost -Uri $apiUrl -Headers $headers -BodyObj @{ action = 'live_logs'; limit = 200 }
-            if (-not $res.ok -or -not $res.logs) { continue }
+            if (-not $res.ok) { continue }
+            $combined = @()
+            if ($res.everest_logs) { $combined += @($res.everest_logs) }
+            if ($res.logs) { $combined += @($res.logs) }
             $fresh = @()
-            foreach ($it in $res.logs) {
-                $sig = "$($it.id)|$($it.time)|$($it.type)|$($it.action)|$($it.ip)"
-                if ($sig -eq $lastSig) { break }
-                $fresh += $it
+            foreach ($it in $combined) {
+                $sig = & $getLogSig $it
+                if ($seenIds.Add($sig)) {
+                    $fresh += $it
+                }
             }
             if ($fresh.Count -gt 0) {
-                $top = $res.logs[0]
-                $lastSig = "$($top.id)|$($top.type)|$($top.action)|$($top.ip)"
-                [array]::Reverse($fresh)
-                foreach ($it in $fresh) {
+                $freshOrdered = @($fresh | Sort-Object -Property @{ Expression = { if ($_.ts) { [int64]$_.ts } else { 0 } }; Descending = $false }, @{ Expression = { [string]$_.time }; Descending = $false })
+                foreach ($it in $freshOrdered) {
                     $v = Get-LogEntryValues -Item $it
                     if ($v.Type -eq 'PROD_AUTH_OK' -or $v.Type -eq 'PROD_HEARTBEAT_OK') { continue }
                     Write-AlertLine -Entry $v -Beep $true
@@ -389,7 +405,7 @@ $logFile = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $logFile) { $logFile = Join-Path $root 'serverkey\data\logs.json' }
 
 try { [Console]::TreatControlCAsInput = $true } catch {}
-Write-Host "=== PHUCVN 24/7 LOCAL MONITOR === (Nhan F12 de tat · Ctrl+C de sao chep an toan)" -ForegroundColor Cyan
+Write-Host "=== PHUCVN 24/7 LOCAL MONITOR === (Nhan F12 de tat - Ctrl+C de sao chep an toan)" -ForegroundColor Cyan
 Write-Host "Dang theo doi: $logFile`n" -ForegroundColor Gray
 $seenCount = 0
 while ($true) {
