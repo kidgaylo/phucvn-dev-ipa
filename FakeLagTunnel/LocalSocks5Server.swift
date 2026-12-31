@@ -564,7 +564,7 @@ final class LocalSocks5Server {
                 self.heldLock.unlock()
 
                 let (cfg, _) = self.currentConfigSnapshot()
-                let batchSize = currentGhostOnly ? Int.max : max(1, cfg.teleBurstBatchSize)
+                let batchSize = currentGhostOnly ? max(1, chunk.count) : max(1, cfg.teleBurstBatchSize)
                 let delayMs: Int64 = currentGhostOnly
                     ? 1
                     : Int64(chunk.count > cfg.flushLongThreshold ? cfg.flushDelayLongMs : cfg.flushDelayShortMs)

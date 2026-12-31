@@ -776,6 +776,10 @@ final class FakeLagController: ObservableObject {
         return out
     }
 
+    func lanStateJsonData() -> Data {
+        (try? JSONSerialization.data(withJSONObject: lanStateSnapshot(), options: [])) ?? Data("{}".utf8)
+    }
+
     private func pushStateViaSession() {
         guard let session = manager?.connection as? NETunnelProviderSession,
               session.status == .connected || session.status == .connecting else {
@@ -1183,17 +1187,17 @@ final class FakeLagLanServer {
         }
 
         if path == "/api/state" {
-            let snap = runOnMain { FakeLagController.shared.lanStateSnapshot() }
-            let jsonData = (try? JSONSerialization.data(withJSONObject: snap, options: [])) ?? Data("{}".utf8)
+            let jsonData = runMainJson { FakeLagController.shared.lanStateJsonData() }
             sendHttp(cfd, status: "200 OK", contentType: "application/json; charset=utf-8", body: jsonData)
             return
         }
 
         if path == "/api/action" && (method == "POST" || method == "GET") {
-            let snap = runOnMain { () -> [String: Any] in
+            let actCopy = act
+            let jsonData = runMainJson {
                 let ctrl = FakeLagController.shared
-                guard ctrl.isLicensed else { return ctrl.lanStateSnapshot() }
-                switch act {
+                guard ctrl.isLicensed else { return ctrl.lanStateJsonData() }
+                switch actCopy {
                 case "freeze":
                     ctrl.executeButtonAction(.freeze, triggerPrefix: "Web LAN:")
                 case "telekill":
@@ -1207,9 +1211,8 @@ final class FakeLagLanServer {
                 default:
                     break
                 }
-                return ctrl.lanStateSnapshot()
+                return ctrl.lanStateJsonData()
             }
-            let jsonData = (try? JSONSerialization.data(withJSONObject: snap, options: [])) ?? Data("{}".utf8)
             sendHttp(cfd, status: "200 OK", contentType: "application/json; charset=utf-8", body: jsonData)
             return
         }
@@ -1218,18 +1221,19 @@ final class FakeLagLanServer {
         sendHttp(cfd, status: "200 OK", contentType: "text/html; charset=utf-8", body: Data(html.utf8))
     }
 
-    private func runOnMain<T>(_ work: @MainActor () -> T) -> T {
-        if Thread.isMainThread {
-            return MainActor.assumeIsolated { work() }
-        }
+    private final class SendableDataBox: @unchecked Sendable {
+        var value = Data("{}".utf8)
+    }
+
+    private func runMainJson(_ work: @escaping @MainActor @Sendable () -> Data) -> Data {
+        let box = SendableDataBox()
         let sem = DispatchSemaphore(value: 0)
-        var result: T!
-        DispatchQueue.main.async {
-            result = work()
+        Task { @MainActor in
+            box.value = work()
             sem.signal()
         }
         sem.wait()
-        return result
+        return box.value
     }
 
     private func sendHttp(_ fd: Int32, status: String, contentType: String, body: Data) {
