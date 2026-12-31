@@ -1,5 +1,7 @@
 import AudioToolbox
+import AVFoundation
 import Combine
+import Darwin
 import Foundation
 import NetworkExtension
 import UIKit
@@ -34,6 +36,9 @@ final class FakeLagController: ObservableObject {
     @Published var volumeDoubleDownAction: FakeLagButtonAction = AppGroupConfig.buttonAction(for: .doubleVolumeDown)
     @Published var otaConfigVersion: Int = AppGroupConfig.engineConfig.configVersion
     @Published var lastVolumeTriggerText: String = "Sẵn sàng nhận phím Âm Lượng (+/- & nhấn đúp ++/--)"
+    @Published var lanRemoteEnabled: Bool = AppGroupConfig.lanRemoteEnabled
+    @Published var lanRemoteURL: String = ""
+    @Published var lastDiagSnapshot: [String: Any] = [:]
 
     private var currentLicense: Pkv1Result?
     private var activeKey: String = ""
@@ -79,6 +84,8 @@ final class FakeLagController: ObservableObject {
                 AppGroupConfig.isLicensed = false
                 AppGroupConfig.disableAllModes()
                 VolumeButtonController.shared.stopMonitoring()
+                FakeLagLanServer.shared.stop()
+                lanRemoteURL = ""
                 stopTunnel()
                 statusMessage = "Phát hiện can thiệp bảo mật — đã khóa FakeLag!"
                 statusColorHex = "#EF4444"
@@ -95,12 +102,15 @@ final class FakeLagController: ObservableObject {
             if volumeToggleEnabled {
                 VolumeButtonController.shared.startMonitoring()
             }
+            refreshLanRemoteServerState()
         } else {
             isLicensed = false
             AppGroupConfig.isLicensed = false
             AppGroupConfig.disableAllModes()
             pushStateViaSession()
             VolumeButtonController.shared.stopMonitoring()
+            FakeLagLanServer.shared.stop()
+            lanRemoteURL = ""
             stopTunnel()
             statusMessage = "Vui lòng kích hoạt Key ở màn hình chính EVEREST TECH"
             statusColorHex = "#EAB308"
@@ -543,6 +553,7 @@ final class FakeLagController: ObservableObject {
             }
 
             if let json = resolvedJson {
+                lastDiagSnapshot = json
                 let utunInit = json["utunFdInit"] as? Int ?? -1
                 let utunNow = json["utunFdNow"] as? Int ?? -1
                 let socksPort = json["socksPort"] as? Int ?? 0
@@ -564,8 +575,19 @@ final class FakeLagController: ObservableObject {
                 let lastUdp = (json["lastUdpErr"] as? String) ?? ""
                 let netErr = (json["netErr"] as? String) ?? ""
                 let ipv6 = (json["ipv6"] as? Bool) ?? false
+                let mF = (json["modeFreeze"] as? Bool) == true ? 1 : 0
+                let mT = (json["modeTele"] as? Bool) == true ? 1 : 0
+                let mG = (json["modeGhost"] as? Bool) == true ? 1 : 0
+                let hO = (json["heldOut"] as? Int) ?? 0
+                let hI = (json["heldIn"] as? Int) ?? 0
+                let cF = (json["capFreeze"] as? Int) ?? 0
+                let cT = (json["capTele"] as? Int) ?? 0
+                let cG = (json["capGhost"] as? Int) ?? 0
+                let fl = (json["flushedOut"] as? Int) ?? 0
+                let gp = (json["lastGamePort"] as? Int) ?? 0
+                let gl = (json["lastGameLen"] as? Int) ?? 0
 
-                var summary = "fakelag[\(tag)]: st=\(stateStr) utun=\(utunInit)/\(utunNow) port=\(socksPort) hev=\(hevRuns):\(hevExit) ipv6=\(ipv6) tun=\(upPkts)/\(downPkts) tcp=\(tcpTotal)(ok=\(tcpReady),w=\(tcpWait),f=\(tcpFail)) dns=\(dnsOut)/\(dnsIn) udp=\(udpOut)/\(udpIn)(w=\(udpWait),f=\(udpFail))"
+                var summary = "fakelag[\(tag)]: st=\(stateStr) utun=\(utunInit)/\(utunNow) port=\(socksPort) hev=\(hevRuns):\(hevExit) ipv6=\(ipv6) tun=\(upPkts)/\(downPkts) tcp=\(tcpTotal)(ok=\(tcpReady),w=\(tcpWait),f=\(tcpFail)) dns=\(dnsOut)/\(dnsIn) udp=\(udpOut)/\(udpIn)(w=\(udpWait),f=\(udpFail)) m=F\(mF)/T\(mT)/G\(mG) q=\(hO)/\(hI) cap=\(cF)/\(cT)/\(cG) fl=\(fl) g=\(gp):\(gl)"
                 if !netErr.isEmpty { summary += " netErr=\(netErr)" }
                 if !lastTcp.isEmpty { summary += " tcpErr=\(lastTcp)" }
                 if !lastUdp.isEmpty { summary += " udpErr=\(lastUdp)" }
@@ -683,7 +705,7 @@ final class FakeLagController: ObservableObject {
         AppGroupConfig.isFreezeOn.toggle()
         syncStatesFromAppGroup()
         pushStateViaSession()
-        AudioServicesPlaySystemSound(AppGroupConfig.isFreezeOn ? 1104 : 1105)
+        FakeLagBeepPlayer.shared.play(isOn: AppGroupConfig.isFreezeOn)
     }
 
     func toggleTelekill() {
@@ -691,7 +713,7 @@ final class FakeLagController: ObservableObject {
         AppGroupConfig.isTelekillOn.toggle()
         syncStatesFromAppGroup()
         pushStateViaSession()
-        AudioServicesPlaySystemSound(AppGroupConfig.isTelekillOn ? 1104 : 1105)
+        FakeLagBeepPlayer.shared.play(isOn: AppGroupConfig.isTelekillOn)
     }
 
     func toggleGhost() {
@@ -699,14 +721,59 @@ final class FakeLagController: ObservableObject {
         AppGroupConfig.isGhostOn.toggle()
         syncStatesFromAppGroup()
         pushStateViaSession()
-        AudioServicesPlaySystemSound(AppGroupConfig.isGhostOn ? 1104 : 1105)
+        FakeLagBeepPlayer.shared.play(isOn: AppGroupConfig.isGhostOn)
     }
 
     func disableAllModes() {
         AppGroupConfig.disableAllModes()
         syncStatesFromAppGroup()
         pushStateViaSession()
-        AudioServicesPlaySystemSound(1105)
+        FakeLagBeepPlayer.shared.play(isOn: false)
+    }
+
+    func setLanRemoteEnabled(_ enabled: Bool) {
+        lanRemoteEnabled = enabled
+        AppGroupConfig.lanRemoteEnabled = enabled
+        refreshLanRemoteServerState()
+    }
+
+    func regenerateLanRemoteURL() {
+        _ = AppGroupConfig.regenerateLanRemoteToken()
+        refreshLanRemoteServerState()
+    }
+
+    func refreshLanRemoteServerState() {
+        guard isLicensed, lanRemoteEnabled else {
+            FakeLagLanServer.shared.stop()
+            lanRemoteURL = ""
+            return
+        }
+        if !FakeLagLanServer.shared.isRunning {
+            FakeLagLanServer.shared.start()
+        }
+        lanRemoteURL = FakeLagLanServer.shared.currentShareURL()
+    }
+
+    func lanStateSnapshot() -> [String: Any] {
+        var out: [String: Any] = [
+            "licensed": isLicensed,
+            "vpnConnected": isTunnelConnected,
+            "vpnText": tunnelStatusText,
+            "freeze": isFreezeOn,
+            "telekill": isTelekillOn,
+            "ghost": isGhostOn,
+            "otaVersion": otaConfigVersion,
+            "lastTrigger": lastVolumeTriggerText,
+            "heldOut": (lastDiagSnapshot["heldOut"] as? Int) ?? 0,
+            "capFreeze": (lastDiagSnapshot["capFreeze"] as? Int) ?? 0,
+            "capTele": (lastDiagSnapshot["capTele"] as? Int) ?? 0,
+            "capGhost": (lastDiagSnapshot["capGhost"] as? Int) ?? 0,
+            "flushedOut": (lastDiagSnapshot["flushedOut"] as? Int) ?? 0,
+            "lastGamePort": (lastDiagSnapshot["lastGamePort"] as? Int) ?? 0,
+            "lastGameLen": (lastDiagSnapshot["lastGameLen"] as? Int) ?? 0
+        ]
+        out["diag"] = diagSummary
+        return out
     }
 
     private func pushStateViaSession() {
@@ -832,8 +899,11 @@ enum FakeLagShortcutRouter {
         default:
             return true
         }
+        Task { @MainActor in
+            FakeLagController.shared.syncStatesFromAppGroup()
+            FakeLagBeepPlayer.shared.play(isOn: actionSlug != "off" && actionSlug != "disable" && actionSlug != "disable_all")
+        }
         pushStateToTunnelAsync()
-        AudioServicesPlaySystemSound(1104)
         return true
     }
 
@@ -849,5 +919,422 @@ enum FakeLagShortcutRouter {
                   session.status == .connected || session.status == .connecting else { return }
             try? session.sendProviderMessage(payload) { _ in }
         }
+    }
+}
+
+final class FakeLagBeepPlayer {
+    static let shared = FakeLagBeepPlayer()
+
+    private let onWav: Data
+    private let offWav: Data
+    private var activePlayer: AVAudioPlayer?
+    private let lock = NSLock()
+
+    private init() {
+        onWav = Self.makeDoubleBeepWav(freq1: 1550, freq2: 2150)
+        offWav = Self.makeDoubleBeepWav(freq1: 1700, freq2: 1050)
+    }
+
+    func play(isOn: Bool) {
+        AudioServicesPlaySystemSound(isOn ? 1104 : 1105)
+        let data = isOn ? onWav : offWav
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            do {
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                try session.setActive(true)
+                let player = try AVAudioPlayer(data: data)
+                player.volume = 1.0
+                player.prepareToPlay()
+                player.play()
+                self.lock.lock()
+                self.activePlayer = player
+                self.lock.unlock()
+            } catch {
+                AudioServicesPlaySystemSound(isOn ? 1054 : 1053)
+            }
+        }
+    }
+
+    private static func makeDoubleBeepWav(freq1: Double, freq2: Double) -> Data {
+        let sampleRate = 44_100
+        let tone1Samples = Int(Double(sampleRate) * 0.070)
+        let gapSamples = Int(Double(sampleRate) * 0.045)
+        let tone2Samples = Int(Double(sampleRate) * 0.095)
+        let totalSamples = tone1Samples + gapSamples + tone2Samples
+        let fadeSamples = Int(Double(sampleRate) * 0.004)
+        let amplitude = 29_000.0
+
+        var pcm = Data(capacity: 44 + totalSamples * 2)
+        func appendLE<T: FixedWidthInteger>(_ value: T) {
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { pcm.append(contentsOf: $0) }
+        }
+        let dataBytes = UInt32(totalSamples * 2)
+        pcm.append(contentsOf: "RIFF".utf8)
+        appendLE(UInt32(36) + dataBytes)
+        pcm.append(contentsOf: "WAVE".utf8)
+        pcm.append(contentsOf: "fmt ".utf8)
+        appendLE(UInt32(16))
+        appendLE(UInt16(1))
+        appendLE(UInt16(1))
+        appendLE(UInt32(sampleRate))
+        appendLE(UInt32(sampleRate * 2))
+        appendLE(UInt16(2))
+        appendLE(UInt16(16))
+        pcm.append(contentsOf: "data".utf8)
+        appendLE(dataBytes)
+
+        func writeTone(count: Int, freq: Double) {
+            for i in 0..<count {
+                let envIn = min(1.0, Double(i) / Double(max(1, fadeSamples)))
+                let envOut = min(1.0, Double(count - 1 - i) / Double(max(1, fadeSamples)))
+                let env = min(envIn, envOut)
+                let t = Double(i) / Double(sampleRate)
+                let wave = sin(2.0 * .pi * freq * t) + 0.25 * sin(4.0 * .pi * freq * t)
+                let sample = Int16(max(-32767.0, min(32767.0, (wave / 1.25) * amplitude * env)))
+                appendLE(sample)
+            }
+        }
+
+        writeTone(count: tone1Samples, freq: freq1)
+        for _ in 0..<gapSamples {
+            appendLE(Int16(0))
+        }
+        writeTone(count: tone2Samples, freq: freq2)
+        return pcm
+    }
+}
+
+final class FakeLagLanServer {
+    static let shared = FakeLagLanServer()
+
+    private let lock = NSLock()
+    private var listenFd: Int32 = -1
+    private(set) var port: UInt16 = 0
+    private(set) var isRunning = false
+    private let queue = DispatchQueue(label: "com.phucvn.fakelag.lanhttp", attributes: .concurrent)
+
+    private init() {}
+
+    func start() {
+        lock.lock()
+        if isRunning && listenFd >= 0 {
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+
+        var boundFd: Int32 = -1
+        var boundPort: UInt16 = 0
+        for candidate in Array(UInt16(8765)...UInt16(8775)) + [UInt16(0)] {
+            let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+            if fd < 0 { continue }
+            var yes: Int32 = 1
+            Darwin.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+            Darwin.setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
+
+            var addr = sockaddr_in()
+            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = candidate.bigEndian
+            addr.sin_addr = in_addr(s_addr: INADDR_ANY)
+
+            let bRes = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            if bRes == 0 && Darwin.listen(fd, 32) == 0 {
+                var actual = sockaddr_in()
+                var actualLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+                _ = withUnsafeMutablePointer(to: &actual) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        Darwin.getsockname(fd, $0, &actualLen)
+                    }
+                }
+                boundFd = fd
+                boundPort = UInt16(bigEndian: actual.sin_port)
+                break
+            }
+            Darwin.close(fd)
+        }
+        guard boundFd >= 0 else { return }
+
+        lock.lock()
+        listenFd = boundFd
+        port = boundPort
+        isRunning = true
+        lock.unlock()
+
+        let acceptThread = Thread { [weak self] in
+            self?.acceptLoop()
+        }
+        acceptThread.name = "com.phucvn.fakelag.lanAccept"
+        acceptThread.start()
+    }
+
+    func stop() {
+        lock.lock()
+        isRunning = false
+        let fd = listenFd
+        listenFd = -1
+        port = 0
+        lock.unlock()
+        if fd >= 0 {
+            Darwin.close(fd)
+        }
+    }
+
+    func currentShareURL() -> String {
+        guard isRunning, port > 0 else { return "" }
+        let ip = localWifiIPv4() ?? "127.0.0.1"
+        let token = AppGroupConfig.lanRemoteToken
+        return "http://\(ip):\(port)/?token=\(token)"
+    }
+
+    private func localWifiIPv4() -> String? {
+        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
+        guard Darwin.getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else { return nil }
+        defer { Darwin.freeifaddrs(first) }
+
+        var fallback: String?
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let cur = ptr {
+            let flags = Int32(cur.pointee.ifa_flags)
+            let isUp = (flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING)
+            let isLoopback = (flags & IFF_LOOPBACK) != 0
+            if isUp && !isLoopback,
+               let sa = cur.pointee.ifa_addr,
+               sa.pointee.sa_family == UInt8(AF_INET) {
+                let name = String(cString: cur.pointee.ifa_name)
+                var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                let rc = getnameinfo(sa, socklen_t(sa.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST)
+                if rc == 0 {
+                    let ip = String(cString: host)
+                    if name == "en0" {
+                        return ip
+                    }
+                    if name.hasPrefix("en"), fallback == nil {
+                        fallback = ip
+                    }
+                }
+            }
+            ptr = cur.pointee.ifa_next
+        }
+        return fallback
+    }
+
+    private func acceptLoop() {
+        while true {
+            lock.lock()
+            let active = isRunning
+            let lfd = listenFd
+            lock.unlock()
+            guard active, lfd >= 0 else { break }
+
+            var cAddr = sockaddr_in()
+            var cLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let cfd = withUnsafeMutablePointer(to: &cAddr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.accept(lfd, $0, &cLen)
+                }
+            }
+            if cfd < 0 {
+                usleep(2000)
+                continue
+            }
+            var yes: Int32 = 1
+            Darwin.setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
+            var tv = timeval(tv_sec: 2, tv_usec: 0)
+            Darwin.setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            queue.async { [weak self] in
+                self?.handleClient(cfd)
+            }
+        }
+    }
+
+    private func handleClient(_ cfd: Int32) {
+        defer { Darwin.close(cfd) }
+        var buf = [UInt8](repeating: 0, count: 4096)
+        let n = buf.withUnsafeMutableBytes { ptr in
+            Darwin.recv(cfd, ptr.baseAddress!, ptr.count, 0)
+        }
+        guard n > 0, let raw = String(bytes: buf[0..<n], encoding: .utf8) else { return }
+        let firstLine = raw.split(separator: "\r\n", maxSplits: 1).first
+            ?? raw.split(separator: "\n", maxSplits: 1).first
+            ?? ""
+        let parts = firstLine.split(separator: " ")
+        guard parts.count >= 2 else { return }
+        let method = String(parts[0]).uppercased()
+        let target = String(parts[1])
+        let comps = URLComponents(string: "http://localhost\(target)")
+        let path = comps?.path ?? "/"
+        let queryItems = comps?.queryItems ?? []
+        let queryToken = queryItems.first(where: { $0.name == "token" })?.value ?? ""
+        let act = queryItems.first(where: { $0.name == "act" })?.value ?? ""
+        let expected = AppGroupConfig.lanRemoteToken
+
+        guard !queryToken.isEmpty, queryToken == expected else {
+            let denyHtml = "<!doctype html><meta charset=utf-8><body style='background:#0b0e14;color:#f87171;font-family:system-ui;padding:24px'><h2>Truy cập bị từ chối</h2><p>Hãy copy đúng đường link kèm ?token=... từ màn hình FAKELAG trên iPhone.</p></body>"
+            sendHttp(cfd, status: "403 Forbidden", contentType: "text/html; charset=utf-8", body: Data(denyHtml.utf8))
+            return
+        }
+
+        if path == "/api/state" {
+            let snap = runOnMain { FakeLagController.shared.lanStateSnapshot() }
+            let jsonData = (try? JSONSerialization.data(withJSONObject: snap, options: [])) ?? Data("{}".utf8)
+            sendHttp(cfd, status: "200 OK", contentType: "application/json; charset=utf-8", body: jsonData)
+            return
+        }
+
+        if path == "/api/action" && (method == "POST" || method == "GET") {
+            let snap = runOnMain { () -> [String: Any] in
+                let ctrl = FakeLagController.shared
+                guard ctrl.isLicensed else { return ctrl.lanStateSnapshot() }
+                switch act {
+                case "freeze":
+                    ctrl.executeButtonAction(.freeze, triggerPrefix: "Web LAN:")
+                case "telekill":
+                    ctrl.executeButtonAction(.telekill, triggerPrefix: "Web LAN:")
+                case "ghost":
+                    ctrl.executeButtonAction(.ghost, triggerPrefix: "Web LAN:")
+                case "disable_all":
+                    ctrl.executeButtonAction(.disableAll, triggerPrefix: "Web LAN:")
+                case "toggle_vpn":
+                    ctrl.executeButtonAction(.toggleVpn, triggerPrefix: "Web LAN:")
+                default:
+                    break
+                }
+                return ctrl.lanStateSnapshot()
+            }
+            let jsonData = (try? JSONSerialization.data(withJSONObject: snap, options: [])) ?? Data("{}".utf8)
+            sendHttp(cfd, status: "200 OK", contentType: "application/json; charset=utf-8", body: jsonData)
+            return
+        }
+
+        let html = Self.buildRemoteHtml(token: expected)
+        sendHttp(cfd, status: "200 OK", contentType: "text/html; charset=utf-8", body: Data(html.utf8))
+    }
+
+    private func runOnMain<T>(_ work: @MainActor () -> T) -> T {
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated { work() }
+        }
+        let sem = DispatchSemaphore(value: 0)
+        var result: T!
+        DispatchQueue.main.async {
+            result = work()
+            sem.signal()
+        }
+        sem.wait()
+        return result
+    }
+
+    private func sendHttp(_ fd: Int32, status: String, contentType: String, body: Data) {
+        let header = "HTTP/1.1 \(status)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        _ = writeAll(fd, data: Data(header.utf8))
+        _ = writeAll(fd, data: body)
+    }
+
+    private func writeAll(_ fd: Int32, data: Data) -> Bool {
+        var offset = 0
+        while offset < data.count {
+            let sent = data.withUnsafeBytes { ptr in
+                Darwin.send(fd, ptr.baseAddress!.advanced(by: offset), data.count - offset, 0)
+            }
+            if sent > 0 {
+                offset += sent
+            } else if sent < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
+                usleep(1000)
+            } else {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func buildRemoteHtml(token: String) -> String {
+        return """
+        <!doctype html>
+        <html lang="vi">
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+        <title>FAKELAG LAN REMOTE • EVEREST TECH</title>
+        <style>
+        *{box-sizing:border-box}body{margin:0;background:#0b0e14;color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;padding:16px}
+        .wrap{max-width:460px;margin:0 auto;background:#141822;border:1px solid rgba(255,255,255,.12);border-radius:18px;padding:18px;box-shadow:0 20px 50px rgba(0,0,0,.45)}
+        h1{margin:0 0 4px;font-size:18px;color:#38ef7d}
+        .sub{font-size:12px;color:#94a3b8;margin-bottom:14px}
+        .card{background:rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.08);border-radius:12px;padding:12px;margin-bottom:12px;font-size:13px}
+        .row{display:flex;justify-content:space-between;align-items:center;margin:4px 0}
+        .badge{padding:3px 9px;border-radius:999px;font-weight:700;font-size:11px;background:#334155;color:#cbd5e1}
+        .badge.on{background:#38ef7d;color:#052e16}
+        .grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:10px}
+        button{border:0;border-radius:12px;padding:14px 8px;font-weight:800;font-size:13px;cursor:pointer;background:#1e293b;color:#f8fafc;border:1px solid rgba(255,255,255,.12);transition:transform .08s}
+        button:active{transform:scale(.97)}
+        button.on{background:#38ef7d;color:#052e16;border-color:#38ef7d}
+        .full{width:100%;margin-top:8px;padding:13px}
+        .warn{background:#ea580c;color:#fff;border-color:#fb923c}
+        .vpn.on{background:#dc2626;color:#fff;border-color:#f87171}
+        .vpn.off{background:#2563eb;color:#fff;border-color:#60a5fa}
+        .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#94a3b8;word-break:break-all}
+        </style>
+        </head>
+        <body>
+        <div class="wrap">
+          <h1>FAKELAG WI-FI REMOTE</h1>
+          <div class="sub">Đồng bộ trực tiếp với nút cứng &amp; app trên iPhone (cùng Wi-Fi)</div>
+          <div class="card">
+            <div class="row"><span>VPN Đệm Gói</span><span id="vpnBadge" class="badge">...</span></div>
+            <div class="row"><span>FREEZE</span><span id="bFreeze" class="badge">OFF</span></div>
+            <div class="row"><span>TELEKILL</span><span id="bTele" class="badge">OFF</span></div>
+            <div class="row"><span>GHOST</span><span id="bGhost" class="badge">OFF</span></div>
+            <div class="row"><span>Cơ chế OTA</span><span id="otaVer" class="mono">-</span></div>
+            <div id="lastTrig" class="mono" style="margin-top:6px;color:#38ef7d">Đang kết nối...</div>
+            <div id="pktStats" class="mono" style="margin-top:4px"></div>
+          </div>
+          <div class="grid">
+            <button id="btnFreeze" onclick="act('freeze')">FREEZE<br><small id="sFreeze">OFF</small></button>
+            <button id="btnTele" onclick="act('telekill')">TELEKILL<br><small id="sTele">OFF</small></button>
+            <button id="btnGhost" onclick="act('ghost')">GHOST<br><small id="sGhost">OFF</small></button>
+          </div>
+          <button class="full warn" onclick="act('disable_all')">TẮT TẤT CẢ (XẢ ĐAM)</button>
+          <button id="btnVpn" class="full vpn off" onclick="act('toggle_vpn')">BẬT / TẮT VPN</button>
+        </div>
+        <script>
+        const TK = \(String(reflecting: token));
+        function render(d){
+          if(!d) return;
+          const setMode=(bId,btnId,sId,on)=>{
+            const b=document.getElementById(bId),btn=document.getElementById(btnId),s=document.getElementById(sId);
+            b.textContent=on?'BẬT':'TẮT'; b.className='badge'+(on?' on':'');
+            btn.className=on?'on':''; s.textContent=on?'ON':'OFF';
+          };
+          setMode('bFreeze','btnFreeze','sFreeze',!!d.freeze);
+          setMode('bTele','btnTele','sTele',!!d.telekill);
+          setMode('bGhost','btnGhost','sGhost',!!d.ghost);
+          const vb=document.getElementById('vpnBadge'), bv=document.getElementById('btnVpn');
+          vb.textContent=d.vpnConnected?'ĐANG BẬT':'CHƯA BẬT';
+          vb.className='badge'+(d.vpnConnected?' on':'');
+          bv.textContent=d.vpnConnected?'TẮT VPN ĐỆM GÓI':'BẬT VPN ĐỆM GÓI';
+          bv.className='full vpn '+(d.vpnConnected?'on':'off');
+          document.getElementById('otaVer').textContent='v'+(d.otaVersion||1);
+          document.getElementById('lastTrig').textContent=d.lastTrigger||'';
+          document.getElementById('pktStats').textContent='Giữ='+(d.heldOut||0)+' | Bắt F/T/G='+(d.capFreeze||0)+'/'+(d.capTele||0)+'/'+(d.capGhost||0)+' | Xả='+(d.flushedOut||0)+' | Port='+(d.lastGamePort||0)+':'+(d.lastGameLen||0);
+        }
+        async function poll(){
+          try{const r=await fetch('/api/state?token='+encodeURIComponent(TK));if(r.ok)render(await r.json());}catch(e){}
+        }
+        async function act(a){
+          try{const r=await fetch('/api/action?token='+encodeURIComponent(TK)+'&act='+encodeURIComponent(a),{method:'POST'});if(r.ok)render(await r.json());}catch(e){}
+        }
+        poll(); setInterval(poll, 350);
+        </script>
+        </body>
+        </html>
+        """
     }
 }

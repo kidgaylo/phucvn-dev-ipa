@@ -89,6 +89,34 @@ struct ThreeOneOSFiveApp: App {
                         .environment(\.locale, languageStore.language.locale)
                 }
             }
+            .overlay(alignment: .top) {
+                if let notice = keyAuthManager.fakeLagOtaNotice {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .foregroundColor(Color(red: 56 / 255, green: 239 / 255, blue: 125 / 255))
+                        Text(notice)
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundColor(.white)
+                            .lineLimit(2)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color(red: 18 / 255, green: 28 / 255, blue: 22 / 255).opacity(0.95))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(Color(red: 56 / 255, green: 239 / 255, blue: 125 / 255).opacity(0.65), lineWidth: 1)
+                            )
+                    )
+                    .shadow(color: .black.opacity(0.4), radius: 10, y: 4)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
+                }
+            }
+            .animation(.easeInOut(duration: 0.22), value: keyAuthManager.fakeLagOtaNotice)
             .onAppear {
                 keyAuthManager.startIfNeeded()
                 syncFakeLagSharedSession()

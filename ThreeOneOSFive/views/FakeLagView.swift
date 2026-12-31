@@ -7,6 +7,7 @@ struct FakeLagView: View {
     @Environment(\.openURL) private var openURL
     @State private var copiedHwid = false
     @State private var copiedShortcutId: String?
+    @State private var copiedLanUrl = false
 
     private let accentGreen = Color(red: 56 / 255, green: 239 / 255, blue: 125 / 255)
 
@@ -207,7 +208,81 @@ struct FakeLagView: View {
             }
 
             buttonMappingCard
+            lanRemoteCard
             shortcutsSetupCard
+        }
+    }
+
+    private var lanRemoteCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle(isOn: Binding(
+                get: { controller.lanRemoteEnabled },
+                set: { controller.setLanRemoteEnabled($0) }
+            )) {
+                Text("Soi & Bật/Tắt Từ Máy Khác (Chung Wi-Fi)")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(.white)
+            }
+            .tint(accentGreen)
+
+            if controller.lanRemoteEnabled {
+                if controller.lanRemoteURL.isEmpty {
+                    Text("Đang lấy IP Wi-Fi nội bộ... Hãy đảm bảo iPhone đang kết nối Wi-Fi nhà.")
+                        .font(.system(size: 11))
+                        .foregroundColor(.yellow)
+                } else {
+                    Text(controller.lanRemoteURL)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(accentGreen)
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.black.opacity(0.35))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                    HStack(spacing: 8) {
+                        Button {
+                            UIPasteboard.general.string = controller.lanRemoteURL
+                            copiedLanUrl = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                copiedLanUrl = false
+                            }
+                        } label: {
+                            Label(copiedLanUrl ? "Đã Copy Link!" : "Copy Link Web", systemImage: copiedLanUrl ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 11.5, weight: .bold))
+                                .foregroundColor(.black)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                                .background(accentGreen)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+
+                        Button {
+                            controller.regenerateLanRemoteURL()
+                        } label: {
+                            Label("Đổi Link", systemImage: "arrow.clockwise")
+                                .font(.system(size: 11.5, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                                .background(Color.white.opacity(0.14))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
+
+                    Text("Dán link này vào trình duyệt trên máy khác cùng Wi-Fi để xem live iPhone đang bật gì (kể cả khi bấm nút Âm Lượng) và bật/tắt Freeze, Telekill, Ghost từ xa.")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(Color(white: 0.65))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(12)
+        .background(Color.black.opacity(0.38))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .onAppear {
+            controller.refreshLanRemoteServerState()
         }
     }
 

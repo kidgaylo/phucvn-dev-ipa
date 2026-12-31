@@ -203,7 +203,18 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let uF = (sd["udpFail"] as? Int64) ?? 0
         let tErr = (sd["lastTcpErr"] as? String) ?? ""
         let uErr = (sd["lastUdpErr"] as? String) ?? ""
-        var line = "tick tun=\(stats.up.packets)/\(stats.down.packets) tcp=\(tcpT)(ok=\(tcpOk),w=\(tcpW),f=\(tcpF)) dns=\(dnsO)/\(dnsI) udp=\(uO)/\(uI)(w=\(uW),f=\(uF))"
+        let mF = (sd["modeFreeze"] as? Bool) == true ? 1 : 0
+        let mT = (sd["modeTele"] as? Bool) == true ? 1 : 0
+        let mG = (sd["modeGhost"] as? Bool) == true ? 1 : 0
+        let hO = (sd["heldOut"] as? Int) ?? 0
+        let hI = (sd["heldIn"] as? Int) ?? 0
+        let cF = (sd["capFreeze"] as? Int64) ?? 0
+        let cT = (sd["capTele"] as? Int64) ?? 0
+        let cG = (sd["capGhost"] as? Int64) ?? 0
+        let fl = (sd["flushedOut"] as? Int64) ?? 0
+        let gp = (sd["lastGamePort"] as? Int) ?? 0
+        let gl = (sd["lastGameLen"] as? Int) ?? 0
+        var line = "tick tun=\(stats.up.packets)/\(stats.down.packets) tcp=\(tcpT)(ok=\(tcpOk),w=\(tcpW),f=\(tcpF)) dns=\(dnsO)/\(dnsI) udp=\(uO)/\(uI)(w=\(uW),f=\(uF)) m=F\(mF)/T\(mT)/G\(mG) q=\(hO)/\(hI) cap=\(cF)/\(cT)/\(cG) fl=\(fl) g=\(gp):\(gl)"
         if !tErr.isEmpty { line += " tcpErr=\(tErr)" }
         if !uErr.isEmpty { line += " udpErr=\(uErr)" }
         ExtDiagLog.append(line)
@@ -266,7 +277,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let freeze = (obj["freeze"] as? Bool) ?? false
         let tele = (obj["tele"] as? Bool) ?? false
         let ghost = (obj["ghost"] as? Bool) ?? false
-        socksServer?.reloadRuntimeFlags()
+        socksServer?.reloadEngineConfigOnly()
         socksServer?.applyRuntimeFlags(licensed: lic, freeze: freeze, tele: tele, ghost: ghost)
     }
 

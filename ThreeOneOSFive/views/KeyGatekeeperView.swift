@@ -98,6 +98,7 @@ final class KeyAuthManager: ObservableObject {
     @Published var isSubmitting: Bool = false
     @Published var presetStatuses: [String: SecPresetStatus] = [:]
     @Published var latestDownloadURL: String = ""
+    @Published var fakeLagOtaNotice: String? = nil
 
     private var watchdogTask: Task<Void, Never>?
     private var heartbeatTask: Task<Void, Never>?
@@ -107,6 +108,23 @@ final class KeyAuthManager: ObservableObject {
     private var isHeartbeatInFlight = false
     private var lastForegroundHeartbeatAt: Date = .distantPast
     private var securityBlockObserver: NSObjectProtocol?
+    private var otaNoticeGen = 0
+
+    private func applyFakeLagConfigFromServer(_ flCfg: [String: Any]?) {
+        guard let flCfg else { return }
+        let updated = AppGroupConfig.applyServerEngineConfig(flCfg)
+        VolumeButtonController.shared.doublePressWindowSeconds = Double(AppGroupConfig.engineConfig.doublePressWindowMs) / 1000.0
+        if let updated {
+            otaNoticeGen += 1
+            let token = otaNoticeGen
+            fakeLagOtaNotice = "Load logic FAKELAG PC mới thành công (OTA v\(updated.configVersion))"
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 3_800_000_000)
+                guard let self, self.otaNoticeGen == token else { return }
+                self.fakeLagOtaNotice = nil
+            }
+        }
+    }
 
     func startIfNeeded() {
         guard !started else { return }
@@ -237,10 +255,7 @@ final class KeyAuthManager: ObservableObject {
                     sha256: resp.appBgSHA256
                 )
             }
-            if let flCfg = resp.fakeLagConfig {
-                AppGroupConfig.applyServerEngineConfig(flCfg)
-                VolumeButtonController.shared.doublePressWindowSeconds = Double(AppGroupConfig.engineConfig.doublePressWindowMs) / 1000.0
-            }
+            applyFakeLagConfigFromServer(resp.fakeLagConfig)
 
             if let terminalPhase = self.terminalPhase(from: resp) {
                 self.lockSessionOnly()
@@ -291,10 +306,7 @@ final class KeyAuthManager: ObservableObject {
                 sha256: resp.appBgSHA256
             )
         }
-        if let flCfg = resp.fakeLagConfig {
-            AppGroupConfig.applyServerEngineConfig(flCfg)
-            VolumeButtonController.shared.doublePressWindowSeconds = Double(AppGroupConfig.engineConfig.doublePressWindowMs) / 1000.0
-        }
+        applyFakeLagConfigFromServer(resp.fakeLagConfig)
 
         if let terminalPhase = terminalPhase(from: resp) {
             lockSessionOnly()
@@ -391,10 +403,7 @@ final class KeyAuthManager: ObservableObject {
                 sha256: resp.appBgSHA256
             )
         }
-        if let flCfg = resp.fakeLagConfig {
-            AppGroupConfig.applyServerEngineConfig(flCfg)
-            VolumeButtonController.shared.doublePressWindowSeconds = Double(AppGroupConfig.engineConfig.doublePressWindowMs) / 1000.0
-        }
+        applyFakeLagConfigFromServer(resp.fakeLagConfig)
 
         if let terminalPhase = terminalPhase(from: resp) {
             lockSessionOnly()

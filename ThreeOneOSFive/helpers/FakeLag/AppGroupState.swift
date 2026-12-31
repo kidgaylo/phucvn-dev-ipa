@@ -44,25 +44,27 @@ enum VolumeButtonSlot: String, CaseIterable, Identifiable {
 struct FakeLagEngineConfig: Codable, Equatable {
     var configVersion: Int = 1
     var minGamePort: UInt16 = 10000
+    var maxGamePort: UInt16 = 65535
     var bypassPorts: [UInt16] = [53, 80, 123, 443, 853, 1900, 5353, 8080, 8443]
-    var maxHeldPackets: Int = 800
+    var maxHeldPackets: Int = 1800
     var maxUdpPeers: Int = 96
     var freezeMinOutLen: Int = 24
     var freezeHoldInbound: Bool = true
     var freezeMinInLen: Int = 24
     var teleMinOutLen: Int = 40
     var teleHoldOverflow: Bool = true
+    var teleBurstBatchSize: Int = 4
     var ghostMinOutLen: Int = 45
-    var ghostMaxOutLen: Int = 68
-    var ghostPulseEnabled: Bool = true
+    var ghostMaxOutLen: Int = 300
+    var ghostPulseEnabled: Bool = false
     var ghostHoldMs: Int = 650
     var ghostReleaseMs: Int = 180
-    var flushDelayShortMs: Int = 6
+    var flushDelayShortMs: Int = 5
     var flushDelayLongMs: Int = 4
     var flushLongThreshold: Int = 60
     var burstDropMinInLen: Int = 24
-    var burstDropMaxInLen: Int = 90
-    var burstDropTailMs: Int = 400
+    var burstDropMaxInLen: Int = 180
+    var burstDropTailMs: Int = 250
     var inboundFlushTailCount: Int = 24
     var tunnelMtu: Int = 1500
     var dnsServers: [String] = ["8.8.8.8", "1.1.1.1"]
@@ -92,29 +94,32 @@ struct FakeLagEngineConfig: Codable, Equatable {
         }
 
         configVersion = intVal("config_version", 1, min: 1, max: 999_999)
-        minGamePort = UInt16(intVal("min_game_port", 10000, min: 1, max: 65535))
+        let parsedMinPort = intVal("min_game_port", 10000, min: 1, max: 65535)
+        minGamePort = UInt16(parsedMinPort)
+        maxGamePort = UInt16(intVal("max_game_port", 65535, min: parsedMinPort, max: 65535))
         if let portsArr = dict["bypass_ports"] as? [NSNumber] {
             let filtered = portsArr.map(\.intValue).filter { $0 >= 1 && $0 <= 65535 }.map { UInt16($0) }
             bypassPorts = filtered
         }
-        maxHeldPackets = intVal("max_held_packets", 800, min: 50, max: 4000)
+        maxHeldPackets = intVal("max_held_packets", 1800, min: 50, max: 4000)
         maxUdpPeers = intVal("max_udp_peers", 96, min: 16, max: 512)
         freezeMinOutLen = intVal("freeze_min_out_len", 24, min: 0, max: 1500)
         freezeHoldInbound = boolVal("freeze_hold_inbound", true)
         freezeMinInLen = intVal("freeze_min_in_len", 24, min: 0, max: 1500)
         teleMinOutLen = intVal("tele_min_out_len", 40, min: 0, max: 1500)
         teleHoldOverflow = boolVal("tele_hold_overflow", true)
+        teleBurstBatchSize = intVal("tele_burst_batch_size", 4, min: 1, max: 200)
         ghostMinOutLen = intVal("ghost_min_out_len", 45, min: 0, max: 1500)
-        ghostMaxOutLen = intVal("ghost_max_out_len", 68, min: ghostMinOutLen, max: 1500)
-        ghostPulseEnabled = boolVal("ghost_pulse_enabled", true)
+        ghostMaxOutLen = intVal("ghost_max_out_len", 300, min: ghostMinOutLen, max: 1500)
+        ghostPulseEnabled = boolVal("ghost_pulse_enabled", false)
         ghostHoldMs = intVal("ghost_hold_ms", 650, min: 50, max: 10000)
         ghostReleaseMs = intVal("ghost_release_ms", 180, min: 20, max: 5000)
-        flushDelayShortMs = intVal("flush_delay_short_ms", 6, min: 0, max: 100)
+        flushDelayShortMs = intVal("flush_delay_short_ms", 5, min: 0, max: 100)
         flushDelayLongMs = intVal("flush_delay_long_ms", 4, min: 0, max: 100)
         flushLongThreshold = intVal("flush_long_threshold", 60, min: 1, max: 1000)
         burstDropMinInLen = intVal("burst_drop_min_in_len", 24, min: 0, max: 1500)
-        burstDropMaxInLen = intVal("burst_drop_max_in_len", 90, min: burstDropMinInLen, max: 1500)
-        burstDropTailMs = intVal("burst_drop_tail_ms", 400, min: 0, max: 5000)
+        burstDropMaxInLen = intVal("burst_drop_max_in_len", 180, min: burstDropMinInLen, max: 1500)
+        burstDropTailMs = intVal("burst_drop_tail_ms", 250, min: 0, max: 5000)
         inboundFlushTailCount = intVal("inbound_flush_tail_count", 24, min: 1, max: 200)
         tunnelMtu = intVal("tunnel_mtu", 1500, min: 1280, max: 1500)
         if let dnsArr = dict["dns_servers"] as? [String] {
@@ -165,6 +170,39 @@ enum AppGroupConfig {
         static let volumeDoubleUpAction = "btn_vol_double_up_action"
         static let volumeDoubleDownAction = "btn_vol_double_down_action"
         static let engineConfigJson = "fakelag_ota_engine_config_v1"
+        static let lanRemoteEnabled = "fakelag_lan_remote_enabled"
+        static let lanRemoteToken = "fakelag_lan_remote_token"
+    }
+
+    static var lanRemoteEnabled: Bool {
+        get { defaults.object(forKey: Keys.lanRemoteEnabled) as? Bool ?? true }
+        set {
+            defaults.set(newValue, forKey: Keys.lanRemoteEnabled)
+            defaults.synchronize()
+        }
+    }
+
+    static var lanRemoteToken: String {
+        get {
+            if let existing = defaults.string(forKey: Keys.lanRemoteToken), existing.count >= 4 {
+                return existing
+            }
+            let generated = String(format: "%06X", UInt32.random(in: 0x100000...0xFFFFFF))
+            defaults.set(generated, forKey: Keys.lanRemoteToken)
+            defaults.synchronize()
+            return generated
+        }
+        set {
+            defaults.set(newValue, forKey: Keys.lanRemoteToken)
+            defaults.synchronize()
+        }
+    }
+
+    @discardableResult
+    static func regenerateLanRemoteToken() -> String {
+        let generated = String(format: "%06X", UInt32.random(in: 0x100000...0xFFFFFF))
+        lanRemoteToken = generated
+        return generated
     }
 
     static var engineConfig: FakeLagEngineConfig {
@@ -183,12 +221,15 @@ enum AppGroupConfig {
         }
     }
 
-    static func applyServerEngineConfig(_ dict: [String: Any]?) {
-        guard let dict, !dict.isEmpty else { return }
+    @discardableResult
+    static func applyServerEngineConfig(_ dict: [String: Any]?) -> FakeLagEngineConfig? {
+        guard let dict, !dict.isEmpty else { return nil }
         let next = FakeLagEngineConfig(from: dict)
         if engineConfig != next {
             engineConfig = next
+            return next
         }
+        return nil
     }
 
     static func buttonAction(for slot: VolumeButtonSlot) -> FakeLagButtonAction {

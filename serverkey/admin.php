@@ -1624,6 +1624,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $nextRaw = [
             'config_version' => intval($prevCfg['config_version'] ?? 1) + 1,
             'min_game_port' => intval($_POST['fl_min_game_port'] ?? $prevCfg['min_game_port']),
+            'max_game_port' => intval($_POST['fl_max_game_port'] ?? $prevCfg['max_game_port']),
             'bypass_ports' => $parseCsvInts((string)($_POST['fl_bypass_ports'] ?? '')),
             'max_held_packets' => intval($_POST['fl_max_held_packets'] ?? $prevCfg['max_held_packets']),
             'max_udp_peers' => intval($_POST['fl_max_udp_peers'] ?? $prevCfg['max_udp_peers']),
@@ -1632,6 +1633,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
             'freeze_min_in_len' => intval($_POST['fl_freeze_min_in_len'] ?? $prevCfg['freeze_min_in_len']),
             'tele_min_out_len' => intval($_POST['fl_tele_min_out_len'] ?? $prevCfg['tele_min_out_len']),
             'tele_hold_overflow' => !empty($_POST['fl_tele_hold_overflow']),
+            'tele_burst_batch_size' => intval($_POST['fl_tele_burst_batch_size'] ?? $prevCfg['tele_burst_batch_size']),
             'ghost_min_out_len' => intval($_POST['fl_ghost_min_out_len'] ?? $prevCfg['ghost_min_out_len']),
             'ghost_max_out_len' => intval($_POST['fl_ghost_max_out_len'] ?? $prevCfg['ghost_max_out_len']),
             'ghost_pulse_enabled' => !empty($_POST['fl_ghost_pulse_enabled']),
@@ -4724,8 +4726,11 @@ if ($isLoggedIn) {
 
                     <div class="form-row">
                         <div>
-                            <label class="form-label">Port Game Thấp Nhất (min_game_port)</label>
-                            <input type="number" name="fl_min_game_port" class="form-input" value="<?= intval($flCfg['min_game_port']) ?>" min="1" max="65535">
+                            <label class="form-label">Port Game Min / Max (min..max)</label>
+                            <div style="display:flex;gap:6px;">
+                                <input type="number" name="fl_min_game_port" class="form-input" value="<?= intval($flCfg['min_game_port']) ?>" min="1" max="65535" title="Min Port">
+                                <input type="number" name="fl_max_game_port" class="form-input" value="<?= intval($flCfg['max_game_port']) ?>" min="1" max="65535" title="Max Port (vd 10020 hoặc 65535)">
+                            </div>
                         </div>
                         <div>
                             <label class="form-label">Port Miễn Trừ Web/DNS (bypass_ports, cách nhau dấu phẩy)</label>
@@ -4758,8 +4763,11 @@ if ($isLoggedIn) {
                             </label>
                         </div>
                         <div>
-                            <label class="form-label">Telekill Min Outbound (bytes)</label>
-                            <input type="number" name="fl_tele_min_out_len" class="form-input" value="<?= intval($flCfg['tele_min_out_len']) ?>" min="0" max="1500">
+                            <label class="form-label">Telekill Min / Batch (gói/nhịp)</label>
+                            <div style="display:flex;gap:6px;">
+                                <input type="number" name="fl_tele_min_out_len" class="form-input" value="<?= intval($flCfg['tele_min_out_len']) ?>" min="0" max="1500" title="Tele Min bytes">
+                                <input type="number" name="fl_tele_burst_batch_size" class="form-input" value="<?= intval($flCfg['tele_burst_batch_size']) ?>" min="1" max="200" title="Số gói mỗi nhịp xả (vd 4 hoặc 1)">
+                            </div>
                         </div>
                     </div>
 
@@ -4832,6 +4840,13 @@ if ($isLoggedIn) {
                             </div>
                         </div>
                         <div>
+                            <label class="form-label">Telekill Overflow Khi Đang Xả</label>
+                            <label style="display:flex;align-items:center;gap:8px;padding:10px 12px;background:var(--bg-input);border-radius:var(--radius-md);border:1px solid rgba(255,255,255,0.1);cursor:pointer;">
+                                <input type="checkbox" name="fl_tele_hold_overflow" value="1" <?= !empty($flCfg['tele_hold_overflow']) ? 'checked' : '' ?>>
+                                <span>Giữ thêm gói mới lúc xả (tắt = chuẩn PC)</span>
+                            </label>
+                        </div>
+                        <div>
                             <label class="form-label">Tắt IPv6 Cứng Trên Tunnel (Fix mạng kén)</label>
                             <label style="display:flex;align-items:center;gap:8px;padding:10px 12px;background:var(--bg-input);border-radius:var(--radius-md);border:1px solid rgba(255,255,255,0.1);cursor:pointer;">
                                 <input type="checkbox" name="fl_force_disable_ipv6" value="1" <?= !empty($flCfg['force_disable_ipv6']) ? 'checked' : '' ?>>
@@ -4840,7 +4855,6 @@ if ($isLoggedIn) {
                         </div>
                     </div>
 
-                    <input type="hidden" name="fl_tele_hold_overflow" value="1">
                     <button type="submit" class="btn btn-primary"><i class="fa-solid fa-cloud-arrow-up"></i> Lưu & Đẩy Cơ Chế FakeLag Xuống App</button>
                 </form>
             </div>

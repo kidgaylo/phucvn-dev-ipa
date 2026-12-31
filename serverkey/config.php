@@ -379,27 +379,29 @@ function writeJsonFile($path, $data) {
 
 function defaultFakeLagConfig(): array {
     return [
-        'config_version' => 1,
+        'config_version' => 4,
         'min_game_port' => 10000,
+        'max_game_port' => 65535,
         'bypass_ports' => [53, 80, 123, 443, 853, 1900, 5353, 8080, 8443],
-        'max_held_packets' => 800,
+        'max_held_packets' => 1800,
         'max_udp_peers' => 96,
         'freeze_min_out_len' => 24,
         'freeze_hold_inbound' => true,
         'freeze_min_in_len' => 24,
         'tele_min_out_len' => 40,
         'tele_hold_overflow' => true,
+        'tele_burst_batch_size' => 4,
         'ghost_min_out_len' => 45,
-        'ghost_max_out_len' => 68,
-        'ghost_pulse_enabled' => true,
+        'ghost_max_out_len' => 300,
+        'ghost_pulse_enabled' => false,
         'ghost_hold_ms' => 650,
         'ghost_release_ms' => 180,
-        'flush_delay_short_ms' => 6,
+        'flush_delay_short_ms' => 5,
         'flush_delay_long_ms' => 4,
         'flush_long_threshold' => 60,
         'burst_drop_min_in_len' => 24,
-        'burst_drop_max_in_len' => 90,
-        'burst_drop_tail_ms' => 400,
+        'burst_drop_max_in_len' => 180,
+        'burst_drop_tail_ms' => 250,
         'inbound_flush_tail_count' => 24,
         'tunnel_mtu' => 1500,
         'dns_servers' => ['8.8.8.8', '1.1.1.1'],
@@ -445,14 +447,17 @@ function resolveFakeLagConfig(array $settings): array {
         }
     }
 
+    $minGamePort = $clamp($raw['min_game_port'] ?? $def['min_game_port'], 1, 65535, $def['min_game_port']);
+    $maxGamePort = $clamp($raw['max_game_port'] ?? $def['max_game_port'], $minGamePort, 65535, max($minGamePort, $def['max_game_port']));
     $ghostMin = $clamp($raw['ghost_min_out_len'] ?? $def['ghost_min_out_len'], 0, 1500, $def['ghost_min_out_len']);
     $ghostMax = $clamp($raw['ghost_max_out_len'] ?? $def['ghost_max_out_len'], $ghostMin, 1500, max($ghostMin, $def['ghost_max_out_len']));
     $burstMin = $clamp($raw['burst_drop_min_in_len'] ?? $def['burst_drop_min_in_len'], 0, 1500, $def['burst_drop_min_in_len']);
     $burstMax = $clamp($raw['burst_drop_max_in_len'] ?? $def['burst_drop_max_in_len'], $burstMin, 1500, max($burstMin, $def['burst_drop_max_in_len']));
 
     return [
-        'config_version' => $clamp($raw['config_version'] ?? $def['config_version'], 1, 999999, 1),
-        'min_game_port' => $clamp($raw['min_game_port'] ?? $def['min_game_port'], 1, 65535, $def['min_game_port']),
+        'config_version' => $clamp($raw['config_version'] ?? $def['config_version'], 1, 999999, 2),
+        'min_game_port' => $minGamePort,
+        'max_game_port' => $maxGamePort,
         'bypass_ports' => $bypassPorts,
         'max_held_packets' => $clamp($raw['max_held_packets'] ?? $def['max_held_packets'], 50, 4000, $def['max_held_packets']),
         'max_udp_peers' => $clamp($raw['max_udp_peers'] ?? $def['max_udp_peers'], 16, 512, $def['max_udp_peers']),
@@ -461,6 +466,7 @@ function resolveFakeLagConfig(array $settings): array {
         'freeze_min_in_len' => $clamp($raw['freeze_min_in_len'] ?? $def['freeze_min_in_len'], 0, 1500, $def['freeze_min_in_len']),
         'tele_min_out_len' => $clamp($raw['tele_min_out_len'] ?? $def['tele_min_out_len'], 0, 1500, $def['tele_min_out_len']),
         'tele_hold_overflow' => array_key_exists('tele_hold_overflow', $raw) ? !empty($raw['tele_hold_overflow']) : $def['tele_hold_overflow'],
+        'tele_burst_batch_size' => $clamp($raw['tele_burst_batch_size'] ?? $def['tele_burst_batch_size'], 1, 200, $def['tele_burst_batch_size']),
         'ghost_min_out_len' => $ghostMin,
         'ghost_max_out_len' => $ghostMax,
         'ghost_pulse_enabled' => array_key_exists('ghost_pulse_enabled', $raw) ? !empty($raw['ghost_pulse_enabled']) : $def['ghost_pulse_enabled'],
