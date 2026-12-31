@@ -5826,7 +5826,7 @@ Lưu API Key ở biến môi trường backend (không lộ ra frontend JS). X�
             </div>
 
             <?php $curAppBg = resolveAppDefaultBgInfo($settings); ?>
-            <div class="card" style="margin-top: 18px;">
+            <div class="content-card" style="margin-top: 18px;">
                 <div class="card-header">
                     <span class="card-title"><i class="fa-solid fa-image"></i> Ảnh Nền Mặc Định Của App (Đồng Bộ Từ Xa)</span>
                     <?php if (!empty($curAppBg['has_custom_bg'])): ?>

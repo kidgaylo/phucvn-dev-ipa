@@ -174,6 +174,7 @@ def generate_swift_config(
     sym_map: dict[str, str],
     attest_key: bytes,
     secrets_bind: bytes,
+    api_host: str,
 ) -> None:
     ea, eb = xor_split_32(ed25519_pub)
     ata, atb = xor_split_32(attest_key)
@@ -186,6 +187,7 @@ def generate_swift_config(
         m, enc = xor_mask_bytes(v.encode("utf-8"))
         swift_defs[k] = f"_d({fmt_u8_array(enc)}, mask: 0x{m:02X})"
 
+    host_mask, host_enc = xor_mask_bytes(api_host.encode("utf-8"))
     api_host_Swift = f"_d({fmt_u8_array(host_enc)}, mask: 0x{host_mask:02X})"
 
     content = f"""import Foundation
@@ -465,6 +467,7 @@ def main() -> int:
         sym_map=sym_map,
         attest_key=attest_key,
         secrets_bind=secrets_bind,
+        api_host=api_host,
     )
     obfuscate_swift_security_files(root)
     encrypt_bundled_patches_v4(
