@@ -267,14 +267,11 @@ if ($action === 'live_logs') {
     }
     $limit = max(1, min(300, intval($input['limit'] ?? 200)));
     $allLogs = readJsonFile(LOGS_FILE, []);
-    if (count($allLogs) > 1) {
-        $firstTs = intval($allLogs[0]['ts'] ?? strtotime((string)($allLogs[0]['time'] ?? '')));
-        $lastRow = $allLogs[count($allLogs) - 1];
-        $lastTs = intval($lastRow['ts'] ?? strtotime((string)($lastRow['time'] ?? '')));
-        if ($firstTs > 0 && $lastTs > 0 && $firstTs < $lastTs) {
-            $allLogs = array_reverse($allLogs);
-        }
-    }
+    usort($allLogs, static function ($a, $b) {
+        $ta = intval($a['ts'] ?? strtotime((string)($a['time'] ?? '')));
+        $tb = intval($b['ts'] ?? strtotime((string)($b['time'] ?? '')));
+        return $tb <=> $ta;
+    });
     $everestAndAlerts = [];
     foreach ($allLogs as $row) {
         $tp = strtoupper((string)($row['type'] ?? ($row['action'] ?? '')));
@@ -299,8 +296,8 @@ if ($action === 'live_logs') {
         'server_time' => date('Y-m-d H:i:s'),
         'total_logs' => count($allLogs),
         'active_bans' => $activeBans,
-        'logs' => array_slice($allLogs, 0, $limit),
-        'everest_logs' => $everestAndAlerts,
+        'logs' => enrichSecurityLogsForAdmin(array_slice($allLogs, 0, $limit)),
+        'everest_logs' => enrichSecurityLogsForAdmin($everestAndAlerts),
     ]);
 }
 

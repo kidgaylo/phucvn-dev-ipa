@@ -2744,20 +2744,17 @@ if ($isLoggedIn) {
         $allKeys = [];
     }
     $allLogs = readJsonFile(LOGS_FILE, []);
-    if (count($allLogs) > 1) {
-        $firstLogTs = intval($allLogs[0]['ts'] ?? strtotime((string)($allLogs[0]['time'] ?? '')));
-        $lastLogRow = $allLogs[count($allLogs) - 1];
-        $lastLogTs = intval($lastLogRow['ts'] ?? strtotime((string)($lastLogRow['time'] ?? '')));
-        if ($firstLogTs > 0 && $lastLogTs > 0 && $firstLogTs < $lastLogTs) {
-            $allLogs = array_reverse($allLogs);
-        }
-    }
+    usort($allLogs, static function ($a, $b) {
+        $ta = intval($a['ts'] ?? strtotime((string)($a['time'] ?? '')));
+        $tb = intval($b['ts'] ?? strtotime((string)($b['time'] ?? '')));
+        return $tb <=> $ta;
+    });
     $allManifests = getBuildManifests();
     $presetPoliciesView = CoreEngine::resolvePresetPolicies($settings);
     $allBannedDevices = getBannedDevices();
 
     if (isset($_GET['ajax_logs']) && $_GET['ajax_logs'] === '1') {
-        $recentLogs = array_slice($allLogs, 0, 200);
+        $recentLogs = enrichSecurityLogsForAdmin(array_slice($allLogs, 0, 200), $allKeys);
         $activeBanCount = 0;
         foreach ($allBannedDevices as $bdRow) {
             if (!empty($bdRow['active'])) {
@@ -5996,9 +5993,12 @@ Lưu API Key ở biến môi trường backend (không lộ ra frontend JS). X�
                         <tbody id="liveLogsTbody">
                             <?php if (empty($allLogs)): ?>
                                 <tr><td colspan="5" style="text-align: center; color: var(--text-muted); padding: 30px;">Chưa có nhật ký nào.</td></tr>
-                            <?php else: foreach (array_slice($allLogs, 0, 80) as $l):
+                            <?php else: foreach (enrichSecurityLogsForAdmin(array_slice($allLogs, 0, 80), $allKeys) as $l):
                                 $logType = (string)($l['type'] ?? ($l['action'] ?? 'event'));
-                                $logUser = (string)($l['username'] ?? ($l['key'] ?? ''));
+                                $logUser = (string)($l['full_key'] ?? ($l['username'] ?? ($l['key'] ?? '')));
+                                $logHw = (string)($l['hwid'] ?? '');
+                                $logModel = (string)($l['device_model'] ?? '');
+                                $logIos = (string)($l['ios_version'] ?? '');
                                 $logMsg = (string)($l['message'] ?? ($l['details'] ?? ''));
                                 $isDangerLog = str_contains($logType, 'FAIL')
                                     || str_contains($logType, 'DENY')
@@ -6018,7 +6018,15 @@ Lưu API Key ở biến môi trường backend (không lộ ra frontend JS). X�
                                             <span class="badge badge-member"><?= htmlspecialchars($logType) ?></span>
                                         <?php endif; ?>
                                     </td>
-                                    <td><strong><?= htmlspecialchars($logUser) ?></strong></td>
+                                    <td>
+                                        <strong><?= htmlspecialchars($logUser) ?></strong>
+                                        <?php if ($logHw !== ''): ?>
+                                            <div style="font-size: 10.5px; color: #94a3b8; font-family: monospace; word-break: break-all;"><?= htmlspecialchars($logHw) ?></div>
+                                        <?php endif; ?>
+                                        <?php if ($logModel !== '' || $logIos !== ''): ?>
+                                            <div style="font-size: 11px; color: #38bdf8;"><?= htmlspecialchars(trim($logModel . ($logIos !== '' ? " · iOS {$logIos}" : ''))) ?></div>
+                                        <?php endif; ?>
+                                    </td>
                                     <td><?= htmlspecialchars($logMsg) ?></td>
                                     <td><span class="code-box"><?= htmlspecialchars((string)($l['ip'] ?? 'Unknown')) ?></span></td>
                                 </tr>
@@ -6837,7 +6845,10 @@ Lưu API Key ở biến môi trường backend (không lộ ra frontend JS). X�
                         var logType = String(l.type || l.action || 'event');
                         if (_logsFilterMode === 'security' && !isSecurityAlertLogType(logType)) continue;
                         if (_logsFilterMode === 'everest' && (logType === 'PROD_AUTH_OK' || logType === 'PROD_HEARTBEAT_OK')) continue;
-                        var logUser = String(l.username || l.key || '');
+                        var logUser = String(l.full_key || l.username || l.key || '');
+                        var logHw = String(l.hwid || '');
+                        var logModel = String(l.device_model || '');
+                        var logIos = String(l.ios_version || '');
                         var logMsg = String(l.message || l.details || '');
                         var logTime = String(l.time || '');
                         var logIp = String(l.ip || 'Unknown');
@@ -6847,11 +6858,18 @@ Lưu API Key ở biến môi trường backend (không lộ ra frontend JS). X�
                         } else if (isSecurityAlertLogType(logType)) {
                             badgeCls = 'badge-blocked';
                         }
+                        var userHtml = '<strong>' + escHtmlLog(logUser) + '</strong>';
+                        if (logHw) {
+                            userHtml += '<div style="font-size: 10.5px; color: #94a3b8; font-family: monospace; word-break: break-all;">' + escHtmlLog(logHw) + '</div>';
+                        }
+                        if (logModel || logIos) {
+                            userHtml += '<div style="font-size: 11px; color: #38bdf8;">' + escHtmlLog((logModel + (logIos ? ' · iOS ' + logIos : '')).trim()) + '</div>';
+                        }
                         rows.push(
                             '<tr>'
                             + '<td style="font-size: 11.5px; color: var(--text-muted);">' + escHtmlLog(logTime) + '</td>'
                             + '<td><span class="badge ' + badgeCls + '">' + escHtmlLog(logType) + '</span></td>'
-                            + '<td><strong>' + escHtmlLog(logUser) + '</strong></td>'
+                            + '<td>' + userHtml + '</td>'
                             + '<td>' + escHtmlLog(logMsg) + '</td>'
                             + '<td><span class="code-box">' + escHtmlLog(logIp) + '</span></td>'
                             + '</tr>'

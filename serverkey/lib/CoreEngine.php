@@ -1073,7 +1073,8 @@ final class CoreEngine {
                 self::checkRateLimit("ip_kf:$clientIp", 300, 25, 600, $now);
             }
             if ($outcome['code'] !== 'KEY_PENDING_APPROVAL' || $op === 'activate') {
-                addLog($outcome['code'], self::maskKey($cleanKey), $outcome['msg'], $clientIp, $fpHex);
+                $devSuffix = ($deviceModel !== '' || $iosVersion !== '') ? " model={$deviceModel} ios={$iosVersion}" : '';
+                addLog($outcome['code'], self::maskKey($cleanKey), $outcome['msg'] . $devSuffix, $clientIp, $fpHex);
             }
             return $sendV3($denialStatus, $outcome['code'], true, false, $policy, $outcome['msg']);
         }
@@ -1141,7 +1142,7 @@ final class CoreEngine {
                     ? 'https://phucvnauth.shop/modskin/index.php?app=1&callback=threeoneosfive'
                     : '',
             ];
-            addLog('ACTION_AUTHORIZED', $outcome['summary']['key_masked'], "scope={$actionScope} ver={$authVer}", $clientIp, $fpHex);
+            addLog('ACTION_AUTHORIZED', $outcome['summary']['key_masked'], "scope={$actionScope} ver={$authVer} model={$deviceModel} ios={$iosVersion}", $clientIp, $fpHex);
             return $sendV3(
                 'ok',
                 'OK',

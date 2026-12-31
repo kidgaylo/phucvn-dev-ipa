@@ -2158,6 +2158,93 @@ function addLog($type, $username, $message, $ip = null, $hwid = null) {
     });
 }
 
+/**
+ * Resolves masked keys, full HWIDs, and iOS model/version metadata for authenticated Admin log views.
+ */
+function enrichSecurityLogsForAdmin(array $logs, array $allKeys = null): array {
+    if ($allKeys === null) {
+        try {
+            $allKeys = getKeys();
+        } catch (\Throwable $e) {
+            $allKeys = [];
+        }
+    }
+    $maskedToFull = [];
+    $hwidToInfo = [];
+    foreach ($allKeys as $k) {
+        $full = trim((string)($k['key'] ?? ''));
+        if ($full === '') {
+            continue;
+        }
+        if (strlen($full) > 8) {
+            $masked = substr($full, 0, 4) . '****' . substr($full, -4);
+            $maskedToFull[$masked] = $full;
+        }
+        $devs = is_array($k['devices'] ?? null) ? $k['devices'] : [];
+        foreach ($devs as $d) {
+            $hw = strtolower(trim((string)($d['hwid'] ?? '')));
+            if ($hw === '') {
+                continue;
+            }
+            $hwidToInfo[$hw] = [
+                'key' => $full,
+                'model' => trim((string)($d['model'] ?? '')),
+                'ios' => trim((string)($d['ios'] ?? '')),
+            ];
+        }
+    }
+
+    $out = [];
+    foreach ($logs as $row) {
+        $usr = trim((string)($row['username'] ?? ($row['key'] ?? '')));
+        $hw = strtolower(trim((string)($row['hwid'] ?? '')));
+        $msg = (string)($row['message'] ?? ($row['details'] ?? ''));
+
+        $fullKey = $usr;
+        if ($usr !== '' && isset($maskedToFull[$usr])) {
+            $fullKey = $maskedToFull[$usr];
+        } elseif ($usr !== '' && str_contains($usr, '****') && str_contains($usr, ',')) {
+            $parts = array_map('trim', explode(',', $usr));
+            $resolvedParts = [];
+            foreach ($parts as $p) {
+                $resolvedParts[] = $maskedToFull[$p] ?? $p;
+            }
+            $fullKey = implode(', ', $resolvedParts);
+        } elseif (($usr === '' || str_contains($usr, '****')) && $hw !== '' && !empty($hwidToInfo[$hw]['key'])) {
+            $fullKey = $hwidToInfo[$hw]['key'];
+        }
+
+        if ($msg !== '' && str_contains($msg, '****')) {
+            $msg = preg_replace_callback('/[A-Z0-9]{4}\*\*\*\*[A-Z0-9]{4}/i', function ($m) use ($maskedToFull) {
+                $tok = $m[0];
+                return $maskedToFull[$tok] ?? $tok;
+            }, $msg);
+        }
+
+        $devModel = '';
+        if (preg_match('/\bmodel=([^\s|]+)/', $msg, $mm)) {
+            $devModel = trim((string)$mm[1]);
+        } elseif ($hw !== '' && !empty($hwidToInfo[$hw]['model'])) {
+            $devModel = $hwidToInfo[$hw]['model'];
+        }
+
+        $iosVer = '';
+        if (preg_match('/\bios=([^\s|]+)/', $msg, $im)) {
+            $iosVer = trim((string)$im[1]);
+        } elseif ($hw !== '' && !empty($hwidToInfo[$hw]['ios'])) {
+            $iosVer = $hwidToInfo[$hw]['ios'];
+        }
+
+        $row['full_key'] = $fullKey;
+        $row['device_model'] = $devModel;
+        $row['ios_version'] = $iosVer;
+        $row['message'] = $msg;
+        $row['details'] = $msg;
+        $out[] = $row;
+    }
+    return $out;
+}
+
 function getCsrfToken(): string {
     if (empty($_SESSION['csrf_token'])) {
         $_SESSION['csrf_token'] = bin2hex(random_bytes(32));

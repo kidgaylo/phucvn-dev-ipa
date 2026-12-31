@@ -30,6 +30,8 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <string>
+#include <strings.h>
 
 #ifndef P_TRACED
 #define P_TRACED 0x00000800

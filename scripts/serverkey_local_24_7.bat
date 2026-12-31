@@ -20,7 +20,8 @@ if "%choice%"=="3" goto start_local
 exit /b 0
 
 :remote_monitor
-powershell -NoExit -ExecutionPolicy Bypass -File "%~dp0watch_crack_monitor.ps1" -Mode Remote -HostUrl "https://20-10.store"
+powershell -ExecutionPolicy Bypass -Command "[Console]::OutputEncoding=(New-Object System.Text.UTF8Encoding $false); & '%~dp0watch_crack_monitor.ps1' -Mode Remote -HostUrl 'https://20-10.store'"
+if errorlevel 1 pause
 exit /b 0
 
 :open_web
