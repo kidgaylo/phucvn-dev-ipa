@@ -68,14 +68,15 @@ final class CustomThemeImageStore: ObservableObject {
         customImage ?? serverDefaultImage
     }
 
-    func fetchServerDefaultThemeMeta(force: Bool = false) {
+    func fetchServerDefaultThemeMeta(apiHost: String, force: Bool = false) {
         let now = Date()
         if !force && now.timeIntervalSince(lastServerMetaCheckAt) < 15 {
             return
         }
         lastServerMetaCheckAt = now
-        let host = SecCoreBridge.shared.serverApiHost
-        guard let metaURL = URL(string: "https://\(host)/app_theme.php?action=meta") else { return }
+        let host = apiHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty,
+              let metaURL = URL(string: "https://\(host)/app_theme.php?action=meta") else { return }
 
         Task.detached(priority: .utility) {
             let cfg = URLSessionConfiguration.ephemeral

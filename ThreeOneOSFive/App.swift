@@ -88,7 +88,10 @@ struct ThreeOneOSFiveApp: App {
             }
             .onAppear {
                 keyAuthManager.startIfNeeded()
-                CustomThemeImageStore.shared.fetchServerDefaultThemeMeta(force: true)
+                CustomThemeImageStore.shared.fetchServerDefaultThemeMeta(
+                    apiHost: SecCoreBridge.shared.serverApiHost,
+                    force: true
+                )
                 syncServerPresetCatalog(force: false)
                 BackgroundMusicPlayer.shared.playIfNeeded()
             }
@@ -101,7 +104,9 @@ struct ThreeOneOSFiveApp: App {
                 CustomThemeImageStore.shared.handleScenePhase(isActive)
                 if isActive {
                     keyAuthManager.handleForegroundReturn()
-                    CustomThemeImageStore.shared.fetchServerDefaultThemeMeta()
+                    CustomThemeImageStore.shared.fetchServerDefaultThemeMeta(
+                        apiHost: SecCoreBridge.shared.serverApiHost
+                    )
                     if !showOnboarding {
                         appState.detectSupport()
                     }
