@@ -2381,6 +2381,62 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         }
     }
 
+    elseif ($act === 'bulk_manifest_action') {
+        $bulkOp = trim((string)($_POST['bulk_op'] ?? ''));
+        $rawIndices = $_POST['manifest_indices'] ?? [];
+        if (!is_array($rawIndices)) {
+            $rawIndices = [];
+        }
+        $uniqueIndices = [];
+        foreach ($rawIndices as $ri) {
+            if (is_numeric($ri)) {
+                $ii = intval($ri);
+                if ($ii >= 0) {
+                    $uniqueIndices[$ii] = true;
+                }
+            }
+        }
+        $manifests = getBuildManifests();
+        $affected = 0;
+        if (!empty($uniqueIndices) && in_array($bulkOp, ['revoke', 'restore', 'delete'], true)) {
+            foreach (array_keys($uniqueIndices) as $idx) {
+                if (!isset($manifests[$idx]) || !empty($manifests[$idx]['deleted'])) {
+                    continue;
+                }
+                if ($bulkOp === 'revoke') {
+                    $manifests[$idx]['revoked'] = true;
+                    $manifests[$idx]['active'] = false;
+                } elseif ($bulkOp === 'restore') {
+                    $manifests[$idx]['revoked'] = false;
+                    $manifests[$idx]['active'] = true;
+                } elseif ($bulkOp === 'delete') {
+                    $manifests[$idx]['deleted'] = true;
+                    $manifests[$idx]['active'] = false;
+                    $manifests[$idx]['revoked'] = true;
+                    $manifests[$idx]['deleted_at'] = date('Y-m-d H:i:s');
+                }
+                $affected++;
+            }
+            if ($affected > 0) {
+                saveBuildManifests($manifests);
+                if ($bulkOp === 'revoke') {
+                    addLog('MANIFEST_BULK_REVOKE', $actor, "Thu hồi hàng loạt {$affected} bản dựng");
+                    $msg = "Đã thu hồi {$affected} bản dựng đã chọn!";
+                } elseif ($bulkOp === 'restore') {
+                    addLog('MANIFEST_BULK_RESTORE', $actor, "Khôi phục hàng loạt {$affected} bản dựng");
+                    $msg = "Đã khôi phục {$affected} bản dựng đã chọn.";
+                } else {
+                    addLog('MANIFEST_BULK_DELETE', $actor, "Xóa hàng loạt {$affected} bản dựng");
+                    $msg = "Đã xóa {$affected} bản dựng đã chọn.";
+                }
+            } else {
+                $err = "Không tìm thấy bản dựng hợp lệ để thực hiện thao tác.";
+            }
+        } else {
+            $err = "Vui lòng tích chọn ít nhất 1 bản dựng.";
+        }
+    }
+
     elseif ($act === 'unban_hash_deny_devices') {
         $bannedSnapshot = getBannedDevices();
         $unbannedCount = 0;
@@ -2733,7 +2789,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $tabParam = 'usersTab';
     } elseif (in_array($act, ['update_settings', 'reset_master_hwid', 'upload_app_bg', 'reset_app_bg'], true)) {
         $tabParam = 'settingsTab';
-    } elseif (in_array($act, ['update_security_policy', 'toggle_block_file_downloads', 'update_fakelag_config', 'reset_fakelag_config', 'upsert_package_policy', 'delete_package_policy', 'save_preset_policies', 'upload_custom_preset', 'clone_custom_preset', 'restore_ffth_presets', 'delete_preset', 'delete_presets_bulk', 'restore_bundled_preset', 'restore_all_bundled_presets', 'add_build_manifest', 'toggle_manifest_revoke', 'delete_manifest', 'ban_device', 'unban_device', 'unban_all_devices', 'unban_hash_deny_devices', 'approve_security_device', 'revoke_security_device'], true)) {
+    } elseif (in_array($act, ['update_security_policy', 'toggle_block_file_downloads', 'update_fakelag_config', 'reset_fakelag_config', 'upsert_package_policy', 'delete_package_policy', 'save_preset_policies', 'upload_custom_preset', 'clone_custom_preset', 'restore_ffth_presets', 'delete_preset', 'delete_presets_bulk', 'restore_bundled_preset', 'restore_all_bundled_presets', 'add_build_manifest', 'toggle_manifest_revoke', 'delete_manifest', 'bulk_manifest_action', 'ban_device', 'unban_device', 'unban_all_devices', 'unban_hash_deny_devices', 'approve_security_device', 'revoke_security_device'], true)) {
         $tabParam = 'securityTab';
     }
 
@@ -5340,6 +5396,7 @@ if ($isLoggedIn) {
                     }
                     $manifestGroups = [
                         [
+                            'key' => 'esign',
                             'title' => 'ESign / IPA Thường',
                             'icon' => 'fa-file-zipper',
                             'accent' => '#60a5fa',
@@ -5348,6 +5405,7 @@ if ($isLoggedIn) {
                             'rows' => $esignManifests,
                         ],
                         [
+                            'key' => 'trollstore',
                             'title' => 'TrollStore IPA',
                             'icon' => 'fa-bolt',
                             'accent' => '#fbbf24',
@@ -5357,6 +5415,28 @@ if ($isLoggedIn) {
                         ],
                     ];
                 ?>
+                <form method="POST" id="bulkManifestForm" style="display:none;">
+                    <?= csrfField() ?>
+                    <input type="hidden" name="action" value="bulk_manifest_action">
+                    <input type="hidden" name="bulk_op" id="bulkManifestOp" value="">
+                    <div id="bulkManifestInputs"></div>
+                </form>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px;padding:10px 12px;background:rgba(15,23,42,0.55);border:1px solid rgba(255,255,255,0.08);border-radius:10px;">
+                    <span style="font-size:12px;color:var(--text-muted);">
+                        Đã tích chọn: <strong id="manifestSelCount" style="color:#f8fafc;">0</strong> bản dựng
+                    </span>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                        <button type="button" class="btn btn-sm btn-danger" onclick="submitManifestBulk('revoke', null)">
+                            <i class="fa-solid fa-ban"></i> Thu hồi đã chọn
+                        </button>
+                        <button type="button" class="btn btn-sm btn-primary" onclick="submitManifestBulk('restore', null)">
+                            <i class="fa-solid fa-rotate-left"></i> Khôi phục đã chọn
+                        </button>
+                        <button type="button" class="btn btn-sm btn-danger" onclick="submitManifestBulk('delete', null)">
+                            <i class="fa-solid fa-trash"></i> Xóa đã chọn
+                        </button>
+                    </div>
+                </div>
                 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(460px,1fr));gap:16px;align-items:start;">
                     <?php foreach ($manifestGroups as $grp): ?>
                         <?php
@@ -5364,6 +5444,7 @@ if ($isLoggedIn) {
                             foreach ($grp['rows'] as $rowItem) {
                                 if (empty($rowItem['revoked'])) { $grpValidCount++; }
                             }
+                            $gKey = $grp['key'];
                         ?>
                         <div style="border:1px solid <?= $grp['border'] ?>;border-radius:12px;padding:14px;background:rgba(15,23,42,0.45);">
                             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">
@@ -5376,12 +5457,25 @@ if ($isLoggedIn) {
                             </div>
                             <div class="table-responsive">
                                 <table>
-                                    <thead><tr><th>PACKAGE / VER</th><th>HASH (APP / SEC)</th><th>TRẠNG THÁI</th><th>THAO TÁC</th></tr></thead>
+                                    <thead>
+                                        <tr>
+                                            <th style="width:32px;text-align:center;">
+                                                <input type="checkbox" title="Chọn tất cả <?= htmlspecialchars($grp['title']) ?>" onchange="toggleManifestGroupAll('<?= $gKey ?>', this.checked)">
+                                            </th>
+                                            <th>PACKAGE / VER</th>
+                                            <th>HASH (APP / SEC)</th>
+                                            <th>TRẠNG THÁI</th>
+                                            <th>THAO TÁC</th>
+                                        </tr>
+                                    </thead>
                                     <tbody>
                                         <?php if (empty($grp['rows'])): ?>
-                                            <tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:18px;"><?= htmlspecialchars($grp['empty']) ?></td></tr>
+                                            <tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:18px;"><?= htmlspecialchars($grp['empty']) ?></td></tr>
                                         <?php else: foreach ($grp['rows'] as $mIdx => $m): ?>
                                             <tr>
+                                                <td style="text-align:center;">
+                                                    <input type="checkbox" class="manifest-cb manifest-cb-<?= $gKey ?>" value="<?= $mIdx ?>" onchange="updateManifestSelCount()">
+                                                </td>
                                                 <td>
                                                     <strong><?= htmlspecialchars($m['version']) ?></strong> (<?= htmlspecialchars($m['build'] ?? '') ?>)
                                                     <div style="font-size:11px;color:var(--text-muted);"><?= htmlspecialchars($m['package_id']) ?> · <?= htmlspecialchars($m['registered_at'] ?? '') ?></div>
@@ -5415,6 +5509,49 @@ if ($isLoggedIn) {
                         </div>
                     <?php endforeach; ?>
                 </div>
+                <script>
+                function updateManifestSelCount() {
+                    const c = document.querySelectorAll('.manifest-cb:checked').length;
+                    const el = document.getElementById('manifestSelCount');
+                    if (el) el.textContent = String(c);
+                }
+                function toggleManifestGroupAll(grpKey, checked) {
+                    document.querySelectorAll('.manifest-cb-' + grpKey).forEach(cb => {
+                        cb.checked = checked;
+                    });
+                    updateManifestSelCount();
+                }
+                function submitManifestBulk(op, grpKey) {
+                    const selector = grpKey ? ('.manifest-cb-' + grpKey + ':checked') : '.manifest-cb:checked';
+                    const checked = Array.from(document.querySelectorAll(selector));
+                    if (checked.length === 0) {
+                        alert('Vui lòng tích chọn ít nhất 1 bản dựng trước.');
+                        return;
+                    }
+                    const labels = {
+                        revoke: 'thu hồi',
+                        restore: 'khôi phục',
+                        delete: 'xóa'
+                    };
+                    if (op === 'delete' && !confirm('Xác nhận xóa ' + checked.length + ' bản dựng đã chọn?')) {
+                        return;
+                    }
+                    if (op === 'revoke' && !confirm('Xác nhận ' + (labels[op] || op) + ' ' + checked.length + ' bản dựng đã chọn?')) {
+                        return;
+                    }
+                    const box = document.getElementById('bulkManifestInputs');
+                    box.innerHTML = '';
+                    checked.forEach(cb => {
+                        const inp = document.createElement('input');
+                        inp.type = 'hidden';
+                        inp.name = 'manifest_indices[]';
+                        inp.value = cb.value;
+                        box.appendChild(inp);
+                    });
+                    document.getElementById('bulkManifestOp').value = op;
+                    document.getElementById('bulkManifestForm').submit();
+                }
+                </script>
 
                 <details style="margin-top:14px;">
                     <summary style="cursor:pointer;font-size:12px;color:var(--text-muted);font-weight:600;">

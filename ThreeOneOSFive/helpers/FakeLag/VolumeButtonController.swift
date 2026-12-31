@@ -35,7 +35,8 @@ final class VolumeButtonController: NSObject {
     private var volumeObservation: NSKeyValueObservation?
     private var hiddenVolumeView: MPVolumeView?
     private var lastObservedVolume: Float = 0.5
-    private var ignoreNextDeltaUntil: TimeInterval = 0
+    private var programmaticTargetVolume: Float?
+    private var programmaticIgnoreUntil: TimeInterval = 0
     private var isMonitoring = false
     private var pendingSinglePressItem: DispatchWorkItem?
     private var pendingSinglePressIsUp: Bool?
@@ -48,29 +49,44 @@ final class VolumeButtonController: NSObject {
 
     private override init() {
         super.init()
-        NotificationCenter.default.addObserver(
+        let nc = NotificationCenter.default
+        nc.addObserver(
             self,
             selector: #selector(handleInterruption(_:)),
             name: AVAudioSession.interruptionNotification,
             object: nil
         )
+        nc.addObserver(
+            self,
+            selector: #selector(handleRouteOrMediaReset(_:)),
+            name: AVAudioSession.routeChangeNotification,
+            object: nil
+        )
+        nc.addObserver(
+            self,
+            selector: #selector(handleRouteOrMediaReset(_:)),
+            name: AVAudioSession.mediaServicesWereResetNotification,
+            object: nil
+        )
+        nc.addObserver(
+            self,
+            selector: #selector(handleAppBecameActive),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
     }
 
     func startMonitoring() {
-        guard !isMonitoring else { return }
+        if isMonitoring {
+            ensureAudioSessionAndPlayerAlive()
+            attachHiddenVolumeView()
+            return
+        }
         isMonitoring = true
 
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-            try session.setActive(true)
-            lastObservedVolume = session.outputVolume
-        } catch {
-            NSLog("VolumeButtonController AVAudioSession error: \(error.localizedDescription)")
-        }
-
-        ensureSilentPlayerRunning()
+        ensureAudioSessionAndPlayerAlive()
         attachHiddenVolumeView()
+        lastObservedVolume = AVAudioSession.sharedInstance().outputVolume
         clampNeutralIfEdge(current: lastObservedVolume)
 
         volumeObservation?.invalidate()
@@ -81,9 +97,13 @@ final class VolumeButtonController: NSObject {
             let oldVal = change.oldValue ?? self.lastObservedVolume
             self.lastObservedVolume = newVal
 
-            if now < self.ignoreNextDeltaUntil {
+            if let target = self.programmaticTargetVolume,
+               now < self.programmaticIgnoreUntil,
+               abs(newVal - target) < 0.025 {
+                self.programmaticTargetVolume = nil
                 return
             }
+
             let diff = newVal - oldVal
             if abs(diff) < 0.001 {
                 return
@@ -95,6 +115,19 @@ final class VolumeButtonController: NSObject {
                 self.clampNeutralIfEdge(current: newVal)
             }
         }
+        log("vol: monitoring started vol=\(String(format: "%.2f", lastObservedVolume))")
+    }
+
+    private func ensureAudioSessionAndPlayerAlive() {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+            lastObservedVolume = session.outputVolume
+        } catch {
+            log("vol: AVAudioSession error: \(error.localizedDescription)")
+        }
+        ensureSilentPlayerRunning()
     }
 
     private func dispatchVolumePress(isUp: Bool) {
@@ -148,34 +181,59 @@ final class VolumeButtonController: NSObject {
     }
 
     private func clampNeutralIfEdge(current: Float) {
-        if current <= 0.07 || current >= 0.93 {
+        if current <= 0.12 || current >= 0.88 {
             setSystemVolume(0.50)
         }
     }
 
-    private func setSystemVolume(_ value: Float) {
-        ignoreNextDeltaUntil = Date().timeIntervalSince1970 + 0.25
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
-            guard let self = self, let view = self.hiddenVolumeView else { return }
-            for sub in view.subviews {
-                if let slider = sub as? UISlider {
-                    slider.value = value
-                    self.lastObservedVolume = value
-                    break
-                }
+    private func findVolumeSlider(in view: UIView) -> UISlider? {
+        if let slider = view as? UISlider {
+            return slider
+        }
+        for sub in view.subviews {
+            if let found = findVolumeSlider(in: sub) {
+                return found
             }
+        }
+        return nil
+    }
+
+    private func setSystemVolume(_ value: Float) {
+        programmaticTargetVolume = value
+        programmaticIgnoreUntil = Date().timeIntervalSince1970 + 0.35
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            guard let self = self else { return }
+            self.attachHiddenVolumeView()
+            guard let view = self.hiddenVolumeView,
+                  let slider = self.findVolumeSlider(in: view) else {
+                return
+            }
+            slider.setValue(value, animated: false)
+            slider.sendActions(for: .touchUpInside)
+            self.lastObservedVolume = value
         }
     }
 
     private func attachHiddenVolumeView() {
-        guard hiddenVolumeView == nil else { return }
-        DispatchQueue.main.async {
-            guard let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-                  let window = windowScene.windows.first else {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if let existing = self.hiddenVolumeView, existing.superview != nil {
                 return
             }
-            let volView = MPVolumeView(frame: CGRect(x: -2000, y: -2000, width: 1, height: 1))
-            volView.alpha = 0.001
+            guard let windowScene = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive })
+                ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
+                  let window = windowScene.windows.first(where: { $0.isKeyWindow }) ?? windowScene.windows.first else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                    guard let self, self.isMonitoring else { return }
+                    self.attachHiddenVolumeView()
+                }
+                return
+            }
+            self.hiddenVolumeView?.removeFromSuperview()
+            let volView = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+            volView.alpha = 0.01
             volView.isUserInteractionEnabled = false
             window.addSubview(volView)
             self.hiddenVolumeView = volView
@@ -190,12 +248,28 @@ final class VolumeButtonController: NSObject {
         do {
             let player = try AVAudioPlayer(data: wavData)
             player.numberOfLoops = -1
-            player.volume = 0.0001
+            player.volume = 0.001
             player.prepareToPlay()
             player.play()
             audioPlayer = player
         } catch {
-            NSLog("VolumeButtonController silent player error: \(error.localizedDescription)")
+            log("vol: silent player error: \(error.localizedDescription)")
+        }
+    }
+
+    @objc private func handleAppBecameActive() {
+        guard isMonitoring else { return }
+        ensureAudioSessionAndPlayerAlive()
+        attachHiddenVolumeView()
+        clampNeutralIfEdge(current: AVAudioSession.sharedInstance().outputVolume)
+    }
+
+    @objc private func handleRouteOrMediaReset(_ notification: Notification) {
+        guard isMonitoring else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self, self.isMonitoring else { return }
+            self.ensureAudioSessionAndPlayerAlive()
+            self.lastObservedVolume = AVAudioSession.sharedInstance().outputVolume
         }
     }
 
@@ -206,14 +280,13 @@ final class VolumeButtonController: NSObject {
               let type = AVAudioSession.InterruptionType(rawValue: typeValue) else {
             return
         }
-        if type == .ended {
+        if type == .began {
+            log("vol: AVAudioSession interrupted (other app took audio/mic)")
+        } else if type == .ended {
+            log("vol: AVAudioSession interruption ended — resuming")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 guard let self = self, self.isMonitoring else { return }
-                do {
-                    try AVAudioSession.sharedInstance().setActive(true)
-                    self.audioPlayer?.play()
-                } catch {
-                }
+                self.ensureAudioSessionAndPlayerAlive()
             }
         }
     }

@@ -780,7 +780,7 @@ final class FakeLagController: ObservableObject {
         (try? JSONSerialization.data(withJSONObject: lanStateSnapshot(), options: [])) ?? Data("{}".utf8)
     }
 
-    private func pushStateViaSession() {
+    func pushStateViaSession() {
         guard let session = manager?.connection as? NETunnelProviderSession,
               session.status == .connected || session.status == .connecting else {
             return

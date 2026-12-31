@@ -8,6 +8,8 @@ struct FakeLagView: View {
     @State private var copiedHwid = false
     @State private var copiedShortcutId: String?
     @State private var copiedLanUrl = false
+    @State private var isSyncingOta = false
+    @State private var otaButtonStatus: String = ""
 
     private let accentGreen = Color(red: 56 / 255, green: 239 / 255, blue: 125 / 255)
 
@@ -139,9 +141,47 @@ struct FakeLagView: View {
                 Text(controller.tunnelStatusText)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(controller.isTunnelConnected ? accentGreen : Color.yellow)
-                Text("Cơ chế FakeLag OTA: v\(controller.otaConfigVersion) (ServerKey)")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(Color(white: 0.72))
+                HStack(spacing: 8) {
+                    Text("Cơ chế FakeLag OTA: v\(controller.otaConfigVersion) (ServerKey)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(Color(white: 0.72))
+                    Spacer()
+                    Button {
+                        guard !isSyncingOta else { return }
+                        isSyncingOta = true
+                        otaButtonStatus = ""
+                        let prevVer = controller.otaConfigVersion
+                        Task {
+                            await keyAuthManager.refreshCatalogNow()
+                            controller.syncStatesFromAppGroup()
+                            controller.pushStateViaSession()
+                            isSyncingOta = false
+                            if controller.otaConfigVersion != prevVer || keyAuthManager.fakeLagOtaNotice != nil {
+                                otaButtonStatus = "Đã nạp OTA v\(controller.otaConfigVersion)"
+                            } else {
+                                otaButtonStatus = "Đang ở bản mới nhất"
+                            }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                                otaButtonStatus = ""
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if isSyncingOta {
+                                ProgressView()
+                                    .scaleEffect(0.65)
+                                    .tint(.black)
+                            }
+                            Text(isSyncingOta ? "Đang tải..." : (otaButtonStatus.isEmpty ? "Load logic mới" : otaButtonStatus))
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundColor(.black)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(accentGreen)
+                        .clipShape(Capsule())
+                    }
+                }
                 Text(activeModesSummary)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(hasAnyMode ? accentGreen : Color(white: 0.78))
