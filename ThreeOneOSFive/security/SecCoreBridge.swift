@@ -388,8 +388,7 @@ final class SecCoreBridge {
 
         let files: [(String, String)] = [
             ("GameEndpointsConfig", "json"),
-            ("GameModulesCatalog", "json"),
-            ("GameVariantsConfig", "plist")
+            ("GameModulesCatalog", "json")
         ]
         var hasher = SHA256()
         for (base, ext) in files {
@@ -404,7 +403,19 @@ final class SecCoreBridge {
             hasher.update(data: data)
             hasher.update(data: Data([0]))
         }
-        return Array(hasher.finalize()) == expected
+        guard Array(hasher.finalize()) == expected else {
+            return false
+        }
+        let plistUrl = Bundle.main.url(forResource: "GameVariantsConfig", withExtension: "plist")
+            ?? Bundle.main.url(forResource: "GameVariantsConfig", withExtension: "plist", subdirectory: "BundledConfig")
+        guard let plistUrl,
+              let plistData = try? Data(contentsOf: plistUrl),
+              let plistObj = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any],
+              plistObj["Variants"] != nil,
+              plistObj["StaticBundleManifest"] != nil else {
+            return false
+        }
+        return true
     }
 
     func verifyRuntimeGuardCheckpoint(contextCode: UInt32 = 1) -> Bool {

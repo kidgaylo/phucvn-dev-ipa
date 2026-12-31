@@ -168,7 +168,9 @@ def rewrite_sec_core_exports(root: Path, sym_map: dict[str, str]) -> None:
 def compute_bundle_config_digest(root: Path) -> bytes:
     cfg_dir = root / "ThreeOneOSFive" / "BundledConfig"
     h = hashlib.sha256()
-    for name in ("GameEndpointsConfig.json", "GameModulesCatalog.json", "GameVariantsConfig.plist"):
+    # Only hash raw .json files copied verbatim by Xcode CpResource;
+    # .plist files are converted to binary plist by CopyPlistFile during xcodebuild.
+    for name in ("GameEndpointsConfig.json", "GameModulesCatalog.json"):
         p = cfg_dir / name
         data = p.read_bytes() if p.is_file() else b""
         h.update(name.encode("utf-8") + b"\x00" + data + b"\x00")
