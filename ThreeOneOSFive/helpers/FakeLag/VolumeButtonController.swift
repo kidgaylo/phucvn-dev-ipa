@@ -35,8 +35,13 @@ final class VolumeButtonController: NSObject {
 
     private var audioPlayer: AVAudioPlayer?
     private var isKvoRegistered = false
+    private var isSysNotifyRegistered = false
+    private weak var wiredSlider: UISlider?
     private var hiddenVolumeView: MPVolumeView?
     private var lastObservedVolume: Float = 0.5
+    private var lastSliderObservedVolume: Float = 0.5
+    private var lastSysObservedVolume: Float = 0.5
+    private var lastDispatchedChannelAt: TimeInterval = 0
     private var programmaticTargetVolume: Float?
     private var programmaticIgnoreUntil: TimeInterval = 0
     private var isMonitoring = false
@@ -44,6 +49,8 @@ final class VolumeButtonController: NSObject {
     private var pendingSinglePressIsUp: Bool?
     private var lastSinglePressAt: TimeInterval = 0
     private var rawKvoCount: Int = 0
+    private var rawSliderCount: Int = 0
+    private var rawSysNotifyCount: Int = 0
     private var lastKvoEventSummary: String = "chưa có"
     private var lastSessionError: String = ""
     private var lastPlayerPlayOk: Bool = false
@@ -98,6 +105,14 @@ final class VolumeButtonController: NSObject {
             )
             isKvoRegistered = false
         }
+        if isSysNotifyRegistered {
+            NotificationCenter.default.removeObserver(
+                self,
+                name: Notification.Name("AVSystemController_SystemVolumeDidChangeNotification"),
+                object: nil
+            )
+            isSysNotifyRegistered = false
+        }
     }
 
     func startMonitoring() {
@@ -110,8 +125,11 @@ final class VolumeButtonController: NSObject {
 
         ensureAudioSessionAndPlayerAlive()
         attachHiddenVolumeView()
-        lastObservedVolume = AVAudioSession.sharedInstance().outputVolume
-        clampNeutralIfEdge(current: lastObservedVolume)
+        let cur = AVAudioSession.sharedInstance().outputVolume
+        lastObservedVolume = cur
+        lastSliderObservedVolume = cur
+        lastSysObservedVolume = cur
+        clampNeutralIfEdge(current: cur)
 
         if !isKvoRegistered {
             AVAudioSession.sharedInstance().addObserver(
@@ -122,7 +140,16 @@ final class VolumeButtonController: NSObject {
             )
             isKvoRegistered = true
         }
-        log("vol: monitoring started (objc-kvo) vol=\(String(format: "%.2f", lastObservedVolume))")
+        if !isSysNotifyRegistered {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleSystemVolumeNotification(_:)),
+                name: Notification.Name("AVSystemController_SystemVolumeDidChangeNotification"),
+                object: nil
+            )
+            isSysNotifyRegistered = true
+        }
+        log("vol: monitoring started (kvo+slider+sys) vol=\(String(format: "%.2f", cur))")
     }
 
     override func observeValue(
@@ -135,38 +162,71 @@ final class VolumeButtonController: NSObject {
             super.observeValue(forKeyPath: keyPath, of: object, change: change, context: context)
             return
         }
-        guard isMonitoring else {
-            lastKvoEventSummary = "ignored(mon=OFF)"
-            return
-        }
         let session = AVAudioSession.sharedInstance()
         let newVal = (change?[.newKey] as? NSNumber)?.floatValue ?? session.outputVolume
         let oldVal = (change?[.oldKey] as? NSNumber)?.floatValue ?? lastObservedVolume
         lastObservedVolume = newVal
         rawKvoCount += 1
-        let now = Date().timeIntervalSince1970
+        processVolumeDelta(source: "kvo", newVal: newVal, oldVal: oldVal, extra: "")
+    }
 
+    @objc private func handleSliderValueChanged(_ sender: UISlider) {
+        let newVal = sender.value
+        let oldVal = lastSliderObservedVolume
+        lastSliderObservedVolume = newVal
+        rawSliderCount += 1
+        processVolumeDelta(source: "sld", newVal: newVal, oldVal: oldVal, extra: "")
+    }
+
+    @objc private func handleSystemVolumeNotification(_ notification: Notification) {
+        let info = notification.userInfo
+        let newVal = (info?["AVSystemController_AudioVolumeNotificationParameter"] as? NSNumber)?.floatValue
+            ?? AVAudioSession.sharedInstance().outputVolume
+        let cat = (info?["AVSystemController_AudioCategoryNotificationParameter"] as? String) ?? ""
+        let reason = (info?["AVSystemController_AudioVolumeChangeReasonNotificationParameter"] as? String) ?? ""
+        let oldVal = lastSysObservedVolume
+        lastSysObservedVolume = newVal
+        rawSysNotifyCount += 1
+        if !reason.isEmpty && reason != "ExplicitVolumeChange" {
+            lastKvoEventSummary = "sys skipped(\(reason))"
+            return
+        }
+        processVolumeDelta(source: "sys", newVal: newVal, oldVal: oldVal, extra: cat.isEmpty ? "" : ":\(cat)")
+    }
+
+    private func processVolumeDelta(source: String, newVal: Float, oldVal: Float, extra: String) {
+        guard isMonitoring else {
+            lastKvoEventSummary = "\(source) ignored(mon=OFF)"
+            return
+        }
+        let now = Date().timeIntervalSince1970
         if let target = programmaticTargetVolume,
            now < programmaticIgnoreUntil,
            abs(newVal - target) < 0.025 {
             programmaticTargetVolume = nil
-            lastKvoEventSummary = String(format: "#%d %.2f->%.2f ignored(reset)", rawKvoCount, oldVal, newVal)
+            lastKvoEventSummary = String(format: "%@ %.2f->%.2f reset", source, oldVal, newVal)
             return
         }
 
         let diff = newVal - oldVal
         if abs(diff) < 0.001 {
-            lastKvoEventSummary = String(format: "#%d %.2f->%.2f ignored(diff=0)", rawKvoCount, oldVal, newVal)
-            log("vol: kvo \(lastKvoEventSummary)")
+            lastKvoEventSummary = String(format: "%@ %.2f->%.2f diff=0%@", source, oldVal, newVal, extra)
+            log("vol: \(lastKvoEventSummary)")
             DispatchQueue.main.async {
                 self.onDiagUpdated?(self.buildDiagnosticSummary())
             }
             return
         }
 
+        if (now - lastDispatchedChannelAt) < 0.06 {
+            // Same physical click already captured by another channel (kvo/sld/sys).
+            return
+        }
+        lastDispatchedChannelAt = now
+
         let isUp = diff > 0
-        lastKvoEventSummary = String(format: "#%d %.2f->%.2f (%@)", rawKvoCount, oldVal, newVal, isUp ? "+" : "-")
-        log("vol: kvo \(lastKvoEventSummary)")
+        lastKvoEventSummary = String(format: "%@ %.2f->%.2f (%@)%@", source, oldVal, newVal, isUp ? "+" : "-", extra)
+        log("vol: \(lastKvoEventSummary)")
         DispatchQueue.main.async {
             self.dispatchVolumePress(isUp: isUp)
             self.clampNeutralIfEdge(current: newVal)
@@ -242,6 +302,14 @@ final class VolumeButtonController: NSObject {
             )
             isKvoRegistered = false
         }
+        if isSysNotifyRegistered {
+            NotificationCenter.default.removeObserver(
+                self,
+                name: Notification.Name("AVSystemController_SystemVolumeDidChangeNotification"),
+                object: nil
+            )
+            isSysNotifyRegistered = false
+        }
         audioPlayer?.stop()
         audioPlayer = nil
     }
@@ -264,9 +332,12 @@ final class VolumeButtonController: NSObject {
         let cat = session.category.rawValue.replacingOccurrences(of: "AVAudioSessionCategory", with: "")
         let playing = (audioPlayer?.isPlaying == true)
         let hasHudView = (hiddenVolumeView?.superview != nil)
-        let hasSlider = hiddenVolumeView.flatMap { findVolumeSlider(in: $0) } != nil
+        let slider = hiddenVolumeView.flatMap { findVolumeSlider(in: $0) }
+        let hasSlider = (slider != nil)
+        let sldPct = slider.map { "\(Int(round($0.value * 100)))%" } ?? "nil"
+        let routeStr = session.currentRoute.outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
         let errPart = lastSessionError.isEmpty ? "" : " err=\(lastSessionError)"
-        return "mon=\(isMonitoring ? "ON" : "OFF") kvoReg=\(isKvoRegistered ? 1 : 0) cat=\(cat) vol=\(volPct)% play=\(playing ? "OK" : (lastPlayerPlayOk ? "STOP" : "FAIL")) hud=\(hasHudView ? "OK" : "NO") slider=\(hasSlider ? "OK" : "NO") events=\(rawKvoCount)[\(lastKvoEventSummary)]\(errPart)"
+        return "mon=\(isMonitoring ? "ON" : "OFF") cat=\(cat) route=[\(routeStr)] vol=\(volPct)%(sld=\(sldPct)) play=\(playing ? "OK" : (lastPlayerPlayOk ? "STOP" : "FAIL")) hud=\(hasHudView ? "OK" : "NO") kvo=\(rawKvoCount)/sld=\(rawSliderCount)/sys=\(rawSysNotifyCount) [\(lastKvoEventSummary)]\(errPart)"
     }
 
     private func clampNeutralIfEdge(current: Float) {
@@ -300,6 +371,8 @@ final class VolumeButtonController: NSObject {
             slider.setValue(value, animated: false)
             slider.sendActions(for: .touchUpInside)
             self.lastObservedVolume = value
+            self.lastSliderObservedVolume = value
+            self.lastSysObservedVolume = value
         }
     }
 
@@ -327,6 +400,13 @@ final class VolumeButtonController: NSObject {
             window.addSubview(volView)
             volView.layoutIfNeeded()
             self.hiddenVolumeView = volView
+            if let slider = self.findVolumeSlider(in: volView) {
+                self.lastSliderObservedVolume = slider.value
+                if self.wiredSlider !== slider {
+                    slider.addTarget(self, action: #selector(self.handleSliderValueChanged(_:)), for: .valueChanged)
+                    self.wiredSlider = slider
+                }
+            }
         }
     }
 
@@ -339,7 +419,7 @@ final class VolumeButtonController: NSObject {
         do {
             let player = try AVAudioPlayer(data: wavData)
             player.numberOfLoops = -1
-            player.volume = 0.002
+            player.volume = 0.01
             player.prepareToPlay()
             lastPlayerPlayOk = player.play()
             audioPlayer = player
@@ -416,7 +496,7 @@ final class VolumeButtonController: NSObject {
         data.append(contentsOf: "data".utf8)
         appendLE(dataSize)
         for i in 0..<numSamples {
-            let v = Int16(2.0 * sin(2.0 * .pi * 24.0 * Double(i) / Double(sampleRate)))
+            let v = Int16(6.0 * sin(2.0 * .pi * 20.0 * Double(i) / Double(sampleRate)))
             appendLE(v)
         }
         return data
