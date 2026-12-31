@@ -230,6 +230,12 @@ final class KeyAuthManager: ObservableObject {
             if !resp.downloadURL.isEmpty {
                 self.latestDownloadURL = resp.downloadURL
             }
+            if !resp.appBgURL.isEmpty {
+                CustomThemeImageStore.shared.syncServerDefaultBackground(
+                    urlString: resp.appBgURL,
+                    sha256: resp.appBgSHA256
+                )
+            }
 
             if let terminalPhase = self.terminalPhase(from: resp) {
                 self.lockSessionOnly()
@@ -273,6 +279,12 @@ final class KeyAuthManager: ObservableObject {
         }
         if !resp.downloadURL.isEmpty {
             latestDownloadURL = resp.downloadURL
+        }
+        if !resp.appBgURL.isEmpty {
+            CustomThemeImageStore.shared.syncServerDefaultBackground(
+                urlString: resp.appBgURL,
+                sha256: resp.appBgSHA256
+            )
         }
 
         if let terminalPhase = terminalPhase(from: resp) {
@@ -362,6 +374,12 @@ final class KeyAuthManager: ObservableObject {
 
         if presetStatuses != resp.presetStatuses {
             presetStatuses = resp.presetStatuses
+        }
+        if !resp.appBgURL.isEmpty {
+            CustomThemeImageStore.shared.syncServerDefaultBackground(
+                urlString: resp.appBgURL,
+                sha256: resp.appBgSHA256
+            )
         }
 
         if let terminalPhase = terminalPhase(from: resp) {

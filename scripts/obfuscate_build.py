@@ -186,11 +186,14 @@ def generate_swift_config(
         m, enc = xor_mask_bytes(v.encode("utf-8"))
         swift_defs[k] = f"_d({fmt_u8_array(enc)}, mask: 0x{m:02X})"
 
+    api_host_Swift = f"_d({fmt_u8_array(host_enc)}, mask: 0x{host_mask:02X})"
+
     content = f"""import Foundation
 
 enum GeneratedSecurityConfig {{
     static let enforceStrictCrypto: Bool = {"true" if enforce_strict else "false"}
     static let opaqueSeed: UInt64 = 0x{opaque_seed:016X}
+    static let apiHost: String = {api_host_Swift}
 
     static let ed25519ShareA: [UInt8] = {fmt_u8_array(ea)}
     static let ed25519ShareB: [UInt8] = {fmt_u8_array(eb)}

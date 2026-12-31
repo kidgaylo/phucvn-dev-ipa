@@ -1463,6 +1463,92 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $msg = "Đã xóa liên kết HWID của Master Admin. Máy tiếp theo đăng nhập sẽ trở thành thiết bị chính thức.";
     }
 
+    elseif ($act === 'upload_app_bg') {
+        $extUrl = trim((string)($_POST['app_bg_external_url'] ?? ''));
+        $hasUpload = isset($_FILES['app_bg_image']) && intval($_FILES['app_bg_image']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE;
+
+        if ($hasUpload) {
+            $up = $_FILES['app_bg_image'];
+            $errCode = intval($up['error'] ?? UPLOAD_ERR_NO_FILE);
+            $tmpPath = (string)($up['tmp_name'] ?? '');
+            $sizeBytes = intval($up['size'] ?? 0);
+            if ($errCode !== UPLOAD_ERR_OK || $tmpPath === '' || !is_uploaded_file($tmpPath)) {
+                $error = "Tải ảnh nền thất bại (Mã lỗi PHP {$errCode}).";
+            } elseif ($sizeBytes < 64 || $sizeBytes > 15 * 1024 * 1024) {
+                $error = "Kích thước ảnh phải từ 64 byte đến tối đa 15 MB.";
+            } else {
+                $imgInfo = @getimagesize($tmpPath);
+                $mime = strtolower(trim((string)($imgInfo['mime'] ?? '')));
+                $extMap = [
+                    'image/jpeg' => 'jpg',
+                    'image/png' => 'png',
+                    'image/webp' => 'webp',
+                ];
+                if ($imgInfo === false || !isset($extMap[$mime])) {
+                    $error = "Chỉ chấp nhận ảnh thật định dạng JPG, PNG hoặc WEBP.";
+                } else {
+                    if (!is_dir(APP_THEME_DIR)) {
+                        @mkdir(APP_THEME_DIR, 0750, true);
+                    }
+                    $newExt = $extMap[$mime];
+                    $newFilename = 'default_bg_' . bin2hex(random_bytes(6)) . '.' . $newExt;
+                    $destPath = APP_THEME_DIR . '/' . $newFilename;
+                    if (!@move_uploaded_file($tmpPath, $destPath)) {
+                        $error = "Không thể lưu ảnh vào thư mục dữ liệu ServerKey (" . APP_THEME_DIR . ").";
+                    } else {
+                        $oldFile = basename(trim((string)($settings['app_bg_file'] ?? '')));
+                        if ($oldFile !== '' && $oldFile !== $newFilename && is_file(APP_THEME_DIR . '/' . $oldFile)) {
+                            @unlink(APP_THEME_DIR . '/' . $oldFile);
+                        }
+                        $sha = strtolower((string)hash_file('sha256', $destPath));
+                        $settings['app_bg_file'] = $newFilename;
+                        $settings['app_bg_mime'] = $mime;
+                        $settings['app_bg_sha256'] = $sha;
+                        $settings['app_bg_external_url'] = '';
+                        $settings['app_bg_updated_at'] = time();
+                        saveSettings($settings);
+                        addLog('admin', $actor, "Cập nhật ảnh nền mặc định của app (upload sha=" . substr($sha, 0, 12) . ")");
+                        $msg = "Đã cập nhật ảnh nền mặc định của App thành công! Tất cả máy mở App sẽ tự tải ảnh nền mới này.";
+                    }
+                }
+            }
+        } elseif ($extUrl !== '') {
+            if (!preg_match('#^https://#i', $extUrl)) {
+                $error = "Link ảnh ngoài bắt buộc dùng HTTPS (https://...).";
+            } else {
+                $oldFile = basename(trim((string)($settings['app_bg_file'] ?? '')));
+                if ($oldFile !== '' && is_file(APP_THEME_DIR . '/' . $oldFile)) {
+                    @unlink(APP_THEME_DIR . '/' . $oldFile);
+                }
+                $settings['app_bg_file'] = '';
+                $settings['app_bg_mime'] = '';
+                $settings['app_bg_sha256'] = strtolower(hash('sha256', 'EXTURL|' . $extUrl));
+                $settings['app_bg_external_url'] = $extUrl;
+                $settings['app_bg_updated_at'] = time();
+                saveSettings($settings);
+                addLog('admin', $actor, "Cập nhật ảnh nền mặc định của app bằng URL ngoài");
+                $msg = "Đã lưu link ảnh nền mặc định của App thành công!";
+            }
+        } else {
+            $error = "Vui lòng chọn tệp ảnh (JPG/PNG/WEBP) hoặc nhập link ảnh HTTPS.";
+        }
+    }
+
+    elseif ($act === 'reset_app_bg') {
+        $oldFile = basename(trim((string)($settings['app_bg_file'] ?? '')));
+        if ($oldFile !== '' && is_file(APP_THEME_DIR . '/' . $oldFile)) {
+            @unlink(APP_THEME_DIR . '/' . $oldFile);
+        }
+        $settings['app_bg_file'] = '';
+        $settings['app_bg_mime'] = '';
+        $settings['app_bg_sha256'] = '';
+        $settings['app_bg_external_url'] = '';
+        $settings['app_bg_updated_at'] = time();
+        saveSettings($settings);
+        addLog('admin', $actor, "Khôi phục ảnh nền mặc định gốc tích hợp sẵn trong App");
+        $msg = "Đã khôi phục ảnh nền mặc định gốc của App (Trâu Vàng).";
+    }
+
     // 9. Công tắc Đóng/Mở Server & Ép Cập Nhật (Toàn hệ thống)
     elseif ($act === 'update_security_policy') {
         $isOpen = !empty($_POST['server_open']);
@@ -2573,7 +2659,7 @@ if ($isLoggedIn && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action
         $tabParam = 'productsTab';
     } elseif (in_array($act, ['add_user', 'delete_user', 'toggle_status', 'reset_hwid', 'kick_user_session', 'extend_user', 'generate_user_api_key', 'revoke_user_api_key', 'generate_master_approve_api_key', 'revoke_master_approve_api_key'], true)) {
         $tabParam = 'usersTab';
-    } elseif (in_array($act, ['update_settings', 'reset_master_hwid'], true)) {
+    } elseif (in_array($act, ['update_settings', 'reset_master_hwid', 'upload_app_bg', 'reset_app_bg'], true)) {
         $tabParam = 'settingsTab';
     } elseif (in_array($act, ['update_security_policy', 'toggle_block_file_downloads', 'upsert_package_policy', 'delete_package_policy', 'save_preset_policies', 'upload_custom_preset', 'clone_custom_preset', 'restore_ffth_presets', 'delete_preset', 'delete_presets_bulk', 'restore_bundled_preset', 'restore_all_bundled_presets', 'add_build_manifest', 'toggle_manifest_revoke', 'delete_manifest', 'ban_device', 'unban_device', 'unban_all_devices', 'unban_hash_deny_devices', 'approve_security_device', 'revoke_security_device'], true)) {
         $tabParam = 'securityTab';
@@ -5737,6 +5823,74 @@ Lưu API Key ở biến môi trường backend (không lộ ra frontend JS). X�
                     </form>
                 </div>
                 <?php endif; ?>
+            </div>
+
+            <?php $curAppBg = resolveAppDefaultBgInfo($settings); ?>
+            <div class="card" style="margin-top: 18px;">
+                <div class="card-header">
+                    <span class="card-title"><i class="fa-solid fa-image"></i> Ảnh Nền Mặc Định Của App (Đồng Bộ Từ Xa)</span>
+                    <?php if (!empty($curAppBg['has_custom_bg'])): ?>
+                        <span class="badge badge-active">Đang dùng ảnh ServerKey (<?= htmlspecialchars(strtoupper((string)$curAppBg['mode'])) ?>)</span>
+                    <?php else: ?>
+                        <span class="badge" style="background:rgba(148,163,184,0.16); color:#cbd5e1;">Đang dùng ảnh Trâu Vàng tích hợp sẵn</span>
+                    <?php endif; ?>
+                </div>
+                <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 16px;">
+                    Ảnh tải lên tại đây sẽ tự động trở thành <strong>ảnh nền mặc định cho toàn bộ máy iPhone</strong> khi mở App (kể cả màn hình nhập Key), nếu người dùng chưa tự chọn ảnh/video riêng trong máy.
+                </p>
+
+                <div style="display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap;">
+                    <div style="width: 130px; flex-shrink: 0;">
+                        <div style="font-size: 11.5px; color: var(--text-muted); margin-bottom: 6px; font-weight: 600;">Xem Trước Hiện Tại</div>
+                        <div style="width: 130px; height: 220px; border-radius: 14px; overflow: hidden; border: 1px solid rgba(255,255,255,0.14); background: rgba(0,0,0,0.45); display:flex; align-items:center; justify-content:center; text-align:center;">
+                            <?php if (!empty($curAppBg['has_custom_bg']) && !empty($curAppBg['bg_url'])): ?>
+                                <img src="<?= htmlspecialchars(($curAppBg['mode'] === 'upload') ? ('app_theme.php?action=image&v=' . urlencode((string)($curAppBg['bg_sha256'] ?: $curAppBg['updated_at']))) : (string)$curAppBg['bg_url']) ?>" alt="App Default Background" style="width:100%; height:100%; object-fit:cover;">
+                            <?php else: ?>
+                                <div style="padding: 12px; font-size: 11.5px; color: #94a3b8; line-height: 1.45;">
+                                    <i class="fa-solid fa-panorama" style="font-size: 26px; color: #f59e0b; display: block; margin-bottom: 8px;"></i>
+                                    Ảnh gốc Trâu Vàng (mặc định trong IPA)
+                                </div>
+                            <?php endif; ?>
+                        </div>
+                    </div>
+
+                    <div style="flex: 1; min-width: 260px;">
+                        <form method="POST" enctype="multipart/form-data">
+                            <?= csrfField() ?>
+                            <input type="hidden" name="action" value="upload_app_bg">
+                            <div class="form-row">
+                                <div>
+                                    <label class="form-label">Chọn Ảnh Nền Từ Máy (JPG, PNG, WEBP — tối đa 15MB)</label>
+                                    <input type="file" name="app_bg_image" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" class="form-input">
+                                </div>
+                            </div>
+                            <div class="form-row">
+                                <div>
+                                    <label class="form-label">Hoặc Dán Link Ảnh Trực Tiếp (HTTPS) <span style="font-weight:normal;color:var(--text-muted);">(Bỏ trống nếu tải file lên)</span></label>
+                                    <input type="url" name="app_bg_external_url" class="form-input" value="<?= htmlspecialchars((string)($settings['app_bg_external_url'] ?? '')) ?>" placeholder="https://example.com/background.jpg">
+                                </div>
+                            </div>
+                            <?php if (!empty($curAppBg['has_custom_bg'])): ?>
+                            <div style="font-size: 12px; color: #94a3b8; margin-bottom: 12px;">
+                                Cập nhật lúc: <strong><?= date('d/m/Y H:i:s', intval($curAppBg['updated_at'])) ?></strong>
+                                <?php if (!empty($curAppBg['bg_sha256'])): ?>
+                                    • SHA-256: <span class="code-box"><?= htmlspecialchars(substr((string)$curAppBg['bg_sha256'], 0, 16)) ?>...</span>
+                                <?php endif; ?>
+                            </div>
+                            <?php endif; ?>
+                            <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                                <button type="submit" class="btn btn-primary"><i class="fa-solid fa-cloud-arrow-up"></i> Lưu & Cập Nhật Ảnh Nền App</button>
+                            </div>
+                        </form>
+                        <?php if (!empty($curAppBg['has_custom_bg'])): ?>
+                        <form method="POST" style="margin-top: 10px;" onsubmit="return confirm('Khôi phục lại ảnh nền gốc Trâu Vàng cho App?');">
+                            <?= csrfField() ?>
+                            <input type="hidden" name="action" value="reset_app_bg">
+                            <button type="submit" class="btn btn-sm" style="background: rgba(239,68,68,0.16); color: #fca5a5; border: 1px solid rgba(239,68,68,0.35);"><i class="fa-solid fa-rotate-left"></i> Xóa Ảnh Này & Khôi Phục Ảnh Gốc</button>
+                        </form>
+                        <?php endif; ?>
+                    </div>
+                </div>
             </div>
         </div>
 

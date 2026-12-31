@@ -14,6 +14,7 @@ final class CustomThemeImageStore: ObservableObject {
     static let shared = CustomThemeImageStore()
 
     @Published private(set) var customImage: UIImage?
+    @Published private(set) var serverDefaultImage: UIImage?
     @Published private(set) var hasCustomVideo = false
     @Published private(set) var customVideoHasAudioTrack = false
     @Published private(set) var customVideoURL: URL?
@@ -33,6 +34,7 @@ final class CustomThemeImageStore: ObservableObject {
     private enum DefaultsKey {
         static let videoFilename = "phucvn_custom_theme_video_filename"
         static let videoHasAudio = "phucvn_custom_theme_video_has_audio"
+        static let serverBgToken = "phucvn_server_default_bg_token"
     }
 
     private nonisolated static var customDirectoryURL: URL? {
@@ -45,6 +47,13 @@ final class CustomThemeImageStore: ObservableObject {
         customDirectoryURL?.appendingPathComponent("custom_theme_background.jpg")
     }
 
+    private nonisolated static var serverImageStorageURL: URL? {
+        customDirectoryURL?.appendingPathComponent("server_default_bg.jpg")
+    }
+
+    private var lastServerMetaCheckAt: Date = .distantPast
+    private var isSyncingServerBg = false
+
     private nonisolated static let fallbackCIContext = CIContext(options: [.useSoftwareRenderer: false])
 
     private init() {
@@ -53,6 +62,121 @@ final class CustomThemeImageStore: ObservableObject {
 
     var hasCustomMedia: Bool {
         hasCustomVideo || customImage != nil
+    }
+
+    var effectiveDefaultImage: UIImage? {
+        customImage ?? serverDefaultImage
+    }
+
+    func fetchServerDefaultThemeMeta(force: Bool = false) {
+        let now = Date()
+        if !force && now.timeIntervalSince(lastServerMetaCheckAt) < 15 {
+            return
+        }
+        lastServerMetaCheckAt = now
+        let host = SecCoreBridge.shared.serverApiHost
+        guard let metaURL = URL(string: "https://\(host)/app_theme.php?action=meta") else { return }
+
+        Task.detached(priority: .utility) {
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 8
+            cfg.timeoutIntervalForResource = 12
+            let session = URLSession(configuration: cfg)
+            defer { session.finishTasksAndInvalidate() }
+            do {
+                let (data, response) = try await session.data(from: metaURL)
+                guard let http = response as? HTTPURLResponse,
+                      (200...299).contains(http.statusCode),
+                      let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                    return
+                }
+                let hasCustom = (dict["has_custom_bg"] as? Bool) ?? false
+                let bgURL = (dict["bg_url"] as? String) ?? ""
+                let bgSha = (dict["bg_sha256"] as? String) ?? ""
+                await MainActor.run {
+                    if hasCustom && !bgURL.isEmpty {
+                        self.syncServerDefaultBackground(urlString: bgURL, sha256: bgSha)
+                    } else {
+                        self.clearServerDefaultBackground()
+                    }
+                }
+            } catch {
+                // Network error: keep existing cached serverDefaultImage untouched
+            }
+        }
+    }
+
+    func syncServerDefaultBackground(urlString: String?, sha256: String?) {
+        let cleanURL = (urlString ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSha = (sha256 ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !cleanURL.isEmpty,
+              let url = URL(string: cleanURL),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http" else {
+            return
+        }
+
+        let token = "\(cleanURL)|\(cleanSha)"
+        let storedToken = UserDefaults.standard.string(forKey: DefaultsKey.serverBgToken) ?? ""
+        if storedToken == token,
+           let cachedURL = Self.serverImageStorageURL,
+           FileManager.default.fileExists(atPath: cachedURL.path),
+           serverDefaultImage != nil {
+            return
+        }
+        guard !isSyncingServerBg else { return }
+        isSyncingServerBg = true
+
+        Task.detached(priority: .utility) {
+            defer {
+                Task { @MainActor in
+                    self.isSyncingServerBg = false
+                }
+            }
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 12
+            cfg.timeoutIntervalForResource = 25
+            let session = URLSession(configuration: cfg)
+            defer { session.finishTasksAndInvalidate() }
+            do {
+                let (rawData, response) = try await session.data(from: url)
+                guard let http = response as? HTTPURLResponse,
+                      (200...299).contains(http.statusCode),
+                      !rawData.isEmpty,
+                      rawData.count <= 16 * 1024 * 1024,
+                      let decoded = UIImage(data: rawData) else {
+                    return
+                }
+                let normalized = Self.downscaleAndNormalize(decoded, maxDimension: 1920)
+                guard let jpegData = normalized.jpegData(compressionQuality: 0.90),
+                      let targetURL = Self.serverImageStorageURL else {
+                    return
+                }
+                try FileManager.default.createDirectory(
+                    at: targetURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try jpegData.write(to: targetURL, options: [.atomic])
+                await MainActor.run {
+                    UserDefaults.standard.set(token, forKey: DefaultsKey.serverBgToken)
+                    self.serverDefaultImage = normalized
+                    log("theme: synced default background from ServerKey")
+                }
+            } catch {
+                // Keep existing cached image if download failed
+            }
+        }
+    }
+
+    func clearServerDefaultBackground() {
+        UserDefaults.standard.removeObject(forKey: DefaultsKey.serverBgToken)
+        if let url = Self.serverImageStorageURL {
+            try? FileManager.default.removeItem(at: url)
+        }
+        if serverDefaultImage != nil {
+            serverDefaultImage = nil
+            log("theme: reverted ServerKey default background to built-in")
+        }
     }
 
     func importImageData(_ data: Data) {
@@ -303,6 +427,11 @@ final class CustomThemeImageStore: ObservableObject {
            let data = try? Data(contentsOf: url),
            let image = UIImage(data: data) {
             customImage = image
+        }
+        if let srvURL = Self.serverImageStorageURL,
+           let srvData = try? Data(contentsOf: srvURL),
+           let srvImage = UIImage(data: srvData) {
+            serverDefaultImage = srvImage
         }
 
         let defaults = UserDefaults.standard

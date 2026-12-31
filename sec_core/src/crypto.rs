@@ -129,6 +129,10 @@ pub struct DecryptedV3Payload {
     pub min_version: String,
     pub latest_version: String,
     pub download_url: String,
+    #[serde(default)]
+    pub app_bg_url: String,
+    #[serde(default)]
+    pub app_bg_sha256: String,
     pub message: String,
     pub req_nonce: String,
     pub s_nonce: String,

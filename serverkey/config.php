@@ -101,6 +101,7 @@ define('MASTER_SESSION_FILE', DATA_DIR . '/master_session.json');
 define('CUSTOM_PRESETS_DIR', DATA_DIR . '/custom_presets');
 define('PRODUCTS_CATALOG_FILE', DATA_DIR . '/products_catalog.json');
 define('PRODUCTS_VAULTS_DIR', DATA_DIR . '/products');
+define('APP_THEME_DIR', DATA_DIR . '/app_theme');
 
 if (!file_exists(DATA_DIR)) {
     @mkdir(DATA_DIR, 0750, true);
@@ -118,6 +119,10 @@ if (!file_exists(CUSTOM_PRESETS_DIR)) {
 if (!file_exists(PRODUCTS_VAULTS_DIR)) {
     @mkdir(PRODUCTS_VAULTS_DIR, 0750, true);
     @file_put_contents(PRODUCTS_VAULTS_DIR . '/.htaccess', "Deny from all\n");
+}
+if (!file_exists(APP_THEME_DIR)) {
+    @mkdir(APP_THEME_DIR, 0750, true);
+    @file_put_contents(APP_THEME_DIR . '/.htaccess', "Deny from all\n");
 }
 
 /**
@@ -408,6 +413,11 @@ function getSettings(): array {
         'preset_policies' => [],
         'custom_presets' => [],
         'packages' => [],
+        'app_bg_file' => '',
+        'app_bg_mime' => '',
+        'app_bg_sha256' => '',
+        'app_bg_external_url' => '',
+        'app_bg_updated_at' => 0,
     ];
     $current = readJsonFile(SETTINGS_FILE, []);
     $merged = array_merge($defaults, $current);
@@ -434,6 +444,67 @@ function getSettings(): array {
 function saveSettings($settings) {
     unset($settings['admin_pass']);
     return writeJsonFile(SETTINGS_FILE, $settings);
+}
+
+/**
+ * Resolves metadata and public download URL for the ServerKey-configured default iOS app background.
+ */
+function resolveAppDefaultBgInfo(array $settings): array {
+    $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+        || (($_SERVER['SERVER_PORT'] ?? '') == 443)
+        || (strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https')
+        ? 'https'
+        : 'http';
+    $host = trim((string)($_SERVER['HTTP_HOST'] ?? envValue('SEC_API_HOST', '20-10.store')));
+    if ($host === '' || !preg_match('/^[A-Za-z0-9.\-:]+$/', $host)) {
+        $host = '20-10.store';
+    }
+    $scriptDir = rtrim(str_replace('\\', '/', dirname((string)($_SERVER['SCRIPT_NAME'] ?? '/'))), '/');
+    if ($scriptDir === '/api') {
+        $scriptDir = '';
+    }
+    $baseOrigin = $scheme . '://' . $host . ($scriptDir !== '' && $scriptDir !== '.' ? $scriptDir : '');
+
+    $file = basename(trim((string)($settings['app_bg_file'] ?? '')));
+    $sha = strtolower(trim((string)($settings['app_bg_sha256'] ?? '')));
+    $mime = trim((string)($settings['app_bg_mime'] ?? 'image/jpeg'));
+    $extUrl = trim((string)($settings['app_bg_external_url'] ?? ''));
+    $updatedAt = intval($settings['app_bg_updated_at'] ?? 0);
+
+    if ($file !== '' && is_file(APP_THEME_DIR . '/' . $file)) {
+        $v = $sha !== '' ? $sha : (string)$updatedAt;
+        return [
+            'has_custom_bg' => true,
+            'mode' => 'upload',
+            'bg_url' => $baseOrigin . '/app_theme.php?action=image&v=' . urlencode($v),
+            'bg_sha256' => $sha,
+            'mime' => $mime,
+            'file' => $file,
+            'updated_at' => $updatedAt,
+        ];
+    }
+
+    if ($extUrl !== '' && preg_match('#^https?://#i', $extUrl)) {
+        return [
+            'has_custom_bg' => true,
+            'mode' => 'url',
+            'bg_url' => $extUrl,
+            'bg_sha256' => $sha,
+            'mime' => $mime,
+            'file' => '',
+            'updated_at' => $updatedAt,
+        ];
+    }
+
+    return [
+        'has_custom_bg' => false,
+        'mode' => 'default',
+        'bg_url' => '',
+        'bg_sha256' => '',
+        'mime' => '',
+        'file' => '',
+        'updated_at' => $updatedAt,
+    ];
 }
 
 function resolvePackagePolicy(array $settings, string $packageId): array {

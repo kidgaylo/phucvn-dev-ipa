@@ -6,6 +6,7 @@ import Foundation
 enum GeneratedSecurityConfig {
     static let enforceStrictCrypto: Bool = false
     static let opaqueSeed: UInt64 = 0x5A17_3105_CAFE_BEEF
+    static let apiHost: String = "20-10.store"
 
     // 32-byte server Ed25519 public key split across two XOR shares
     static let ed25519ShareA: [UInt8] = [UInt8](repeating: 0, count: 32)

@@ -54,6 +54,8 @@ struct SecAuthResponse {
     let minVersion: String
     let latestVersion: String
     let downloadURL: String
+    let appBgURL: String
+    let appBgSHA256: String
     let message: String
     let ticket: String
     let pkg: String
@@ -80,6 +82,8 @@ struct SecAuthResponse {
             minVersion: "",
             latestVersion: "",
             downloadURL: "",
+            appBgURL: "",
+            appBgSHA256: "",
             message: message,
             ticket: "",
             pkg: "",
@@ -100,6 +104,11 @@ struct SecAuthResponse {
 
 final class SecCoreBridge {
     static let shared = SecCoreBridge()
+
+    var serverApiHost: String {
+        let raw = GeneratedSecurityConfig.apiHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? "20-10.store" : raw
+    }
 
     private typealias FnNoArgRetStr = @convention(c) () -> UnsafeMutablePointer<CChar>?
     private typealias FnStrArgRetStr = @convention(c) (UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
@@ -943,6 +952,8 @@ final class SecCoreBridge {
             minVersion: (root["min_version"] as? String) ?? "",
             latestVersion: (root["latest_version"] as? String) ?? "",
             downloadURL: (root["download_url"] as? String) ?? "",
+            appBgURL: (root["app_bg_url"] as? String) ?? "",
+            appBgSHA256: (root["app_bg_sha256"] as? String) ?? "",
             message: (root["message"] as? String) ?? "",
             ticket: (root["ticket"] as? String) ?? "",
             pkg: (root["pkg"] as? String) ?? "",

@@ -266,6 +266,10 @@ struct AppPageBackground: View {
                         Image(uiImage: customImage)
                             .resizable()
                             .scaledToFill()
+                    } else if let serverImage = themeStore.serverDefaultImage {
+                        Image(uiImage: serverImage)
+                            .resizable()
+                            .scaledToFill()
                     } else {
                         Image("AppBuffaloBackground")
                             .resizable()
@@ -995,7 +999,7 @@ struct CustomThemeControlCard: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 12) {
                     ZStack(alignment: .bottomTrailing) {
-                        if let custom = themeStore.customImage {
+                        if let custom = themeStore.customImage ?? themeStore.serverDefaultImage {
                             Image(uiImage: custom)
                                 .resizable()
                                 .scaledToFill()

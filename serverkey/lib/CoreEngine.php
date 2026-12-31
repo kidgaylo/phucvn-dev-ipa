@@ -590,6 +590,7 @@ final class CoreEngine {
         }
 
         $securityApproved = false;
+        $appBgInfo = ['bg_url' => '', 'bg_sha256' => ''];
         $sendV3 = function (
             string $status,
             string $code,
@@ -603,7 +604,7 @@ final class CoreEngine {
             ?array $license = null,
             array $presetStatuses = [],
             array $extraFields = []
-        ) use ($op, $pkg, $ver, $fpHex, $nonceHex, $nonce24, &$shared, &$securityApproved): array {
+        ) use ($op, $pkg, $ver, $fpHex, $nonceHex, $nonce24, &$shared, &$securityApproved, &$appBgInfo): array {
             $sTs = time();
             $sNonce24 = random_bytes(24);
             $sNonceHex = bin2hex($sNonce24);
@@ -618,6 +619,8 @@ final class CoreEngine {
                 'min_version' => $policy['min_required_version'],
                 'latest_version' => $policy['latest_version'],
                 'download_url' => $policy['download_url'],
+                'app_bg_url' => (string)($appBgInfo['bg_url'] ?? ''),
+                'app_bg_sha256' => (string)($appBgInfo['bg_sha256'] ?? ''),
                 'message' => $message,
                 'req_nonce' => $nonceHex,
                 's_nonce' => $sNonceHex,
@@ -676,6 +679,7 @@ final class CoreEngine {
         $settings = getSettings();
         $policy = resolvePackagePolicy($settings, $pkg);
         $presetStatuses = self::resolvePresetPolicies($settings);
+        $appBgInfo = resolveAppDefaultBgInfo($settings);
 
         // 1. Kill-Switch
         if (!$policy['server_open']) {
