@@ -36,11 +36,13 @@ final class VolumeButtonController: NSObject {
     private var audioPlayer: AVAudioPlayer?
     private var isKvoRegistered = false
     private var isSysNotifyRegistered = false
+    private var pollTimer: DispatchSourceTimer?
     private weak var wiredSlider: UISlider?
     private var hiddenVolumeView: MPVolumeView?
     private var lastObservedVolume: Float = 0.5
     private var lastSliderObservedVolume: Float = 0.5
     private var lastSysObservedVolume: Float = 0.5
+    private var lastPolledVolume: Float = 0.5
     private var lastDispatchedChannelAt: TimeInterval = 0
     private var programmaticTargetVolume: Float?
     private var programmaticIgnoreUntil: TimeInterval = 0
@@ -51,6 +53,9 @@ final class VolumeButtonController: NSObject {
     private var rawKvoCount: Int = 0
     private var rawSliderCount: Int = 0
     private var rawSysNotifyCount: Int = 0
+    private var rawPollCount: Int = 0
+    private var bgDrops: Int = 0
+    private var aliveTicks: Int = 0
     private var lastKvoEventSummary: String = "chưa có"
     private var lastSessionError: String = ""
     private var lastPlayerPlayOk: Bool = false
@@ -129,7 +134,12 @@ final class VolumeButtonController: NSObject {
         lastObservedVolume = cur
         lastSliderObservedVolume = cur
         lastSysObservedVolume = cur
+        lastPolledVolume = cur
         clampNeutralIfEdge(current: cur)
+
+        DispatchQueue.main.async {
+            UIApplication.shared.beginReceivingRemoteControlEvents()
+        }
 
         if !isKvoRegistered {
             AVAudioSession.sharedInstance().addObserver(
@@ -149,7 +159,36 @@ final class VolumeButtonController: NSObject {
             )
             isSysNotifyRegistered = true
         }
-        log("vol: monitoring started (kvo+slider+sys) vol=\(String(format: "%.2f", cur))")
+        startPollTimer()
+        log("vol: monitoring started (kvo+slider+sys+poll) vol=\(String(format: "%.2f", cur))")
+    }
+
+    private func startPollTimer() {
+        pollTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + .milliseconds(150), repeating: .milliseconds(150))
+        timer.setEventHandler { [weak self] in
+            guard let self, self.isMonitoring else { return }
+            self.aliveTicks += 1
+            let cur = AVAudioSession.sharedInstance().outputVolume
+            if abs(cur - self.lastPolledVolume) >= 0.004 {
+                let oldVal = self.lastPolledVolume
+                self.lastPolledVolume = cur
+                self.rawPollCount += 1
+                self.processVolumeDelta(source: "poll", newVal: cur, oldVal: oldVal, extra: "")
+            }
+            if (self.aliveTicks % 10) == 0 {
+                if self.audioPlayer?.isPlaying != true {
+                    self.bgDrops += 1
+                    self.ensureAudioSessionAndPlayerAlive()
+                }
+                if self.hiddenVolumeView?.superview == nil {
+                    self.attachHiddenVolumeView()
+                }
+            }
+        }
+        pollTimer = timer
+        timer.resume()
     }
 
     override func observeValue(
@@ -291,6 +330,8 @@ final class VolumeButtonController: NSObject {
 
     func stopMonitoring() {
         isMonitoring = false
+        pollTimer?.cancel()
+        pollTimer = nil
         pendingSinglePressItem?.cancel()
         pendingSinglePressItem = nil
         pendingSinglePressIsUp = nil
@@ -309,6 +350,9 @@ final class VolumeButtonController: NSObject {
                 object: nil
             )
             isSysNotifyRegistered = false
+        }
+        DispatchQueue.main.async {
+            UIApplication.shared.endReceivingRemoteControlEvents()
         }
         audioPlayer?.stop()
         audioPlayer = nil
@@ -333,11 +377,10 @@ final class VolumeButtonController: NSObject {
         let playing = (audioPlayer?.isPlaying == true)
         let hasHudView = (hiddenVolumeView?.superview != nil)
         let slider = hiddenVolumeView.flatMap { findVolumeSlider(in: $0) }
-        let hasSlider = (slider != nil)
         let sldPct = slider.map { "\(Int(round($0.value * 100)))%" } ?? "nil"
         let routeStr = session.currentRoute.outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
         let errPart = lastSessionError.isEmpty ? "" : " err=\(lastSessionError)"
-        return "mon=\(isMonitoring ? "ON" : "OFF") cat=\(cat) route=[\(routeStr)] vol=\(volPct)%(sld=\(sldPct)) play=\(playing ? "OK" : (lastPlayerPlayOk ? "STOP" : "FAIL")) hud=\(hasHudView ? "OK" : "NO") kvo=\(rawKvoCount)/sld=\(rawSliderCount)/sys=\(rawSysNotifyCount) [\(lastKvoEventSummary)]\(errPart)"
+        return "mon=\(isMonitoring ? "ON" : "OFF") cat=\(cat) route=[\(routeStr)] vol=\(volPct)%(sld=\(sldPct)) play=\(playing ? "OK" : (lastPlayerPlayOk ? "STOP" : "FAIL")) hud=\(hasHudView ? "OK" : "NO") kvo=\(rawKvoCount)/sld=\(rawSliderCount)/sys=\(rawSysNotifyCount)/poll=\(rawPollCount) alive=\(aliveTicks) drop=\(bgDrops) [\(lastKvoEventSummary)]\(errPart)"
     }
 
     private func clampNeutralIfEdge(current: Float) {
@@ -373,6 +416,7 @@ final class VolumeButtonController: NSObject {
             self.lastObservedVolume = value
             self.lastSliderObservedVolume = value
             self.lastSysObservedVolume = value
+            self.lastPolledVolume = value
         }
     }
 
@@ -419,7 +463,7 @@ final class VolumeButtonController: NSObject {
         do {
             let player = try AVAudioPlayer(data: wavData)
             player.numberOfLoops = -1
-            player.volume = 0.01
+            player.volume = 0.05
             player.prepareToPlay()
             lastPlayerPlayOk = player.play()
             audioPlayer = player
@@ -496,7 +540,7 @@ final class VolumeButtonController: NSObject {
         data.append(contentsOf: "data".utf8)
         appendLE(dataSize)
         for i in 0..<numSamples {
-            let v = Int16(6.0 * sin(2.0 * .pi * 20.0 * Double(i) / Double(sampleRate)))
+            let v = Int16(180.0 * sin(2.0 * .pi * 18.0 * Double(i) / Double(sampleRate)))
             appendLE(v)
         }
         return data
