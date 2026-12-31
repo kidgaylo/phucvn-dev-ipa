@@ -2744,9 +2744,37 @@ if ($isLoggedIn) {
         $allKeys = [];
     }
     $allLogs = readJsonFile(LOGS_FILE, []);
+    if (count($allLogs) > 1) {
+        $firstLogTs = intval($allLogs[0]['ts'] ?? strtotime((string)($allLogs[0]['time'] ?? '')));
+        $lastLogRow = $allLogs[count($allLogs) - 1];
+        $lastLogTs = intval($lastLogRow['ts'] ?? strtotime((string)($lastLogRow['time'] ?? '')));
+        if ($firstLogTs > 0 && $lastLogTs > 0 && $firstLogTs < $lastLogTs) {
+            $allLogs = array_reverse($allLogs);
+        }
+    }
     $allManifests = getBuildManifests();
     $presetPoliciesView = CoreEngine::resolvePresetPolicies($settings);
     $allBannedDevices = getBannedDevices();
+
+    if (isset($_GET['ajax_logs']) && $_GET['ajax_logs'] === '1') {
+        $recentLogs = array_slice($allLogs, 0, 200);
+        $activeBanCount = 0;
+        foreach ($allBannedDevices as $bdRow) {
+            if (!empty($bdRow['active'])) {
+                $activeBanCount++;
+            }
+        }
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode([
+            'ok' => true,
+            'server_time' => date('Y-m-d H:i:s'),
+            'server_open' => $isServerOpenGlobal,
+            'active_bans' => $activeBanCount,
+            'total_logs' => count($allLogs),
+            'logs' => $recentLogs,
+        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        exit;
+    }
     foreach ($allBannedDevices as $bd) {
         if (!empty($bd['active']) && !empty($bd['hwid'])) {
             $bannedHwidMap[strtolower(trim((string)$bd['hwid']))] = $bd;
@@ -5940,8 +5968,19 @@ Lưu API Key ở biến môi trường backend (không lộ ra frontend JS). X�
         <!-- TAB 4: LOGS -->
         <div id="logsTab" class="tab-pane" style="display: none;">
             <div class="content-card">
-                <div class="card-header">
-                    <span class="card-title"><i class="fa-solid fa-history"></i> Nhật Ký Hoạt Động Gần Đây</span>
+                <div class="card-header" style="display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;">
+                    <span class="card-title"><i class="fa-solid fa-history"></i> Nhật Ký Bảo Mật & Chống Crack 24/7</span>
+                    <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+                        <span id="liveLogsStatusBadge" class="badge badge-active" style="font-size: 11px;">● ĐANG GIÁM SÁT LIVE (5s)</span>
+                        <select id="logsFilterMode" onchange="setLogsFilterMode(this.value)" style="background: rgba(255,255,255,0.06); color: #fff; border: 1px solid rgba(255,255,255,0.16); border-radius: 8px; padding: 6px 10px; font-size: 12px;">
+                            <option value="all">Tất cả log (Mới nhất trên cùng)</option>
+                            <option value="everest">Chỉ EVEREST TECH + Cảnh báo (Ẩn PROD_AUTH_OK)</option>
+                            <option value="security">Chỉ Crack / Dump / Tiêm Dylib / Ban</option>
+                        </select>
+                        <button type="button" id="toggleLiveLogsBtn" class="btn-primary" style="padding: 6px 12px; font-size: 12px;" onclick="toggleLiveLogs()">Tạm dừng Live</button>
+                        <button type="button" id="toggleSoundAlertBtn" class="btn-secondary" style="padding: 6px 12px; font-size: 12px;" onclick="toggleCrackSoundAlert()">🔔 Chuông báo: TẮT</button>
+                        <button type="button" class="btn-secondary" style="padding: 6px 12px; font-size: 12px;" onclick="pollLiveLogsNow(true)">Làm mới</button>
+                    </div>
                 </div>
                 <div class="table-responsive">
                     <table>
@@ -5954,20 +5993,26 @@ Lưu API Key ở biến môi trường backend (không lộ ra frontend JS). X�
                                 <th>IP TRUY CẬP</th>
                             </tr>
                         </thead>
-                        <tbody>
+                        <tbody id="liveLogsTbody">
                             <?php if (empty($allLogs)): ?>
                                 <tr><td colspan="5" style="text-align: center; color: var(--text-muted); padding: 30px;">Chưa có nhật ký nào.</td></tr>
-                            <?php else: foreach (array_slice(array_reverse($allLogs), 0, 80) as $l):
+                            <?php else: foreach (array_slice($allLogs, 0, 80) as $l):
                                 $logType = (string)($l['type'] ?? ($l['action'] ?? 'event'));
                                 $logUser = (string)($l['username'] ?? ($l['key'] ?? ''));
                                 $logMsg = (string)($l['message'] ?? ($l['details'] ?? ''));
+                                $isDangerLog = str_contains($logType, 'FAIL')
+                                    || str_contains($logType, 'DENY')
+                                    || str_contains($logType, 'TAMPER')
+                                    || str_contains($logType, 'REPLAY')
+                                    || str_contains($logType, 'CRACK')
+                                    || str_contains($logType, 'BANNED');
                             ?>
-                                <tr>
+                                <tr data-log-type="<?= htmlspecialchars($logType) ?>">
                                     <td style="font-size: 11.5px; color: var(--text-muted);"><?= htmlspecialchars((string)($l['time'] ?? '')) ?></td>
                                     <td>
                                         <?php if ($logType === 'login_success' || $logType === 'KEY_ACTIVATED' || str_starts_with($logType, 'EXTEND_')): ?>
                                             <span class="badge badge-active"><?= htmlspecialchars($logType) ?></span>
-                                        <?php elseif (str_contains($logType, 'FAIL') || str_contains($logType, 'DENY') || str_contains($logType, 'TAMPER') || str_contains($logType, 'REPLAY')): ?>
+                                        <?php elseif ($isDangerLog): ?>
                                             <span class="badge badge-blocked"><?= htmlspecialchars($logType) ?></span>
                                         <?php else: ?>
                                             <span class="badge badge-member"><?= htmlspecialchars($logType) ?></span>
@@ -6705,7 +6750,127 @@ Lưu API Key ở biến môi trường backend (không lộ ra frontend JS). X�
                     if (e.target === sellerModalEl) closeSellerKeysModal();
                 });
             }
+
+            startLiveLogsPolling();
         });
+
+        var _liveLogsEnabled = true;
+        var _liveLogsTimer = null;
+        var _logsFilterMode = 'all';
+        var _crackSoundEnabled = false;
+        var _lastObservedTotalLogs = <?= count($allLogs) ?>;
+        var _lastObservedActiveBans = <?= count(array_filter($allBannedDevices, fn($b) => !empty($b['active']))) ?>;
+
+        function escHtmlLog(s) {
+            return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        }
+
+        function isSecurityAlertLogType(t) {
+            var u = String(t || '').toUpperCase();
+            return u.indexOf('CRACK') !== -1 || u.indexOf('TAMPER') !== -1 || u.indexOf('BANNED') !== -1 || u.indexOf('DENY') !== -1 || u.indexOf('FAIL') !== -1 || u.indexOf('REPLAY') !== -1 || u.indexOf('GATE_BYPASS') !== -1;
+        }
+
+        function setLogsFilterMode(mode) {
+            _logsFilterMode = mode || 'all';
+            pollLiveLogsNow(false);
+        }
+
+        function toggleLiveLogs() {
+            _liveLogsEnabled = !_liveLogsEnabled;
+            var btn = document.getElementById('toggleLiveLogsBtn');
+            var badge = document.getElementById('liveLogsStatusBadge');
+            if (btn) btn.textContent = _liveLogsEnabled ? 'Tạm dừng Live' : 'Bật Live 24/7';
+            if (badge) {
+                badge.textContent = _liveLogsEnabled ? '● ĐANG GIÁM SÁT LIVE (5s)' : '○ ĐÃ TẠM DỪNG';
+                badge.className = _liveLogsEnabled ? 'badge badge-active' : 'badge badge-member';
+            }
+            if (_liveLogsEnabled) pollLiveLogsNow(true);
+        }
+
+        function toggleCrackSoundAlert() {
+            _crackSoundEnabled = !_crackSoundEnabled;
+            var btn = document.getElementById('toggleSoundAlertBtn');
+            if (btn) btn.textContent = _crackSoundEnabled ? '🔔 Chuông báo: BẬT' : '🔔 Chuông báo: TẮT';
+            if (_crackSoundEnabled) playAlertTone();
+        }
+
+        function playAlertTone() {
+            try {
+                var Ctx = window.AudioContext || window.webkitAudioContext;
+                if (!Ctx) return;
+                var ctx = new Ctx();
+                var osc = ctx.createOscillator();
+                var gain = ctx.createGain();
+                osc.type = 'triangle';
+                osc.frequency.value = 880;
+                gain.gain.setValueAtTime(0.15, ctx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start();
+                osc.stop(ctx.currentTime + 0.35);
+            } catch (e) {}
+        }
+
+        function pollLiveLogsNow(forceEvenHidden) {
+            var tabEl = document.getElementById('logsTab');
+            if (!forceEvenHidden && (!tabEl || tabEl.style.display === 'none')) return;
+            fetch('admin.php?ajax_logs=1&_=' + Date.now(), { credentials: 'same-origin' })
+                .then(function(r) { return r.json(); })
+                .then(function(data) {
+                    if (!data || !data.ok || !Array.isArray(data.logs)) return;
+                    if (_crackSoundEnabled && (data.active_bans > _lastObservedActiveBans)) {
+                        playAlertTone();
+                    } else if (_crackSoundEnabled && data.total_logs > _lastObservedTotalLogs) {
+                        var newest = data.logs[0] || {};
+                        var nt = newest.type || newest.action || '';
+                        if (isSecurityAlertLogType(nt)) playAlertTone();
+                    }
+                    _lastObservedTotalLogs = data.total_logs || _lastObservedTotalLogs;
+                    _lastObservedActiveBans = (typeof data.active_bans === 'number') ? data.active_bans : _lastObservedActiveBans;
+
+                    var tbody = document.getElementById('liveLogsTbody');
+                    if (!tbody) return;
+                    var rows = [];
+                    for (var i = 0; i < data.logs.length; i++) {
+                        var l = data.logs[i] || {};
+                        var logType = String(l.type || l.action || 'event');
+                        if (_logsFilterMode === 'security' && !isSecurityAlertLogType(logType)) continue;
+                        if (_logsFilterMode === 'everest' && (logType === 'PROD_AUTH_OK' || logType === 'PROD_HEARTBEAT_OK')) continue;
+                        var logUser = String(l.username || l.key || '');
+                        var logMsg = String(l.message || l.details || '');
+                        var logTime = String(l.time || '');
+                        var logIp = String(l.ip || 'Unknown');
+                        var badgeCls = 'badge-member';
+                        if (logType === 'login_success' || logType === 'KEY_ACTIVATED' || logType.indexOf('EXTEND_') === 0) {
+                            badgeCls = 'badge-active';
+                        } else if (isSecurityAlertLogType(logType)) {
+                            badgeCls = 'badge-blocked';
+                        }
+                        rows.push(
+                            '<tr>'
+                            + '<td style="font-size: 11.5px; color: var(--text-muted);">' + escHtmlLog(logTime) + '</td>'
+                            + '<td><span class="badge ' + badgeCls + '">' + escHtmlLog(logType) + '</span></td>'
+                            + '<td><strong>' + escHtmlLog(logUser) + '</strong></td>'
+                            + '<td>' + escHtmlLog(logMsg) + '</td>'
+                            + '<td><span class="code-box">' + escHtmlLog(logIp) + '</span></td>'
+                            + '</tr>'
+                        );
+                    }
+                    if (!rows.length) {
+                        rows.push('<tr><td colspan="5" style="text-align: center; color: var(--text-muted); padding: 30px;">Chưa có nhật ký phù hợp bộ lọc.</td></tr>');
+                    }
+                    tbody.innerHTML = rows.join('');
+                })
+                .catch(function() {});
+        }
+
+        function startLiveLogsPolling() {
+            if (_liveLogsTimer) clearInterval(_liveLogsTimer);
+            _liveLogsTimer = setInterval(function() {
+                if (_liveLogsEnabled) pollLiveLogsNow(false);
+            }, 5000);
+        }
     </script>
 <?php endif; ?>
 

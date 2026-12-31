@@ -165,6 +165,16 @@ def rewrite_sec_core_exports(root: Path, sym_map: dict[str, str]) -> None:
     lib_path.write_text(text, encoding="utf-8")
 
 
+def compute_bundle_config_digest(root: Path) -> bytes:
+    cfg_dir = root / "ThreeOneOSFive" / "BundledConfig"
+    h = hashlib.sha256()
+    for name in ("GameEndpointsConfig.json", "GameModulesCatalog.json", "GameVariantsConfig.plist"):
+        p = cfg_dir / name
+        data = p.read_bytes() if p.is_file() else b""
+        h.update(name.encode("utf-8") + b"\x00" + data + b"\x00")
+    return h.digest()
+
+
 def generate_swift_config(
     root: Path,
     enforce_strict: bool,
@@ -179,6 +189,7 @@ def generate_swift_config(
     ea, eb = xor_split_32(ed25519_pub)
     ata, atb = xor_split_32(attest_key)
     sba, sbb = xor_split_32(secrets_bind)
+    bca, bcb = xor_split_32(compute_bundle_config_digest(root))
     ta = list(os.urandom(4))
     tb = [v4_tag[i] ^ ta[i] for i in range(4)]
 
@@ -205,6 +216,9 @@ enum GeneratedSecurityConfig {{
 
     static let secretsBindA: [UInt8] = {fmt_u8_array(sba)}
     static let secretsBindB: [UInt8] = {fmt_u8_array(sbb)}
+
+    static let bundleConfigShaA: [UInt8] = {fmt_u8_array(bca)}
+    static let bundleConfigShaB: [UInt8] = {fmt_u8_array(bcb)}
 
     static let v4TagA: [UInt8] = {fmt_u8_array(ta)}
     static let v4TagB: [UInt8] = {fmt_u8_array(tb)}

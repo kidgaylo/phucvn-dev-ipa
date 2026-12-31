@@ -372,12 +372,51 @@ final class SecCoreBridge {
         return respHex == expectedHex
     }
 
+    func verifyBundledParentConfigs() -> Bool {
+        if isSecurityBypassApproved {
+            return true
+        }
+        let a = GeneratedSecurityConfig.bundleConfigShaA
+        let b = GeneratedSecurityConfig.bundleConfigShaB
+        guard a.count == 32, b.count == 32 else {
+            return false
+        }
+        let expected = (0..<32).map { a[$0] ^ b[$0] }
+        if expected.allSatisfy({ $0 == 0 }) && !GeneratedSecurityConfig.enforceStrictCrypto {
+            return true
+        }
+
+        let files: [(String, String)] = [
+            ("GameEndpointsConfig", "json"),
+            ("GameModulesCatalog", "json"),
+            ("GameVariantsConfig", "plist")
+        ]
+        var hasher = SHA256()
+        for (base, ext) in files {
+            let fullName = "\(base).\(ext)"
+            let url = Bundle.main.url(forResource: base, withExtension: ext)
+                ?? Bundle.main.url(forResource: base, withExtension: ext, subdirectory: "BundledConfig")
+            guard let url, let data = try? Data(contentsOf: url) else {
+                return false
+            }
+            hasher.update(data: Data(fullName.utf8))
+            hasher.update(data: Data([0]))
+            hasher.update(data: data)
+            hasher.update(data: Data([0]))
+        }
+        return Array(hasher.finalize()) == expected
+    }
+
     func verifyRuntimeGuardCheckpoint(contextCode: UInt32 = 1) -> Bool {
         if isSecurityBypassApproved {
             return true
         }
         if !verifyBrandIntegrity() {
             _ = reportClientTamper(reason: "brand_tampered", flags: 0x800)
+            return false
+        }
+        if !verifyBundledParentConfigs() {
+            _ = reportClientTamper(reason: "fake_parent_config", flags: 0x800)
             return false
         }
         guard verifyDylibAttestation() else {
@@ -431,6 +470,14 @@ final class SecCoreBridge {
 
     func preflight() -> SecAuthResponse {
         loadLibraryIfNeeded()
+        if !verifyBundledParentConfigs() {
+            let blk = reportClientTamper(reason: "fake_parent_config", flags: 0x800)
+            return .failure(
+                status: blk.code == "DEVICE_BANNED" ? "device_banned" : "tampered",
+                code: blk.code.isEmpty ? "TAMPER_DETECTED" : blk.code,
+                message: blk.message.isEmpty ? "Phát hiện giả mạo / sửa file cấu hình gốc của ứng dụng." : blk.message
+            )
+        }
         if !verifyBrandIntegrity() || !verifyDylibAttestation() {
             return .failure(
                 status: "tampered",

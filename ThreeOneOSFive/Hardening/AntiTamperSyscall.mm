@@ -191,10 +191,10 @@ inline bool checkDebuggerExceptionPorts() noexcept {
     exception_behavior_t behaviors[EXC_TYPES_COUNT]{};
     thread_state_flavor_t flavors[EXC_TYPES_COUNT]{};
 
-    // Chi kiem tra EXC_MASK_BREAKPOINT de tranh false-positive tu crash reporter dung BAD_ACCESS
+    // Kiem tra EXC_MASK_BREAKPOINT | EXC_MASK_BAD_INSTRUCTION de bat debugger/trap ma khong false-positive crash reporter (BAD_ACCESS)
     const kern_return_t kr = task_get_exception_ports(
         mach_task_self(),
-        EXC_MASK_BREAKPOINT,
+        EXC_MASK_BREAKPOINT | EXC_MASK_BAD_INSTRUCTION,
         masks,
         &count,
         ports,
@@ -428,33 +428,120 @@ inline bool checkBlacklistedDyldImages() noexcept {
     const auto b22 = OBF_STR("ModMenu");
     const auto b23 = OBF_STR("libhooker");
     const auto b24 = OBF_STR("Crack");
+    const auto b25 = OBF_STR("TweakInject");
+    const auto b26 = OBF_STR("TrollDecrypt");
+    const auto b27 = OBF_STR("FoulDecrypt");
+    const auto b28 = OBF_STR("CrackerXI");
+    const auto b29 = OBF_STR("dumpdecrypted");
+    const auto b30 = OBF_STR("bagbak");
+    const auto b31 = OBF_STR("r2frida");
+    const auto b32 = OBF_STR("roothide");
+    const auto b33 = OBF_STR("TrollFools");
+    const auto b34 = OBF_STR("bfinject");
+    const auto b35 = OBF_STR("RocketBootstrap");
+    const auto b36 = OBF_STR("Cephei");
+    const auto b37 = OBF_STR("libkrw");
+    const auto b38 = OBF_STR("Clutch");
+    const auto jb1 = OBF_STR("/var/jb/");
+    const auto jb2 = OBF_STR("/Library/MobileSubstrate/");
+    const auto jb3 = OBF_STR("/procursus/");
 
-    const char* needles[] = {
+    const char* highConfNeedles[] = {
         b1.c_str(), b2.c_str(), b3.c_str(), b4.c_str(), b5.c_str(),
         b6.c_str(), b7.c_str(), b8.c_str(), b9.c_str(), b10.c_str(),
-        b11.c_str(), b12.c_str(), b13.c_str(), b14.c_str(), b15.c_str(),
-        b16.c_str(), b17.c_str(), b18.c_str(), b19.c_str(), b20.c_str(),
-        b21.c_str(), b22.c_str(), b23.c_str(), b24.c_str()
+        b11.c_str(), b12.c_str(), b19.c_str(), b20.c_str(),
+        b21.c_str(), b22.c_str(), b23.c_str(),
+        b25.c_str(), b26.c_str(), b27.c_str(), b28.c_str(), b29.c_str(),
+        b30.c_str(), b31.c_str(), b32.c_str(), b33.c_str(), b34.c_str(),
+        b35.c_str(), b36.c_str(), b37.c_str(),
+        jb1.c_str(), jb2.c_str(), jb3.c_str()
     };
 
+    const char* filenameNeedles[] = {
+        b13.c_str(), b14.c_str(), b15.c_str(), b16.c_str(),
+        b17.c_str(), b18.c_str(), b24.c_str(), b38.c_str()
+    };
+
+    auto stripPrivate = [](const char* p) noexcept -> const char* {
+        if (!p) return "";
+        if (std::strncmp(p, "/private/", 9) == 0) {
+            return p + 8;
+        }
+        return p;
+    };
+
+    const char* rawMain = _dyld_get_image_name(0);
+    const char* normMain = stripPrivate(rawMain);
+    std::string appBundlePrefix;
+    if (normMain[0] != '\0') {
+        const char* appDot = strcasestr(normMain, ".app/");
+        if (appDot != nullptr) {
+            appBundlePrefix.assign(normMain, static_cast<size_t>((appDot + 5) - normMain));
+        } else {
+            const char* lastSlash = std::strrchr(normMain, '/');
+            if (lastSlash != nullptr) {
+                appBundlePrefix.assign(normMain, static_cast<size_t>((lastSlash + 1) - normMain));
+            }
+        }
+    }
+
     for (uint32_t i = 0; i < imageCount; ++i) {
+        if (i == 0) continue;
         const char* path = _dyld_get_image_name(i);
         if (!path) continue;
-        if (std::strstr(path, "/System/") != nullptr ||
-            std::strstr(path, "/usr/lib/") != nullptr ||
-            std::strstr(path, "/Developer/") != nullptr) {
+        const char* norm = stripPrivate(path);
+        if (normMain[0] != '\0' && std::strcmp(norm, normMain) == 0) {
             continue;
         }
-        for (const char* n : needles) {
-            if (strcasestr(path, n) != nullptr) {
+
+        // Strict allowlist inside the .app bundle: blocks any ESign/Feather/TrollFools injected .dylib or .framework
+        if (!appBundlePrefix.empty() &&
+            std::strlen(norm) >= appBundlePrefix.size() &&
+            strncasecmp(norm, appBundlePrefix.c_str(), appBundlePrefix.size()) == 0) {
+            const char* rel = norm + appBundlePrefix.size();
+            const size_t relLen = std::strlen(rel);
+            const bool isSecCore = (strcasecmp(rel, "Frameworks/libsec_core.dylib") == 0);
+            const bool isSwiftCompat = (strncasecmp(rel, "Frameworks/libswift", 19) == 0)
+                && relLen >= 6
+                && (strcasecmp(rel + relLen - 6, ".dylib") == 0);
+            const bool isPlugIn = (strncasecmp(rel, "PlugIns/", 8) == 0);
+            if (!isSecCore && !isSwiftCompat && !isPlugIn) {
+                return true;
+            }
+            continue;
+        }
+
+        const bool inCoreAppleRuntime = (strncasecmp(norm, "/System/", 8) == 0)
+            || (strncasecmp(norm, "/usr/lib/system/", 16) == 0)
+            || (strncasecmp(norm, "/usr/lib/swift/", 15) == 0)
+            || (strcasestr(norm, "/Cryptexes/OS/System/") != nullptr)
+            || (strcasestr(norm, "/Cryptexes/OS/usr/lib/system/") != nullptr)
+            || (strcasestr(norm, "/Cryptexes/OS/usr/lib/swift/") != nullptr);
+
+        if (!inCoreAppleRuntime) {
+            for (const char* n : highConfNeedles) {
+                if (strcasestr(norm, n) != nullptr) {
+                    return true;
+                }
+            }
+        }
+
+        if (strncasecmp(norm, "/System/", 8) == 0 ||
+            strncasecmp(norm, "/usr/lib/", 9) == 0 ||
+            strncasecmp(norm, "/Developer/", 11) == 0 ||
+            strncasecmp(norm, "/Library/Apple/", 15) == 0 ||
+            strcasestr(norm, "/Cryptexes/OS/System/") != nullptr ||
+            strcasestr(norm, "/Cryptexes/OS/usr/lib/") != nullptr ||
+            strcasestr(norm, "/Cryptexes/OS/Developer/") != nullptr) {
+            continue;
+        }
+        for (const char* n : filenameNeedles) {
+            if (strcasestr(norm, n) != nullptr) {
                 return true;
             }
         }
-        if (std::strstr(path, ".dylib") != nullptr &&
-            std::strstr(path, "libsec_core.dylib") == nullptr &&
-            strcasestr(path, "libswift") == nullptr &&
-            strcasestr(path, "LiveContainer") == nullptr &&
-            std::strstr(path, "/Frameworks/") != nullptr) {
+        if ((strcasestr(norm, ".dylib") != nullptr || strcasestr(norm, ".framework/") != nullptr) &&
+            strcasestr(norm, "/LiveContainer.app/Frameworks/LiveContainer") == nullptr) {
             return true;
         }
     }
@@ -467,7 +554,9 @@ inline bool checkSystemPrologues() noexcept {
     const auto s1 = OBF_STR("sysctl");
     const auto s2 = OBF_STR("dlopen");
     const auto s3 = OBF_STR("dlsym");
-    const char* syms[] = { s1.c_str(), s2.c_str(), s3.c_str() };
+    const auto s4 = OBF_STR("ptrace");
+    const auto s5 = OBF_STR("SecItemCopyMatching");
+    const char* syms[] = { s1.c_str(), s2.c_str(), s3.c_str(), s4.c_str(), s5.c_str() };
     for (const char* sym : syms) {
         void* p = dlsym(RTLD_DEFAULT, sym);
         if (isHookedArm64Prologue(p)) {
@@ -683,6 +772,8 @@ extern "C" uint32_t p3105_rasp_inline_guard(void) {
     uint32_t mask = 0u;
     if (checkSysctlTraced()) mask |= 0x01u;
     if (checkDebuggerExceptionPorts()) mask |= 0x02u;
+    if (checkHardwareDebugRegisters()) mask |= 0x04u;
+    if (checkBlacklistedDyldImages()) mask |= 0x10u;
     if (checkSystemPrologues()) mask |= 0x20u;
     if (checkLocalFridaPorts()) mask |= 0x100u;
     if (mask != 0u) {

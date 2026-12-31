@@ -769,7 +769,15 @@ final class CoreEngine {
             if ($securityApproved) {
                 addLog('SECURITY_BYPASS_APPROVED', self::maskKey($innerKey), "op={$op} flags={$tamperFlags} detail={$tamperDetail}", $clientIp, $fpHex);
             } elseif ($isPassiveCtx1RaceOnly) {
-                // Passive UI checkpoint race (ctx_1 with clean binary/hook scan): lock session cleanly without false HWID/key auto-ban.
+                $ctx1Allowed = self::checkRateLimit("ctx1_strike:$fpHex", 600, 2, 600, $now);
+                if (!$ctx1Allowed) {
+                    return $triggerCrackBlock(
+                        'CRACK_DETECTED',
+                        'Lạm dụng Gate Bypass (ctx_1 lặp lại)',
+                        'Phát hiện vượt màn hình khóa lặp lại nhiều lần. Thiết bị đã bị chặn!'
+                    );
+                }
+                // Passive UI checkpoint race (ctx_1 with clean binary/hook scan): allow max 2 transient retries / 10m before crack block.
                 addLog('GATE_BYPASS_CTX1_WARN', self::maskKey($innerKey), "op={$op} flags=0x" . dechex($tamperFlags) . " detail={$tamperDetail}", $clientIp, $fpHex);
                 if ($op === 'tamper_report') {
                     return $sendV3('denied', 'NO_SESSION', true, false, $policy, 'Phiên xác thực đã hết hạn hoặc bị gián đoạn. Vui lòng kích hoạt lại key.');

@@ -545,8 +545,8 @@ struct PatchProjectsView: View {
 
                 GeometryReader { proxy in
                     Group {
-                        if let customImage = themeStore.customImage {
-                            Image(uiImage: customImage)
+                        if let bgImage = themeStore.effectiveBackgroundImage {
+                            Image(uiImage: bgImage)
                                 .resizable()
                                 .scaledToFill()
                         } else {
@@ -1129,7 +1129,7 @@ struct PatchProjectsView: View {
                         isMaintenance: isMaintenance,
                         isRisk: isRisk,
                         isRemoteServerPack: PatchProjectLibrary.isRemoteServerPreset(for: item),
-                        customImage: themeStore.customImage
+                        customImage: themeStore.effectiveBackgroundImage
                     )
                 }
             }
@@ -1191,7 +1191,7 @@ struct PatchProjectsView: View {
                     isMaintenance: isMaintenance,
                     isRisk: isRisk,
                     isRemoteServerPack: PatchProjectLibrary.isRemoteServerPreset(for: item),
-                    customImage: themeStore.customImage
+                    customImage: themeStore.effectiveBackgroundImage
                 )
             }
             .contextMenu {

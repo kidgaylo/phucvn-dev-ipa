@@ -4,50 +4,138 @@ use obfstr::obfstr;
 #[cfg(target_vendor = "apple")]
 use std::ffi::{CStr, CString};
 
-/// Detects Substrate, Substitute, ElleKit, Frida, SSLKillSwitch, Cycript and similar tweak/crack images.
+/// Detects injected dylibs/frameworks (ESign, Feather, TrollFools, Substrate, Frida, Dump tools, etc.).
 pub fn find_suspicious_dylib_name() -> Option<String> {
     #[cfg(target_vendor = "apple")]
     unsafe {
+        let normalize_apple_path = |raw: &str| -> String {
+            let lower = raw.to_ascii_lowercase();
+            if let Some(rest) = lower.strip_prefix(obfstr!("/private/")) {
+                format!("/{rest}")
+            } else {
+                lower
+            }
+        };
+
         let count = _dyld_image_count();
+        let main_exec_norm = if count > 0 {
+            let p0 = _dyld_get_image_name(0);
+            if !p0.is_null() {
+                CStr::from_ptr(p0)
+                    .to_str()
+                    .map(normalize_apple_path)
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+
+        let app_bundle_prefix: String = if let Some(pos) = main_exec_norm.find(obfstr!(".app/")) {
+            main_exec_norm[..pos + 5].to_string()
+        } else if let Some(pos) = main_exec_norm.rfind('/') {
+            main_exec_norm[..=pos].to_string()
+        } else {
+            String::new()
+        };
+
         for i in 0..count {
+            if i == 0 {
+                continue;
+            }
             let ptr = _dyld_get_image_name(i);
             if ptr.is_null() {
                 continue;
             }
             if let Ok(raw) = CStr::from_ptr(ptr).to_str() {
-                let lower = raw.to_ascii_lowercase();
-                // Skip Apple system frameworks/libraries inside the dyld shared cache
-                if lower.contains(obfstr!("/system/"))
-                    || lower.contains(obfstr!("/usr/lib/"))
-                    || lower.contains(obfstr!("/developer/"))
+                let norm = normalize_apple_path(raw);
+                if !main_exec_norm.is_empty() && norm == main_exec_norm {
+                    continue;
+                }
+                let filename = norm.rsplit('/').next().unwrap_or(norm.as_str());
+
+                // Strict allowlist inside the app's own .app bundle:
+                // catches any ESign / Feather / Sideloadly / TrollFools injected .dylib or .framework regardless of name/subfolder.
+                if !app_bundle_prefix.is_empty() && norm.starts_with(app_bundle_prefix.as_str()) {
+                    let rel = &norm[app_bundle_prefix.len()..];
+                    let allowed_in_bundle = rel == obfstr!("frameworks/libsec_core.dylib")
+                        || (rel.starts_with(obfstr!("frameworks/libswift")) && rel.ends_with(obfstr!(".dylib")))
+                        || rel.starts_with(obfstr!("plugins/"));
+                    if !allowed_in_bundle {
+                        return Some(format!("injected_bundle:{filename}"));
+                    }
+                    continue;
+                }
+
+                // High-confidence dump / Frida / tweak-injector signatures checked even under /usr/lib/
+                let in_core_apple_runtime = norm.starts_with(obfstr!("/system/"))
+                    || norm.starts_with(obfstr!("/usr/lib/system/"))
+                    || norm.starts_with(obfstr!("/usr/lib/swift/"))
+                    || norm.contains(obfstr!("/cryptexes/os/system/"))
+                    || norm.contains(obfstr!("/cryptexes/os/usr/lib/system/"))
+                    || norm.contains(obfstr!("/cryptexes/os/usr/lib/swift/"));
+                if !in_core_apple_runtime
+                    && (norm.contains(obfstr!("frida"))
+                        || norm.contains(obfstr!("substrate"))
+                        || norm.contains(obfstr!("substitute"))
+                        || norm.contains(obfstr!("ellekit"))
+                        || norm.contains(obfstr!("tweakinject"))
+                        || norm.contains(obfstr!("libhooker"))
+                        || norm.contains(obfstr!("sslkillswitch"))
+                        || norm.contains(obfstr!("cycript"))
+                        || norm.contains(obfstr!("objection"))
+                        || norm.contains(obfstr!("mobileloader"))
+                        || norm.contains(obfstr!("trolldecrypt"))
+                        || norm.contains(obfstr!("fouldecrypt"))
+                        || norm.contains(obfstr!("crackerxi"))
+                        || norm.contains(obfstr!("dumpdecrypted"))
+                        || norm.contains(obfstr!("bagbak"))
+                        || norm.contains(obfstr!("r2frida"))
+                        || norm.contains(obfstr!("roothide"))
+                        || norm.contains(obfstr!("trollfools"))
+                        || norm.contains(obfstr!("bfinject"))
+                        || norm.contains(obfstr!("bfdecrypt"))
+                        || norm.contains(obfstr!("flexdecrypt"))
+                        || norm.contains(obfstr!("rocketbootstrap"))
+                        || norm.contains(obfstr!("cephei"))
+                        || norm.contains(obfstr!("libkrw"))
+                        || norm.contains(obfstr!("satella"))
+                        || norm.contains(obfstr!("localiap"))
+                        || norm.contains(obfstr!("h5gg"))
+                        || norm.contains(obfstr!("igamegod"))
+                        || norm.contains(obfstr!("dobby"))
+                        || norm.contains(obfstr!("fishhook"))
+                        || norm.contains(obfstr!("modmenu"))
+                        || norm.contains(obfstr!("/var/jb/"))
+                        || norm.contains(obfstr!("/library/mobilesubstrate/"))
+                        || norm.contains(obfstr!("/procursus/")))
+                {
+                    return Some(filename.to_string());
+                }
+
+                // Skip genuine Apple system frameworks/libraries inside dyld shared cache & Cryptexes
+                if norm.starts_with(obfstr!("/system/"))
+                    || norm.starts_with(obfstr!("/usr/lib/"))
+                    || norm.starts_with(obfstr!("/developer/"))
+                    || norm.starts_with(obfstr!("/library/apple/"))
+                    || norm.contains(obfstr!("/cryptexes/os/system/"))
+                    || norm.contains(obfstr!("/cryptexes/os/usr/lib/"))
+                    || norm.contains(obfstr!("/cryptexes/os/developer/"))
                 {
                     continue;
                 }
-                let filename = lower.rsplit('/').next().unwrap_or(lower.as_str());
-                if lower.contains(obfstr!("frida"))
-                    || lower.contains(obfstr!("substrate"))
-                    || lower.contains(obfstr!("substitute"))
-                    || lower.contains(obfstr!("ellekit"))
-                    || lower.contains(obfstr!("tweakinject"))
-                    || lower.contains(obfstr!("libhooker"))
-                    || lower.contains(obfstr!("sslkillswitch"))
-                    || lower.contains(obfstr!("cycript"))
-                    || lower.contains(obfstr!("objection"))
-                    || lower.contains(obfstr!("mobileloader"))
-                    || lower.contains(obfstr!("satella"))
-                    || lower.contains(obfstr!("localiap"))
-                    || lower.contains(obfstr!("h5gg"))
-                    || lower.contains(obfstr!("igamegod"))
-                    || lower.contains(obfstr!("dobby"))
-                    || lower.contains(obfstr!("fishhook"))
-                    || lower.contains(obfstr!("modmenu"))
-                    || filename.contains(obfstr!("reveal"))
+
+                if filename.contains(obfstr!("reveal"))
                     || filename.contains(obfstr!("shadow"))
                     || filename.contains(obfstr!("choicy"))
                     || filename.contains(obfstr!("liberty"))
                     || filename.contains(obfstr!("flyjb"))
                     || filename.contains(obfstr!("abypass"))
                     || filename.contains(obfstr!("vnodebypass"))
+                    || filename.contains(obfstr!("dopamine"))
+                    || filename.contains(obfstr!("palera1n"))
+                    || filename.contains(obfstr!("clutch"))
                     || filename.contains(obfstr!("crack"))
                     || filename.contains(obfstr!("bypass"))
                     || filename.starts_with(obfstr!("flex"))
@@ -55,11 +143,9 @@ pub fn find_suspicious_dylib_name() -> Option<String> {
                 {
                     return Some(filename.to_string());
                 }
-                if lower.contains(obfstr!("/frameworks/"))
-                    && filename.ends_with(obfstr!(".dylib"))
-                    && filename != obfstr!("libsec_core.dylib")
-                    && !filename.starts_with(obfstr!("libswift"))
-                    && !filename.contains(obfstr!("livecontainer"))
+
+                if (filename.ends_with(obfstr!(".dylib")) || norm.contains(obfstr!(".framework/")))
+                    && !norm.contains(obfstr!("/livecontainer.app/frameworks/livecontainer"))
                 {
                     return Some(format!("unexpected:{filename}"));
                 }
@@ -161,6 +247,9 @@ pub fn scan_critical_trampolines() -> bool {
             obfstr!("objc_msgSend").to_string(),
             obfstr!("dlsym").to_string(),
             obfstr!("dlopen").to_string(),
+            obfstr!("sysctl").to_string(),
+            obfstr!("ptrace").to_string(),
+            obfstr!("task_get_exception_ports").to_string(),
             obfstr!("SecItemCopyMatching").to_string(),
         ];
         for sym in &targets {

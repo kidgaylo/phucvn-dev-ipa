@@ -137,6 +137,7 @@ final class KeyAuthManager: ObservableObject {
             startIfNeeded()
             return
         }
+        evaluateContinuousSecurityGuard()
         switch phase {
         case .unlocked(let ticket):
             if !SecCoreBridge.shared.isActiveTicketValid(ticket) {
@@ -478,6 +479,10 @@ final class KeyAuthManager: ObservableObject {
             return
         }
         if resp.status == "network_error" || resp.status == "crypto_error" {
+            if SecCoreBridge.shared.tamperDetected() {
+                lockWithSessionWipe(tamperMessage: "Phát hiện tiêm Dylib hoặc can thiệp môi trường thực thi.")
+                return
+            }
             lockSessionOnly()
             phase = .connectionError(resp.message)
             return
@@ -569,7 +574,7 @@ final class KeyAuthManager: ObservableObject {
         securityMonitorTask?.cancel()
         securityMonitorTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
                 guard !Task.isCancelled, let self else { break }
                 await MainActor.run {
                     self.evaluateContinuousSecurityGuard()
@@ -592,48 +597,99 @@ final class KeyAuthManager: ObservableObject {
             }
             return
         }
-        if case .unlocked(let startTicket) = phase {
+
+        switch phase {
+        case .checking, .tampered, .deviceBanned:
+            return
+        default:
+            break
+        }
+
+        if !SecCoreBridge.shared.isSecurityBypassApproved {
+            let currentPhase = phase
             Task.detached(priority: .utility) { [weak self] in
-                guard SecCoreBridge.shared.isActiveTicketValid(startTicket) else {
-                    await MainActor.run {
-                        guard let self else { return }
-                        guard case .unlocked(let currentTicket) = self.phase,
-                              currentTicket == startTicket else {
-                            return
-                        }
-                        if let savedKey = KeychainLicenseVault.loadLicenseKey(), !savedKey.isEmpty {
-                            Task { await self.performActivation(key: savedKey, isAuto: true) }
-                        } else {
-                            self.lockWithSessionWipe(message: nil)
-                        }
-                    }
-                    return
+                let raspMask = p3105_rasp_inline_guard()
+                let parentOk = SecCoreBridge.shared.verifyBundledParentConfigs()
+                let brandOk = SecCoreBridge.shared.verifyBrandIntegrity()
+                let dylibOk = SecCoreBridge.shared.verifyDylibAttestation()
+                let hardwareTamper = SecCoreBridge.shared.tamperDetected()
+
+                var localReason: String?
+                if raspMask != 0 || hardwareTamper {
+                    localReason = "runtime_tamper_device"
+                } else if !parentOk {
+                    localReason = "fake_parent_config"
+                } else if !brandOk {
+                    localReason = "brand_tampered"
+                } else if !dylibOk {
+                    localReason = "dylib_serverkey_swapped"
                 }
-                if !SecCoreBridge.shared.verifyRuntimeGuardCheckpoint(contextCode: 1) {
-                    let postBlk = SecCoreBridge.shared.checkBackgroundServerBlock()
-                    let hardwareTamper = SecCoreBridge.shared.tamperDetected()
+
+                if let reason = localReason {
+                    let postBlk = SecCoreBridge.shared.reportClientTamper(reason: reason, flags: raspMask | 0x800)
                     await MainActor.run {
                         guard let self else { return }
-                        guard case .unlocked(let currentTicket) = self.phase,
-                              currentTicket == startTicket else {
-                            return
-                        }
+                        if case .tampered = self.phase { return }
+                        if case .deviceBanned = self.phase { return }
                         if postBlk.blocked && postBlk.code == "DEVICE_BANNED" {
                             KeychainLicenseVault.clearLicenseKey()
                         }
                         self.lockSessionOnly()
                         if postBlk.blocked && postBlk.code == "DEVICE_BANNED" {
                             self.phase = .deviceBanned(postBlk.message)
-                        } else if postBlk.blocked || hardwareTamper {
+                        } else {
                             self.phase = .tampered(
                                 postBlk.message.isEmpty
-                                    ? "Phát hiện can thiệp môi trường thực thi hoặc bỏ qua xác thực ServerKey."
+                                    ? "Phát hiện can thiệp / dump / fake file hoặc tiêm Dylib trên thiết bị."
                                     : postBlk.message
                             )
-                        } else if let savedKey = KeychainLicenseVault.loadLicenseKey(), !savedKey.isEmpty {
-                            Task { await self.performActivation(key: savedKey, isAuto: true) }
-                        } else {
-                            self.phase = .requiresKey(message: nil)
+                        }
+                    }
+                    return
+                }
+
+                if case .unlocked(let startTicket) = currentPhase {
+                    guard SecCoreBridge.shared.isActiveTicketValid(startTicket) else {
+                        await MainActor.run {
+                            guard let self else { return }
+                            guard case .unlocked(let currentTicket) = self.phase,
+                                  currentTicket == startTicket else {
+                                return
+                            }
+                            if let savedKey = KeychainLicenseVault.loadLicenseKey(), !savedKey.isEmpty {
+                                Task { await self.performActivation(key: savedKey, isAuto: true) }
+                            } else {
+                                self.lockWithSessionWipe(message: nil)
+                            }
+                        }
+                        return
+                    }
+                    if !SecCoreBridge.shared.verifyRuntimeGuardCheckpoint(contextCode: 1) {
+                        let postBlk = SecCoreBridge.shared.checkBackgroundServerBlock()
+                        let hwTamper = SecCoreBridge.shared.tamperDetected()
+                        await MainActor.run {
+                            guard let self else { return }
+                            guard case .unlocked(let currentTicket) = self.phase,
+                                  currentTicket == startTicket else {
+                                return
+                            }
+                            if postBlk.blocked && postBlk.code == "DEVICE_BANNED" {
+                                KeychainLicenseVault.clearLicenseKey()
+                            }
+                            self.lockSessionOnly()
+                            if postBlk.blocked && postBlk.code == "DEVICE_BANNED" {
+                                self.phase = .deviceBanned(postBlk.message)
+                            } else if postBlk.blocked || hwTamper {
+                                self.phase = .tampered(
+                                    postBlk.message.isEmpty
+                                        ? "Phát hiện can thiệp môi trường thực thi hoặc bỏ qua xác thực ServerKey."
+                                        : postBlk.message
+                                )
+                            } else if let savedKey = KeychainLicenseVault.loadLicenseKey(), !savedKey.isEmpty {
+                                Task { await self.performActivation(key: savedKey, isAuto: true) }
+                            } else {
+                                self.phase = .requiresKey(message: nil)
+                            }
                         }
                     }
                 }

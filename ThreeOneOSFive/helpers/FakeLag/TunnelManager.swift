@@ -126,6 +126,12 @@ final class FakeLagController: ObservableObject {
             return
         }
         guard !isCheckingAuth else { return }
+        if p3105_rasp_inline_guard() != 0 {
+            statusMessage = "Phát hiện can thiệp hệ thống / hook / dump. Đã chặn kích hoạt!";
+            statusColorHex = "#EF4444";
+            log("fakelag: blocked login due to runtime tamper guard");
+            return
+        }
 
         isCheckingAuth = true
         downloadUrl = ""
@@ -337,6 +343,14 @@ final class FakeLagController: ObservableObject {
                 syncStatesFromAppGroup()
                 mgr.connection.stopVPNTunnel()
             } else {
+                if p3105_rasp_inline_guard() != 0 {
+                    AppGroupConfig.disableAllModes()
+                    AppGroupConfig.isLicensed = false
+                    tunnelStatusText = "Phát hiện can thiệp / debug — đã chặn bật VPN!"
+                    log("fakelag: blocked toggleTunnel due to runtime tamper guard")
+                    logout()
+                    return
+                }
                 do {
                     if !mgr.isEnabled {
                         mgr.isEnabled = true

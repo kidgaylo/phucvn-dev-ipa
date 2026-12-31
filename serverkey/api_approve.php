@@ -35,10 +35,20 @@ function apiApproveExtractInput(): array {
             $json = $decoded;
         }
     }
-    return array_merge($_GET ?? [], $_POST ?? [], $json);
+    $query = $_GET ?? [];
+    unset($query['api_key']);
+    return array_merge($query, $_POST ?? [], $json);
 }
 
 function apiApproveExtractToken(array $input): string {
+    if (isset($_GET['api_key']) && trim((string)$_GET['api_key']) !== '') {
+        apiApproveRespond(400, [
+            'ok' => false,
+            'code' => 'QUERY_TOKEN_FORBIDDEN',
+            'error' => 'Không truyền api_key qua URL query string; vui lòng gửi qua header X-Api-Key / Bearer hoặc POST JSON.'
+        ]);
+    }
+
     $headerKey = trim((string)($_SERVER['HTTP_X_API_KEY'] ?? ''));
     if ($headerKey !== '') {
         return $headerKey;
@@ -249,6 +259,78 @@ if ($action === 'my_approved') {
         'count' => count($items),
         'items' => $items,
     ]);
+}
+
+if ($action === 'live_logs') {
+    if (!$isAdmin) {
+        apiApproveRespond(403, ['ok' => false, 'code' => 'ADMIN_ONLY', 'error' => 'Chỉ API Key Admin mới được xem nhật ký bảo mật trực tiếp.']);
+    }
+    $limit = max(1, min(300, intval($input['limit'] ?? 200)));
+    $allLogs = readJsonFile(LOGS_FILE, []);
+    if (count($allLogs) > 1) {
+        $firstTs = intval($allLogs[0]['ts'] ?? strtotime((string)($allLogs[0]['time'] ?? '')));
+        $lastRow = $allLogs[count($allLogs) - 1];
+        $lastTs = intval($lastRow['ts'] ?? strtotime((string)($lastRow['time'] ?? '')));
+        if ($firstTs > 0 && $lastTs > 0 && $firstTs < $lastTs) {
+            $allLogs = array_reverse($allLogs);
+        }
+    }
+    $everestAndAlerts = [];
+    foreach ($allLogs as $row) {
+        $tp = strtoupper((string)($row['type'] ?? ($row['action'] ?? '')));
+        if ($tp === 'PROD_AUTH_OK' || $tp === 'PROD_HEARTBEAT_OK') {
+            continue;
+        }
+        $everestAndAlerts[] = $row;
+        if (count($everestAndAlerts) >= 100) {
+            break;
+        }
+    }
+    $allBans = getBannedDevices();
+    $activeBans = 0;
+    foreach ($allBans as $bd) {
+        if (!empty($bd['active'])) {
+            $activeBans++;
+        }
+    }
+    apiApproveRespond(200, [
+        'ok' => true,
+        'code' => 'OK',
+        'server_time' => date('Y-m-d H:i:s'),
+        'total_logs' => count($allLogs),
+        'active_bans' => $activeBans,
+        'logs' => array_slice($allLogs, 0, $limit),
+        'everest_logs' => $everestAndAlerts,
+    ]);
+}
+
+if ($action === 'ban_device' || $action === 'unban_device') {
+    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
+        apiApproveRespond(405, ['ok' => false, 'code' => 'METHOD_NOT_ALLOWED', 'error' => 'Chỉ chấp nhận POST cho thao tác ban/gỡ ban thiết bị.']);
+    }
+    if (!$isAdmin) {
+        apiApproveRespond(403, ['ok' => false, 'code' => 'ADMIN_ONLY', 'error' => 'Chỉ API Key Admin mới có quyền ban/gỡ ban thiết bị.']);
+    }
+    $targetHwid = trim((string)($input['hwid'] ?? ''));
+    if ($targetHwid === '') {
+        apiApproveRespond(400, ['ok' => false, 'code' => 'MISSING_HWID', 'error' => 'Thiếu tham số hwid cần xử lý.']);
+    }
+    if ($action === 'ban_device') {
+        if (!preg_match('/^[0-9a-f]{32,64}$/i', $targetHwid)) {
+            apiApproveRespond(400, ['ok' => false, 'code' => 'INVALID_HWID', 'error' => 'HWID không đúng định dạng hex (32-64 ký tự).']);
+        }
+        $reason = substr(trim((string)($input['reason'] ?? 'Manual Ban via Admin Live Monitor')), 0, 200);
+        banDeviceHwid($targetHwid, $reason, $actorTag, '');
+        addLog('DEVICE_MANUAL_BANNED', $actorTag, "Ban HWID từ API Admin: {$targetHwid} ({$reason})", $clientIp, $targetHwid);
+        apiApproveRespond(200, ['ok' => true, 'code' => 'BANNED', 'message' => 'Đã ban thiết bị thành công.', 'hwid' => strtolower($targetHwid)]);
+    } else {
+        $res = unbanDeviceHwidByQuery($targetHwid);
+        if (empty($res['ok'])) {
+            apiApproveRespond(404, ['ok' => false, 'code' => 'NOT_FOUND', 'error' => 'Không tìm thấy thiết bị đang bị ban phù hợp.']);
+        }
+        addLog('DEVICE_UNBANNED', $actorTag, "Gỡ ban HWID từ API Admin: {$targetHwid}", $clientIp, $targetHwid);
+        apiApproveRespond(200, ['ok' => true, 'code' => 'UNBANNED', 'message' => 'Đã gỡ ban thiết bị thành công.', 'removed' => intval($res['count'] ?? 1)]);
+    }
 }
 
 if ($action === 'ban_seller_keys') {

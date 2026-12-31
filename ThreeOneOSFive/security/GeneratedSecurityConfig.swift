@@ -18,6 +18,10 @@ enum GeneratedSecurityConfig {
     static let secretsBindA: [UInt8] = [UInt8](repeating: 0, count: 32)
     static let secretsBindB: [UInt8] = [UInt8](repeating: 0, count: 32)
 
+    // 32-byte SHA-256 digest of BundledConfig parent files
+    static let bundleConfigShaA: [UInt8] = [UInt8](repeating: 0, count: 32)
+    static let bundleConfigShaB: [UInt8] = [UInt8](repeating: 0, count: 32)
+
     // 4-byte V4 container header tag split across two XOR shares
     static let v4TagA: [UInt8] = [0x9D, 0x7A, 0x41, 0xE3]
     static let v4TagB: [UInt8] = [0x00, 0x00, 0x00, 0x00]
