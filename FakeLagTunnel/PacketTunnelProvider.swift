@@ -29,9 +29,19 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
-        let otaCfg = AppGroupConfig.engineConfig
-        recordExtNote("startTunnel bid=\(Bundle.main.bundleIdentifier ?? "nil") grp=\(ExtDiagLog.resolvedAppGroup() ?? "nil") ota=v\(otaCfg.configVersion)")
+        var otaCfg = AppGroupConfig.engineConfig
+        if let stateData = options?["state"] as? Data,
+           let obj = (try? JSONSerialization.jsonObject(with: stateData)) as? [String: Any],
+           let cfgB64 = obj["cfgB64"] as? String,
+           let cfgData = Data(base64Encoded: cfgB64),
+           let decodedCfg = try? JSONDecoder().decode(FakeLagEngineConfig.self, from: cfgData) {
+            otaCfg = decodedCfg
+        }
+        let resolvedGrp = ExtDiagLog.resolvedAppGroup()
+        let syncModeLabel = resolvedGrp.map { "AppGroup(\($0))" } ?? "AppID-IPC"
+        recordExtNote("startTunnel bid=\(Bundle.main.bundleIdentifier ?? "nil") mode=\(syncModeLabel) ota=v\(otaCfg.configVersion)")
         let server = LocalSocks5Server()
+        server.applyEngineConfigOverride(otaCfg)
         server.diagProvider = { [weak self] in
             self?.buildDiagnosticsData() ?? Data()
         }
@@ -47,6 +57,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         self.socksServer = server
         if let stateData = options?["state"] as? Data {
             applyMessageState(stateData)
+        } else if resolvedGrp == nil,
+                  let savedCfgData = UserDefaults.standard.data(forKey: "fakelag_ext_ipc_cfg"),
+                  let savedCfg = try? JSONDecoder().decode(FakeLagEngineConfig.self, from: savedCfgData) {
+            let savedLic = UserDefaults.standard.bool(forKey: "fakelag_ext_ipc_lic")
+            server.applyEngineConfigOverride(savedCfg)
+            server.applyRuntimeFlags(licensed: savedLic, freeze: false, tele: false, ghost: false)
         }
 
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "198.18.0.1")
@@ -287,10 +303,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
            let cfgData = Data(base64Encoded: cfgB64),
            let decodedCfg = try? JSONDecoder().decode(FakeLagEngineConfig.self, from: cfgData) {
             socksServer?.applyEngineConfigOverride(decodedCfg)
-        } else {
+            if ExtDiagLog.resolvedAppGroup() == nil {
+                UserDefaults.standard.set(cfgData, forKey: "fakelag_ext_ipc_cfg")
+            }
+        } else if ExtDiagLog.resolvedAppGroup() != nil {
             socksServer?.reloadEngineConfigOnly()
         }
         let lic = (obj["lic"] as? Bool) ?? AppGroupConfig.isLicensed
+        if ExtDiagLog.resolvedAppGroup() == nil {
+            UserDefaults.standard.set(lic, forKey: "fakelag_ext_ipc_lic")
+        }
         let freeze = (obj["freeze"] as? Bool) ?? false
         let tele = (obj["tele"] as? Bool) ?? false
         let ghost = (obj["ghost"] as? Bool) ?? false
@@ -298,6 +320,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func registerDarwinObserver() {
+        // Without a shared App Group container, UserDefaults.standard belongs to the extension
+        // sandbox only and would reset license/config back to defaults; AppID-IPC handles sync.
+        guard ExtDiagLog.resolvedAppGroup() != nil else { return }
         guard !darwinRegistered else { return }
         darwinRegistered = true
         let ptr = Unmanaged.passUnretained(self).toOpaque()

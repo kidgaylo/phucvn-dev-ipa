@@ -142,7 +142,7 @@ struct FakeLagView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(controller.isTunnelConnected ? accentGreen : Color.yellow)
                 HStack(spacing: 8) {
-                    Text("Cơ chế FakeLag OTA: v\(controller.otaConfigVersion) (ServerKey)")
+                    Text("Cơ chế FakeLag OTA: v\(controller.otaConfigVersion) • \(ExtDiagLog.resolvedAppGroup() != nil ? "App Group" : "App ID")")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(Color(white: 0.72))
                     Spacer()

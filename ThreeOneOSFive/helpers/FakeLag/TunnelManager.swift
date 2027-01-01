@@ -460,7 +460,8 @@ final class FakeLagController: ObservableObject {
                         try await mgr.loadFromPreferences()
                     }
                     ExtDiagLog.clear()
-                    log("fakelag: starting VPN tunnel (grp=\(ExtDiagLog.resolvedAppGroup() ?? "none"))...")
+                    let syncMode = ExtDiagLog.resolvedAppGroup().map { "AppGroup(\($0))" } ?? "AppID-IPC(\(AppGroupConfig.tunnelBundleId))"
+                    log("fakelag: starting VPN tunnel (mode=\(syncMode))...")
                     try (mgr.connection as? NETunnelProviderSession)?.startVPNTunnel(options: [
                         "state": AppGroupConfig.encodedStatePayload() as NSObject
                     ])
