@@ -65,10 +65,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             server.applyRuntimeFlags(licensed: savedLic, freeze: false, tele: false, ghost: false)
         }
 
-        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "198.18.0.1")
+        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "254.1.1.1")
         settings.mtu = NSNumber(value: otaCfg.tunnelMtu)
 
-        let ipv4 = NEIPv4Settings(addresses: ["198.18.0.2"], subnetMasks: ["255.255.255.0"])
+        let ipv4 = NEIPv4Settings(addresses: ["198.18.0.2"], subnetMasks: ["255.255.255.255"])
         ipv4.includedRoutes = [NEIPv4Route.default()]
         ipv4.excludedRoutes = [
             NEIPv4Route(destinationAddress: "10.0.0.0", subnetMask: "255.0.0.0"),
@@ -105,9 +105,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 return
             }
 
+            let phys4 = self.hasPhysicalIPv4Address()
+            let phys6 = self.hasGlobalPhysicalIPv6Address()
+            let lbRes = self.probeLoopbackSocks5(port: port)
             self.registerDarwinObserver()
             self.detectedUtunFd = self.findUtunFd(maxFd: 4096) ?? -1
-            self.recordExtNote("netSettings ok ipv6=\(useIPv6) utunFd=\(self.detectedUtunFd)")
+            self.recordExtNote("netSettings ok ipv6=\(useIPv6) phys4=\(phys4) phys6=\(phys6) lb=\(lbRes) utunFd=\(self.detectedUtunFd)")
 
             let hevLogPath = (NSTemporaryDirectory() as NSString).appendingPathComponent("hev_socks5.log")
             try? FileManager.default.removeItem(atPath: hevLogPath)
@@ -126,7 +129,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
               connect-timeout: \(otaCfg.connectTimeoutMs)
               read-write-timeout: \(otaCfg.rwTimeoutMs)
               log-file: \(hevLogPath)
-              log-level: warn
+              log-level: debug
             """
 
             self.stateLock.lock()
@@ -235,6 +238,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         if !tErr.isEmpty { line += " tcpErr=\(tErr)" }
         if !uErr.isEmpty { line += " udpErr=\(uErr)" }
         ExtDiagLog.append(line)
+
+        let hevLogPath = (NSTemporaryDirectory() as NSString).appendingPathComponent("hev_socks5.log")
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: hevLogPath),
+           let sz = attrs[.size] as? NSNumber,
+           sz.intValue > 65_536 {
+            try? "".write(toFile: hevLogPath, atomically: true, encoding: .utf8)
+        }
     }
 
     private func buildDiagnosticsData() -> Data {
@@ -251,9 +261,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         if let hevLogText = try? String(contentsOfFile: hevLogPath, encoding: .utf8) {
             let tailLines = hevLogText
                 .split(separator: "\n", omittingEmptySubsequences: true)
-                .suffix(5)
+                .suffix(8)
                 .map { "hev: \($0)" }
             notes.append(contentsOf: tailLines)
+        } else {
+            notes.append("hev: no-log-file")
         }
 
         var payload: [String: Any] = [
@@ -279,6 +291,40 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
         }
         return (try? JSONSerialization.data(withJSONObject: payload, options: [])) ?? Data()
+    }
+
+    private func probeLoopbackSocks5(port: UInt16) -> String {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return "sockErr(\(errno))" }
+        defer { Darwin.close(fd) }
+
+        var tv = timeval(tv_sec: 1, tv_usec: 0)
+        Darwin.setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        Darwin.setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+
+        let cRes = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard cRes == 0 else { return "connErr(\(errno))" }
+
+        let greet: [UInt8] = [0x05, 0x01, 0x00]
+        let sent = greet.withUnsafeBytes { Darwin.send(fd, $0.baseAddress, greet.count, 0) }
+        guard sent == greet.count else { return "sendErr(\(errno))" }
+
+        var reply = [UInt8](repeating: 0, count: 2)
+        let recvd = reply.withUnsafeMutableBytes { Darwin.recv(fd, $0.baseAddress, 2, 0) }
+        guard recvd == 2, reply[0] == 0x05, reply[1] == 0x00 else {
+            return "badReply(n=\(recvd),e=\(errno))"
+        }
+        return "OK"
     }
 
     private func findUtunFd(maxFd: Int32) -> Int32? {

@@ -604,7 +604,7 @@ final class FakeLagController: ObservableObject {
                 diagSummary = summary
                 log(summary)
                 if let notes = json["breadcrumbs"] as? [String] {
-                    for note in notes.suffix(8) {
+                    for note in notes.suffix(14) {
                         log("fakelag-note: \(note)")
                     }
                 }
