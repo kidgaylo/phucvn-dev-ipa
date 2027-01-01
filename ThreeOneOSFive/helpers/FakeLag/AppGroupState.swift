@@ -345,12 +345,15 @@ enum AppGroupConfig {
     }
 
     static func encodedStatePayload() -> Data {
-        let dict: [String: Bool] = [
+        var dict: [String: Any] = [
             "lic": isLicensed,
             "freeze": isFreezeOn,
             "tele": isTelekillOn,
             "ghost": isGhostOn
         ]
+        if let cfgData = try? JSONEncoder().encode(engineConfig) {
+            dict["cfgB64"] = cfgData.base64EncodedString()
+        }
         return (try? JSONSerialization.data(withJSONObject: dict, options: [])) ?? Data()
     }
 }

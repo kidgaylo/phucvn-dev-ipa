@@ -79,6 +79,9 @@ final class LocalSocks5Server {
     private var droppedInCount: Int64 = 0
     private var lastGamePort: UInt16 = 0
     private var lastGameLen: Int = 0
+    private var socksAcceptCount: Int64 = 0
+    private var socksAcceptErrCount: Int64 = 0
+    private var socksHandshakeFailCount: Int64 = 0
 
     func diagDictionary() -> [String: Any] {
         let (cfg, _) = currentConfigSnapshot()
@@ -118,7 +121,10 @@ final class LocalSocks5Server {
             "flushedOut": flushedOutCount,
             "droppedIn": droppedInCount,
             "lastGamePort": Int(lastGamePort),
-            "lastGameLen": lastGameLen
+            "lastGameLen": lastGameLen,
+            "socksAccepts": socksAcceptCount,
+            "socksAcceptErrs": socksAcceptErrCount,
+            "socksFail": socksHandshakeFailCount
         ]
         diagLock.unlock()
         return out
@@ -370,6 +376,13 @@ final class LocalSocks5Server {
 
     func reloadEngineConfigOnly() {
         let cfg = AppGroupConfig.engineConfig
+        stateLock.lock()
+        cachedConfig = cfg
+        cachedBypassPorts = cfg.bypassPortSet
+        stateLock.unlock()
+    }
+
+    func applyEngineConfigOverride(_ cfg: FakeLagEngineConfig) {
         stateLock.lock()
         cachedConfig = cfg
         cachedBypassPorts = cfg.bypassPortSet
@@ -660,9 +673,15 @@ final class LocalSocks5Server {
             }
             if clientFd < 0 {
                 if !running { break }
+                diagLock.lock()
+                socksAcceptErrCount += 1
+                diagLock.unlock()
                 usleep(1000)
                 continue
             }
+            diagLock.lock()
+            socksAcceptCount += 1
+            diagLock.unlock()
             var yes: Int32 = 1
             Darwin.setsockopt(clientFd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
             Darwin.setsockopt(clientFd, IPPROTO_TCP, TCP_NODELAY, &yes, socklen_t(MemoryLayout<Int32>.size))
@@ -745,20 +764,32 @@ final class LocalSocks5Server {
 
     private func handleClient(clientFd: Int32) {
         guard let greeting = readExact(fd: clientFd, count: 2), greeting[0] == 0x05 else {
+            diagLock.lock()
+            socksHandshakeFailCount += 1
+            diagLock.unlock()
             Darwin.close(clientFd)
             return
         }
         let nMethods = Int(greeting[1])
         if nMethods > 0, readExact(fd: clientFd, count: nMethods) == nil {
+            diagLock.lock()
+            socksHandshakeFailCount += 1
+            diagLock.unlock()
             Darwin.close(clientFd)
             return
         }
         guard writeAll(fd: clientFd, bytes: [0x05, 0x00]) else {
+            diagLock.lock()
+            socksHandshakeFailCount += 1
+            diagLock.unlock()
             Darwin.close(clientFd)
             return
         }
 
         guard let header = readExact(fd: clientFd, count: 4), header[0] == 0x05 else {
+            diagLock.lock()
+            socksHandshakeFailCount += 1
+            diagLock.unlock()
             Darwin.close(clientFd)
             return
         }

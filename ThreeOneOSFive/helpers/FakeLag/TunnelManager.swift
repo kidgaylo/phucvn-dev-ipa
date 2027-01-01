@@ -592,8 +592,11 @@ final class FakeLagController: ObservableObject {
                 let fl = (json["flushedOut"] as? Int) ?? 0
                 let gp = (json["lastGamePort"] as? Int) ?? 0
                 let gl = (json["lastGameLen"] as? Int) ?? 0
+                let acc = (json["socksAccepts"] as? Int) ?? 0
+                let accErr = (json["socksAcceptErrs"] as? Int) ?? 0
+                let sFail = (json["socksFail"] as? Int) ?? 0
 
-                var summary = "fakelag[\(tag)]: st=\(stateStr) utun=\(utunInit)/\(utunNow) port=\(socksPort) hev=\(hevRuns):\(hevExit) ipv6=\(ipv6) tun=\(upPkts)/\(downPkts) tcp=\(tcpTotal)(ok=\(tcpReady),w=\(tcpWait),f=\(tcpFail)) dns=\(dnsOut)/\(dnsIn) udp=\(udpOut)/\(udpIn)(w=\(udpWait),f=\(udpFail)) m=F\(mF)/T\(mT)/G\(mG) q=\(hO)/\(hI) cap=\(cF)/\(cT)/\(cG) fl=\(fl) g=\(gp):\(gl)"
+                var summary = "fakelag[\(tag)]: st=\(stateStr) utun=\(utunInit)/\(utunNow) port=\(socksPort) hev=\(hevRuns):\(hevExit) ipv6=\(ipv6) tun=\(upPkts)/\(downPkts) acc=\(acc)(e=\(accErr),hf=\(sFail)) tcp=\(tcpTotal)(ok=\(tcpReady),w=\(tcpWait),f=\(tcpFail)) dns=\(dnsOut)/\(dnsIn) udp=\(udpOut)/\(udpIn)(w=\(udpWait),f=\(udpFail)) m=F\(mF)/T\(mT)/G\(mG) q=\(hO)/\(hI) cap=\(cF)/\(cT)/\(cG) fl=\(fl) g=\(gp):\(gl)"
                 if !netErr.isEmpty { summary += " netErr=\(netErr)" }
                 if !lastTcp.isEmpty { summary += " tcpErr=\(lastTcp)" }
                 if !lastUdp.isEmpty { summary += " udpErr=\(lastUdp)" }

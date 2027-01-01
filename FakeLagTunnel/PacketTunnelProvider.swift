@@ -55,7 +55,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let ipv4 = NEIPv4Settings(addresses: ["198.18.0.2"], subnetMasks: ["255.255.255.0"])
         ipv4.includedRoutes = [NEIPv4Route.default()]
         ipv4.excludedRoutes = [
-            NEIPv4Route(destinationAddress: "127.0.0.0", subnetMask: "255.0.0.0"),
             NEIPv4Route(destinationAddress: "10.0.0.0", subnetMask: "255.0.0.0"),
             NEIPv4Route(destinationAddress: "172.16.0.0", subnetMask: "255.240.0.0"),
             NEIPv4Route(destinationAddress: "192.168.0.0", subnetMask: "255.255.0.0"),
@@ -69,7 +68,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let ipv6 = NEIPv6Settings(addresses: ["fd88::2"], networkPrefixLengths: [64])
             ipv6.includedRoutes = [NEIPv6Route.default()]
             ipv6.excludedRoutes = [
-                NEIPv6Route(destinationAddress: "::1", networkPrefixLength: 128),
                 NEIPv6Route(destinationAddress: "fe80::", networkPrefixLength: 10),
                 NEIPv6Route(destinationAddress: "ff00::", networkPrefixLength: 8)
             ]
@@ -95,6 +93,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             self.detectedUtunFd = self.findUtunFd(maxFd: 4096) ?? -1
             self.recordExtNote("netSettings ok ipv6=\(useIPv6) utunFd=\(self.detectedUtunFd)")
 
+            let hevLogPath = (NSTemporaryDirectory() as NSString).appendingPathComponent("hev_socks5.log")
+            try? FileManager.default.removeItem(atPath: hevLogPath)
+
             let configYaml = """
             tunnel:
               mtu: \(otaCfg.tunnelMtu)
@@ -108,8 +109,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
               max-session-count: \(otaCfg.maxSessionCount)
               connect-timeout: \(otaCfg.connectTimeoutMs)
               read-write-timeout: \(otaCfg.rwTimeoutMs)
-              log-file: stderr
-              log-level: error
+              log-file: \(hevLogPath)
+              log-level: warn
             """
 
             self.stateLock.lock()
@@ -227,8 +228,17 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let started = hevStarted
         let runs = hevRuns
         let exitCode = hevExitCode
-        let notes = breadcrumbs
+        var notes = breadcrumbs
         stateLock.unlock()
+
+        let hevLogPath = (NSTemporaryDirectory() as NSString).appendingPathComponent("hev_socks5.log")
+        if let hevLogText = try? String(contentsOfFile: hevLogPath, encoding: .utf8) {
+            let tailLines = hevLogText
+                .split(separator: "\n", omittingEmptySubsequences: true)
+                .suffix(5)
+                .map { "hev: \($0)" }
+            notes.append(contentsOf: tailLines)
+        }
 
         var payload: [String: Any] = [
             "extBundleId": Bundle.main.bundleIdentifier ?? "unknown",
@@ -273,11 +283,17 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func applyMessageState(_ data: Data) {
         guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+        if let cfgB64 = obj["cfgB64"] as? String,
+           let cfgData = Data(base64Encoded: cfgB64),
+           let decodedCfg = try? JSONDecoder().decode(FakeLagEngineConfig.self, from: cfgData) {
+            socksServer?.applyEngineConfigOverride(decodedCfg)
+        } else {
+            socksServer?.reloadEngineConfigOnly()
+        }
         let lic = (obj["lic"] as? Bool) ?? AppGroupConfig.isLicensed
         let freeze = (obj["freeze"] as? Bool) ?? false
         let tele = (obj["tele"] as? Bool) ?? false
         let ghost = (obj["ghost"] as? Bool) ?? false
-        socksServer?.reloadEngineConfigOnly()
         socksServer?.applyRuntimeFlags(licensed: lic, freeze: freeze, tele: tele, ghost: ghost)
     }
 
